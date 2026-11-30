@@ -290,6 +290,25 @@ public class DisasterRecoveryTests
     }
 
     /// <summary>
+    /// Velero lets a schedule name the time zone it runs in, as a CRON_TZ= or TZ= prefix. Someone
+    /// who wants the backup at two in the night where they are writes it that way, and the
+    /// zone's name can hold an underscore or a plus. That still reaches the manifest as itself.
+    /// </summary>
+    [Theory]
+    [InlineData("CRON_TZ=Europe/Stockholm 0 2 * * *")]
+    [InlineData("TZ=America/Argentina/Buenos_Aires 0 2 * * *")]
+    [InlineData("CRON_TZ=Etc/GMT+1 0 2 * * *")]
+    public void A_cron_with_a_time_zone_is_written_as_the_schedule(string cron)
+    {
+        VeleroService.IsScheduleCron(cron).Should().BeTrue();
+
+        string yaml = VeleroService.BuildScheduleManifest("daily", cron, 30, null, true, null);
+
+        yaml.Should().Contain($"  schedule: \"{cron}\"\n");
+        ParseYaml(yaml).Should().NotBeNull();
+    }
+
+    /// <summary>
     /// Each namespace is written as a list item of its own. One carrying a line break, a quote or
     /// a comment could end the list and write anything after it, so each one must be a plain
     /// Kubernetes namespace name.

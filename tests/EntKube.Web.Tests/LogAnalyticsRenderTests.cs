@@ -49,6 +49,10 @@ public class LogAnalyticsRenderTests : BunitContext, IDisposable
         Services.AddSingleton(new SavedLogQueryService(factory));
         Services.AddSingleton<AuthenticationStateProvider>(new SignedIn());
         Services.AddSingleton(new LogPipelineService(null!, factory));
+        Services.AddSingleton(new ToastService());
+
+        // These tests are about what the page does for someone who may do it, so they hold everything.
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
     }
 
     private sealed class SignedIn : AuthenticationStateProvider

@@ -457,7 +457,7 @@ public class VeleroService(
 
     /// <summary>What a schedule's cron may be, in the words the page shows when it is not.</summary>
     public const string ScheduleCronRule =
-        "A schedule is a cron expression such as 0 2 * * *, or a macro such as @daily: letters, digits, spaces and * / , - ? @ only, at most 100 characters.";
+        "A schedule is a cron expression such as 0 2 * * *, or a macro such as @daily, optionally after a time zone such as CRON_TZ=Europe/Stockholm: letters, digits, spaces and * / , - ? @ = _ + only, at most 100 characters.";
 
     /// <summary>What a namespace to back up may be, in the words the page shows when one is not.</summary>
     public const string NamespaceRule =
@@ -475,9 +475,11 @@ public class VeleroService(
     private static readonly Regex KubernetesNameShape = new(@"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z", RegexOptions.Compiled);
 
     // A cron expression or an @-macro: letters (for month and day names and the macros), digits,
-    // spaces and the few marks cron uses. No quote, backslash, colon, hash or line break can
-    // appear, so nothing written inside the schedule's quotes can step outside them.
-    private static readonly Regex CronShape = new(@"^[0-9A-Za-z*/,\- @?]+\z", RegexOptions.Compiled);
+    // spaces and the few marks cron uses. Velero also takes a time zone in front, written
+    // CRON_TZ=Europe/Stockholm or TZ=Etc/GMT+1, so = _ and + are allowed too. No quote, backslash,
+    // colon, hash, tab or line break can appear, so nothing written inside the schedule's quotes
+    // can step outside them.
+    private static readonly Regex CronShape = new(@"^[0-9A-Za-z*/,\- @?=_+]+\z", RegexOptions.Compiled);
 
     /// <summary>
     /// Whether a schedule name is one Kubernetes accepts as it is, so that what is written into
