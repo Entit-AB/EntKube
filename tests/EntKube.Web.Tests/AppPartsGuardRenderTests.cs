@@ -432,6 +432,23 @@ public class AppPartsGuardRenderTests : BunitContext, IDisposable
         ToldItNeeds(TenantFeature.Lifecycle, AccessLevel.Edit);
     }
 
+    /// <summary>
+    /// Adopting resolves drift the other way: the live state overwrites the deployment's stored
+    /// manifests. That changes the deployment as surely as converging does, so the drift
+    /// section's permission alone is not enough — the person must also be able to change
+    /// deployments, and is told so before anything else is looked at.
+    /// </summary>
+    [Fact]
+    public async Task Resolving_drift_alone_is_not_enough_to_overwrite_a_deployments_stored_manifests()
+    {
+        permissions = Holding((TenantFeature.Lifecycle, AccessLevel.Edit), (TenantFeature.Deployments, AccessLevel.View));
+        IRenderedComponent<DriftTab> tab = Render<DriftTab>(p => p.Add(c => c.TenantId, tenantId));
+
+        await Handle(tab, "ConfirmAdoptionAsync");
+
+        ToldItNeeds(TenantFeature.Deployments, AccessLevel.Edit);
+    }
+
     // ───────────────────────────── Rollout watch policies ─────────────────────────────
 
     private async Task SaveAPolicyAsync()

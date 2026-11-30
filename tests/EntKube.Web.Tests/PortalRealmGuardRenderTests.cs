@@ -115,4 +115,26 @@ public class PortalRealmGuardRenderTests : BunitContext, IDisposable
 
         Told.Should().Contain(PortalRoleGuard.RefusalFor(CustomerAccessRole.Admin));
     }
+
+    /// <summary>
+    /// Opening a client's Credentials tab loads its secret into the page. For somebody who may
+    /// not hold it, Keycloak must never be asked: refusing after the secret has been loaded
+    /// would leave it in the page's state. With no Keycloak here, being asked shows as the
+    /// failure it hands back.
+    /// </summary>
+    [Fact]
+    public async Task An_operator_never_has_a_client_secret_fetched_into_the_page()
+    {
+        IRenderedComponent<PortalIdentityDetail> realm = RenderRealm(CustomerAccessRole.Operator);
+        typeof(PortalIdentityDetail).GetField("pSelectedClientUuid", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(realm.Instance, "client-1");
+
+        await Handle(realm, "SwitchPortalClientTab", "secret");
+
+        Told.Should().Contain(PortalRoleGuard.RefusalFor(CustomerAccessRole.Admin));
+        typeof(PortalIdentityDetail).GetField("pClientEditError", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(realm.Instance).Should().BeNull("Keycloak was never asked for the secret");
+        typeof(PortalIdentityDetail).GetField("pClientSecret", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(realm.Instance).Should().BeNull();
+    }
 }

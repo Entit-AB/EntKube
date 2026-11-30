@@ -438,6 +438,28 @@ public class AppKnowledgeRenderTests : BunitContext, IDisposable
             .Should().Contain(EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.Apps, AccessLevel.Edit));
     }
 
+    /// <summary>
+    /// Stamping that the end-of-life notice was given starts the contract's three months. A
+    /// refusal must leave the notice on screen exactly as it was: were it stamped first and
+    /// refused after, the page would show a notice as given that was never recorded.
+    /// </summary>
+    [Fact]
+    public async Task Seeing_an_app_is_not_enough_to_stamp_an_end_of_life_notice_even_on_screen()
+    {
+        permissions = Holding(TenantFeature.Apps, AccessLevel.View);
+        EndOfLifeNotice notice = new() { Id = Guid.NewGuid(), TenantId = tenantId, AppId = app.Id, Component = ".NET 6" };
+
+        IRenderedComponent<AppKnowledgePanel> panel = RenderPanel();
+        await panel.InvokeAsync(() => (Task)typeof(AppKnowledgePanel)
+            .GetMethod("RecordNoticeAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(panel.Instance, [notice])!);
+
+        notice.NoticeGivenAt.Should().BeNull("a refused stamp must not show on the page as given");
+        notice.NoticeGivenBy.Should().BeNull();
+        Services.GetRequiredService<ToastService>().Toasts.Select(t => t.Message)
+            .Should().Contain(EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.Apps, AccessLevel.Edit));
+    }
+
     // ---- A whole document, pasted -------------------------------------------------------
 
     /// <summary>
