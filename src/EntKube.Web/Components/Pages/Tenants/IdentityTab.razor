@@ -163,6 +163,7 @@
                                     </button>
                                     <button class="btn btn-sm btn-outline-danger border-0"
                                             @onclick='() => pendingConfirm = new PendingConfirm($"Delete user \"{user.Username}\"? This cannot be undone.", "Delete", () => DeleteUser(user.Id))'
+                                            disabled="@(!MayManage)"
                                             aria-label="@($"Delete user {user.Username}")">
                                         <i class="bi bi-trash"></i>
                                     </button>
@@ -484,6 +485,7 @@
                             </div>
                             <button class="btn btn-sm btn-outline-danger border-0"
                                     @onclick='() => pendingConfirm = new PendingConfirm($"Delete identity provider \"{idp.Alias}\"? Users will no longer be able to log in through it. This cannot be undone.", "Delete", () => DeleteIdp(idp.Alias))'
+                                    disabled="@(!MayManage)"
                                     aria-label="@($"Delete identity provider {idp.Alias}")">
                                 <i class="bi bi-trash"></i>
                             </button>
@@ -835,11 +837,13 @@
                                 {
                                     <div class="d-flex gap-1">
                                         <button class="btn btn-sm btn-outline-primary border-0"
-                                                @onclick='() => pendingConfirm = new PendingConfirm($"Restore backup of realm \"{b.RealmName}\" from {b.CreatedAt:yyyy-MM-dd HH:mm}? This overwrites the current realm state and cannot be undone.", "Restore", () => RestoreBackup(b.Id))'>
+                                                @onclick='() => pendingConfirm = new PendingConfirm($"Restore backup of realm \"{b.RealmName}\" from {b.CreatedAt:yyyy-MM-dd HH:mm}? This overwrites the current realm state and cannot be undone.", "Restore", () => RestoreBackup(b.Id))'
+                                                disabled="@(!MayManage)">
                                             <i class="bi bi-arrow-counterclockwise me-1"></i>Restore
                                         </button>
                                         <button class="btn btn-sm btn-outline-danger border-0"
                                                 @onclick='() => pendingConfirm = new PendingConfirm($"Delete backup of realm \"{b.RealmName}\" from {b.CreatedAt:yyyy-MM-dd HH:mm}? This cannot be undone.", "Delete", () => DeleteBackup(b.Id))'
+                                                disabled="@(!MayManage)"
                                                 aria-label="@($"Delete backup of {b.RealmName} from {b.CreatedAt:yyyy-MM-dd HH:mm}")">
                                             <i class="bi bi-trash"></i>
                                         </button>
@@ -1026,6 +1030,7 @@
                                     </button>
                                     <button class="btn btn-sm btn-outline-danger border-0"
                                             @onclick='() => pendingConfirm = new PendingConfirm($"Delete client \"{client.ClientId}\"? Applications using this client will stop working. This cannot be undone.", "Delete", () => DeleteClient(client.Id))'
+                                            disabled="@(!MayManage)"
                                             aria-label="@($"Delete client {client.ClientId}")">
                                         <i class="bi bi-trash"></i>
                                     </button>
@@ -1041,7 +1046,7 @@
                                     }
                                     <ul class="nav nav-tabs mb-3 nav-sm" role="tablist" aria-label="Client settings">
                                         @foreach (string ct2 in new[] { "settings", "secret", "mappers" }
-                                            .Where(t => !(t == "secret" && clientDetail.PublicClient)))
+                                            .Where(t => !(t == "secret" && (clientDetail.PublicClient || !MaySeeSecrets))))
                                         {
                                             <li class="nav-item" role="presentation">
                                                 <button class="nav-link py-1 px-2 small @(clientEditTab == ct2 ? "active" : "")"
@@ -2295,7 +2300,7 @@ else if (selectedKeycloak is not null)
         }
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(realms?.Count ?? 0) realms</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => showCreateRealm = !showCreateRealm">
+            <button class="btn btn-sm btn-primary" @onclick="() => showCreateRealm = !showCreateRealm" disabled="@(!MayManage)">
                 <i class="bi bi-plus-circle me-1"></i>New Realm
             </button>
         </div>
@@ -2378,7 +2383,7 @@ else if (selectedKeycloak is not null)
                                 <button class="btn btn-sm btn-outline-danger border-0"
                                         @onclick='() => pendingConfirm = new PendingConfirm($"Delete realm \"{realm.DisplayName}\" ({realm.RealmName})? All its users, clients, roles, and configuration will be permanently destroyed. This cannot be undone.", "Delete realm", () => DeleteRealm(realm.Id))'
                                         aria-label="@($"Delete realm {realm.DisplayName}")"
-                                        disabled="@(deletingRealmId == realm.Id)">
+                                        disabled="@(deletingRealmId == realm.Id || !MayManage)">
                                     @if (deletingRealmId == realm.Id)
                                     {
                                         <span class="spinner-border spinner-border-sm"></span>
@@ -2404,7 +2409,7 @@ else
     @if (EnvironmentId is null)
     {
     <div class="d-flex justify-content-end mb-3">
-        <button class="btn btn-sm btn-outline-primary" @onclick="() => showRegisterExternal = !showRegisterExternal">
+        <button class="btn btn-sm btn-outline-primary" @onclick="() => showRegisterExternal = !showRegisterExternal" disabled="@(!MayManage)">
             <i class="bi bi-plus-circle me-1"></i>Register External Keycloak
         </button>
     </div>
@@ -2559,6 +2564,19 @@ else
     /// When null, behaviour is unchanged — every detected instance is shown.
     /// </summary>
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // What the page offers. Only a courtesy, so the refusal is rare: every handler below asks again,
+    // because an event reaches it whatever the page showed.
+    private bool MayManage => Permissions?.Allows(TenantFeature.Keycloak, AccessLevel.Manage) ?? false;
+
+    private bool MaySeeSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.View) ?? false;
+
+    // What Keycloak itself sends in place of a stored password, and takes back on a save as "keep the
+    // one you have".
+    private const string KeycloakSecretMask = "**********";
 
     /// <summary>
     /// Loads the tenant's detected Keycloak instances and, when <see cref="EnvironmentId"/>
@@ -2820,15 +2838,27 @@ else
 
         if (kc.IsConfigured)
         {
-            try
+            // Opening an instance is something a viewer does. Bringing EntKube's list of its realms
+            // up to date with what Keycloak holds writes the realms it did not know yet into that
+            // list, so only somebody who may change the instance does it; anybody else is shown
+            // the realms already known. It is asked silently — nobody clicked "import".
+            if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit))
             {
-                realms = await KeycloakService.SyncRealmsFromKeycloakAsync(TenantId, kc.Config!.Id);
-            }
-            catch (Exception ex)
-            {
-                realmSyncError = ex.Message;
                 realms = await KeycloakService.GetRealmsForConfigAsync(TenantId, kc.Config!.Id);
             }
+            else
+            {
+                try
+                {
+                    realms = await KeycloakService.SyncRealmsFromKeycloakAsync(TenantId, kc.Config!.Id);
+                }
+                catch (Exception ex)
+                {
+                    realmSyncError = ex.Message;
+                    realms = await KeycloakService.GetRealmsForConfigAsync(TenantId, kc.Config!.Id);
+                }
+            }
+
             storageLinks ??= await StorageService.GetStorageLinksAsync(TenantId);
             apps ??= await KeycloakService.GetAppsAsync(TenantId);
         }
@@ -2913,8 +2943,15 @@ else
         showCreateTheme = false;
     }
 
+    // Named themes are configuration inside an instance. Adding, renaming, copying and removing
+    // one is day-to-day work on it, and asks for Keycloak: Edit.
     private async Task CreateNamedTheme()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak?.Config is null) return;
 
         creatingTheme = true;
@@ -2946,6 +2983,11 @@ else
 
     private async Task SaveNamedThemeMeta()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedNamedTheme is null || string.IsNullOrWhiteSpace(editThemeName)) return;
 
         savingThemeMeta = true;
@@ -2975,6 +3017,11 @@ else
 
     private async Task DuplicateNamedTheme()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak is null || selectedNamedTheme is null) return;
 
         duplicatingTheme = true;
@@ -3007,6 +3054,11 @@ else
 
     private async Task DeleteNamedTheme()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak is null || selectedNamedTheme is null) return;
 
         deletingTheme = true;
@@ -3033,8 +3085,15 @@ else
 
     // ── Register external ─────────────────────────────────────────────────────
 
+    // Registering a Keycloak that EntKube did not install brings a new instance under its
+    // management, with its admin password in the vault: a top-level thing coming into being.
     private async Task RegisterExternal()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         registeringExternal = true;
         registerExternalError = null;
 
@@ -3096,8 +3155,15 @@ else
         }
     }
 
+    // Migrating copies users (without passwords) and themes into this instance, skipping whatever is
+    // already there: it adds to an existing instance and overwrites nothing.
     private async Task ExecuteMigrate()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak is null || migrateSourceKcId == Guid.Empty) return;
 
         migrating = true;
@@ -3269,7 +3335,22 @@ else
             case "settings" when realmSettings is null:
                 loadingSettings = true;
                 StateHasChanged();
-                try { realmSettings = await KeycloakService.GetRealmSettingsAsync(TenantId, selectedRealm.Id); }
+                try
+                {
+                    // The realm's settings carry its mail server's password, which an older or
+                    // external Keycloak returns as it is stored. Whoever may not see secrets is shown
+                    // Keycloak's own mask in its place; saved back, the mask tells Keycloak to keep
+                    // the password it has.
+                    bool maySeeTheMailPassword = !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
+                    KeycloakRealmSettings loaded = await KeycloakService.GetRealmSettingsAsync(TenantId, selectedRealm.Id);
+
+                    if (!maySeeTheMailPassword && !string.IsNullOrEmpty(loaded.SmtpPassword))
+                    {
+                        loaded.SmtpPassword = KeycloakSecretMask;
+                    }
+
+                    realmSettings = loaded;
+                }
                 catch (Exception ex) { settingsError = ex.Message; }
                 finally { loadingSettings = false; }
                 break;
@@ -3287,8 +3368,15 @@ else
         setupAdminUrl = selectedKeycloak?.SuggestedAdminUrl ?? "";
     }
 
+    // Setting up an installed instance configures something that already exists — the component
+    // install made it — so it is a change, not a creation.
     private async Task ConfigureKeycloak()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak is null) return;
 
         configuringKeycloak = true;
@@ -3340,8 +3428,14 @@ else
         }
     }
 
+    // Changing the address and admin login EntKube uses for an existing instance is a change to it.
     private async Task SaveConfig()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak?.Config is null) return;
 
         savingConfig = true;
@@ -3372,8 +3466,15 @@ else
 
     // ── Realm CRUD ────────────────────────────────────────────────────────────
 
+    // A realm is the top-level thing of this permission: bringing one into being, and deleting one
+    // with every user, client and role in it, take the top level.
     private async Task CreateRealm()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak?.Config is null) return;
 
         creatingRealm = true;
@@ -3403,6 +3504,11 @@ else
 
     private async Task DeleteRealm(Guid realmId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeycloak?.Config is null) return;
 
         deletingRealmId = realmId;
@@ -3425,8 +3531,15 @@ else
 
     // ── User CRUD ─────────────────────────────────────────────────────────────
 
+    // Adding and looking after a realm's users — their profile, attributes, password, roles and
+    // groups — is the daily work of whoever runs the realm.
     private async Task AddUser()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingUser = true;
@@ -3454,8 +3567,15 @@ else
         }
     }
 
+    // Deleting a user destroys an identity: its credentials, sessions and links to other providers.
+    // A user created again under the same name is a different person, so it takes the top level.
     private async Task DeleteUser(string userId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -3474,6 +3594,11 @@ else
 
     private async Task AddIdp()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingIdp = true;
@@ -3503,8 +3628,16 @@ else
         }
     }
 
+    // Keycloak deletes every user's link to an identity provider along with the provider, and adding
+    // it back under the same alias does not bring the links back: users who signed in only through it
+    // are cut off for good. That destroys identities, so it takes the top level.
     private async Task DeleteIdp(string alias)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -3521,8 +3654,15 @@ else
 
     // ── Group CRUD ────────────────────────────────────────────────────────────
 
+    // Groups and organisations can be made again with the same name and members: realm
+    // configuration, at Keycloak: Edit.
     private async Task AddGroup()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingGroup = true;
@@ -3548,6 +3688,11 @@ else
 
     private async Task DeleteGroup(string groupId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -3566,6 +3711,11 @@ else
 
     private async Task AddOrg()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingOrg = true;
@@ -3594,8 +3744,14 @@ else
 
     // ── Themes ────────────────────────────────────────────────────────────────
 
+    // Which theme a realm wears is realm configuration.
     private async Task ApplyNamedThemeToRealm()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         applyingNamedTheme = true;
@@ -3633,6 +3789,11 @@ else
 
     private async Task SaveThemes()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingThemes = true;
@@ -3657,8 +3818,15 @@ else
 
     // ── Backup ────────────────────────────────────────────────────────────────
 
+    // Taking a backup and setting its schedule are routine, and stay on Keycloak's own permission
+    // as every service's backups do.
     private async Task CreateBackup()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || backupStorageLinkId == Guid.Empty) return;
 
         creatingBackup = true;
@@ -3681,6 +3849,11 @@ else
 
     private async Task SaveSchedule()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingSchedule = true;
@@ -3705,8 +3878,15 @@ else
         }
     }
 
+    // Restoring overwrites the live realm with the backup, and deleting a backup throws away the
+    // safety net: neither can be undone, so both take the top level.
     private async Task RestoreBackup(Guid backupId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         backupError = null;
 
         try
@@ -3722,6 +3902,11 @@ else
 
     private async Task DeleteBackup(Guid backupId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         backupError = null;
 
         try
@@ -3741,9 +3926,31 @@ else
 
     // ── Portal ────────────────────────────────────────────────────────────────
 
+    // Linking a realm to an app gives that customer's portal users the management of its users,
+    // groups and identity providers. Linking a realm nobody holds is a change to it: Edit. Linking
+    // one another app holds takes it away from that customer, so that asks for the top level. What
+    // the realm is linked to is read afresh, not taken from the page, which may be stale.
     private async Task LinkApp()
     {
         if (selectedRealm is null || linkAppId == Guid.Empty) return;
+
+        Guid realmId = selectedRealm.Id;
+        Guid? linkedNow = selectedRealm.LinkedAppId;
+
+        if (selectedKeycloak?.Config is not null)
+        {
+            List<KeycloakRealm> current = await KeycloakService.GetRealmsForConfigAsync(TenantId, selectedKeycloak.Config.Id);
+            linkedNow = current.FirstOrDefault(r => r.Id == realmId)?.LinkedAppId;
+        }
+
+        bool takesItFromAnotherApp = linkedNow is Guid holder && holder != linkAppId;
+
+        if (takesItFromAnotherApp
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
 
         portalError = null;
 
@@ -3763,8 +3970,15 @@ else
         }
     }
 
+    // Unlinking takes away the customer portal's hold on the realm; it removes a binding, nothing in
+    // the realm itself.
     private async Task UnlinkApp()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         portalError = null;
@@ -3800,8 +4014,14 @@ else
 
     // ── Roles ─────────────────────────────────────────────────────────────────
 
+    // A role can be made again with the same name: adding and removing roles is realm configuration.
     private async Task AddRole()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingRole = true;
@@ -3822,6 +4042,11 @@ else
 
     private async Task DeleteRole(string roleName)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -3835,8 +4060,14 @@ else
 
     // ── Clients ───────────────────────────────────────────────────────────────
 
+    // Adding a client and changing its settings configure an existing realm.
     private async Task AddClient()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingClient = true;
@@ -3890,6 +4121,15 @@ else
 
         if (tab == "secret" && clientSecret is null && selectedClientUuid is not null)
         {
+            // A confidential client's secret is a secret like any in the vault: it is fetched only
+            // for somebody who may see secrets. Asked before it is fetched, not before it is
+            // unmasked — a masked input still carries its value to the browser.
+            if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+            {
+                clientEditTab = "settings";
+                return;
+            }
+
             try
             {
                 clientSecret = await KeycloakService.GetClientSecretAsync(TenantId, selectedRealm!.Id, selectedClientUuid);
@@ -3912,6 +4152,11 @@ else
 
     private async Task SaveClientSettings()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || clientDetail is null) return;
 
         savingClient = true;
@@ -3926,8 +4171,15 @@ else
         finally { savingClient = false; }
     }
 
+    // Deleting a client destroys the identity the applications using it sign in as; one created
+    // again under the same name has a new id and a new secret, so it takes the top level.
     private async Task DeleteClient(string clientUuid)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -3940,8 +4192,15 @@ else
         catch (Exception ex) { Toasts.Error($"Failed to delete client: {ex.Message}"); }
     }
 
+    // Rotating a client's secret is operating it. The new secret is shown at this level alone,
+    // because the person has just made it; the old one is never shown.
     private async Task RegenerateSecret()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || selectedClientUuid is null) return;
 
         savingClient = true;
@@ -3957,8 +4216,14 @@ else
         finally { savingClient = false; }
     }
 
+    // Protocol mappers shape the tokens a client receives: client configuration, at Keycloak: Edit.
     private async Task AddMapper()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || selectedClientUuid is null || string.IsNullOrWhiteSpace(newMapperName)) return;
 
         savingMapper = true;
@@ -3995,6 +4260,11 @@ else
 
     private async Task SaveMapperEdit()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || selectedClientUuid is null || editingMapperId is null) return;
 
         savingMapper = true;
@@ -4020,6 +4290,11 @@ else
 
     private async Task DeleteMapper(string mapperId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || selectedClientUuid is null) return;
 
         try
@@ -4145,6 +4420,11 @@ else
 
     private async Task SaveUserProfile(string userId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingUserEdit = true;
@@ -4178,6 +4458,11 @@ else
 
     private async Task SaveUserAttributes(string userId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         savingUserEdit = true;
@@ -4202,6 +4487,11 @@ else
 
     private async Task ResetUserPassword(string userId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || string.IsNullOrWhiteSpace(editUserNewPassword)) return;
 
         savingUserEdit = true;
@@ -4219,6 +4509,11 @@ else
 
     private async Task AddRoleToUser(string userId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || string.IsNullOrEmpty(addRoleToUserId) || roles is null) return;
 
         KeycloakRole? role = roles.FirstOrDefault(r => r.Id == addRoleToUserId);
@@ -4235,6 +4530,11 @@ else
 
     private async Task RemoveUserRole(string userId, KeycloakRole role)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -4247,6 +4547,11 @@ else
 
     private async Task AddUserToGroup(string userId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || string.IsNullOrEmpty(addGroupToUserId)) return;
 
         try
@@ -4260,6 +4565,11 @@ else
 
     private async Task RemoveUserFromGroup(string userId, string groupId)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null) return;
 
         try
@@ -4280,8 +4590,15 @@ else
 
     // ── Realm Settings ────────────────────────────────────────────────────────
 
+    // Login rules, token lifetimes, the password policy and the realm's mail server are realm
+    // configuration.
     private async Task SaveRealmSettings()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedRealm is null || realmSettings is null) return;
 
         savingSettings = true;
