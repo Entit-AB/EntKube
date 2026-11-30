@@ -737,6 +737,21 @@ public class TicketMoveTests : IDisposable
         db.TicketPresences.Add(new TicketPresence { TicketId = ticket.Id, TenantId = ours, UserId = "agent-1", Name = "Agent" });
         db.TicketHighlights.Add(new TicketHighlight { Id = highlightId, TenantId = ours, EventId = note.Id, Text = "Loggar" });
         db.TicketIssueLinks.Add(new TicketIssueLink { Id = issueLinkId, TenantId = ours, TicketId = ticket.Id, Url = "https://issues.example.invalid/1", Reference = "BUG-1" });
+
+        // And a screenshot that came with the reporter's mail. It belongs to the mail, which
+        // stays in our mailbox, so its row keeps our tenant.
+        InboundMailMessage reported = new()
+        {
+            Id = Guid.NewGuid(), TenantId = ours, MessageId = Guid.NewGuid().ToString("N"),
+            FromAddress = Reporter, Subject = "Remissen svarar inte", TicketId = ticket.Id,
+        };
+        db.InboundMailMessages.Add(reported);
+        Guid mailAttachmentId = Guid.NewGuid();
+        db.TicketAttachments.Add(new TicketAttachment
+        {
+            Id = mailAttachmentId, TenantId = ours, InboundMailMessageId = reported.Id, FileName = "screenshot.png",
+            Source = AttachmentSource.Mail, CustomerVisible = true, Stored = true,
+        });
         await db.SaveChangesAsync();
 
         await tickets.MoveAsync(ours, ticket.Id, theirCustomer, theirApp, "nils", "Deras applikation.", Tue(11));
@@ -751,10 +766,21 @@ public class TicketMoveTests : IDisposable
         db.TicketHighlights.Single(h => h.Id == highlightId).TenantId.Should().Be(theirs);
         db.TicketIssueLinks.Single(l => l.Id == issueLinkId).TenantId.Should().Be(theirs);
 
-        // And the destination lists the file through the same read its ticket screen uses.
+        // The mail's screenshot stays with the mail, in our mailbox.
+        db.TicketAttachments.Single(a => a.Id == mailAttachmentId).TenantId.Should().Be(ours);
+
+        // And the destination lists both files through the same read its ticket screen uses: a
+        // ticket's files are admitted by whose ticket it is, not by the tenant on each row. Its
+        // customer sees the screenshot they sent in the portal, too.
         TicketAttachmentService attachments = new(new TestDbContextFactory(connection), new UnconfiguredAttachmentStore());
         List<AttachmentView> theirView = await attachments.ForTicketAsync(theirs, ticket.Id);
-        theirView.Select(a => a.Id).Should().Equal(attachmentId);
+        theirView.Select(a => a.Id).Should().BeEquivalentTo([attachmentId, mailAttachmentId]);
+
+        List<AttachmentView> theirCustomersView = await attachments.ForCustomerTicketAsync(theirs, theirCustomer, ticket.Id);
+        theirCustomersView.Select(a => a.Id).Should().Equal(mailAttachmentId);
+
+        // The tenant it left no longer owns the ticket, so it sees none of them.
+        (await attachments.ForTicketAsync(ours, ticket.Id)).Should().BeEmpty();
     }
 
     /// <summary>The queue reads describe what was worked and when it is due.</summary>

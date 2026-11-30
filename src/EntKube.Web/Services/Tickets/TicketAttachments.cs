@@ -403,37 +403,77 @@ public class TicketAttachmentService(IDbContextFactory<SupportDbContext> dbFacto
     /// <summary>
     /// A ticket's attachments: its own, and those of every mail filed on it — including mails
     /// filed on duplicates merged into it, so the whole matter's files are in one place.
+    ///
+    /// <para>Admitted by whose TICKET it is, not by the tenant on each file. A ticket moved to
+    /// another tenant takes its own files along, but a file that came with a mail stays with the
+    /// mail, in the mailbox of the tenant it arrived at — so asking by the file's tenant hid the
+    /// reporter's screenshot from the tenant the ticket now lives in. The caller's tenant must own
+    /// the ticket: a tenant that does not lists nothing, whichever tenant each file carries, and
+    /// that includes the tenant a ticket moved away from.</para>
     /// </summary>
     public async Task<List<AttachmentView>> ForTicketAsync(Guid tenantId, Guid ticketId, CancellationToken ct = default)
     {
         using SupportDbContext db = await dbFactory.CreateDbContextAsync(ct);
 
+        // Whose ticket is it? Only its owner sees its files.
+        if (!await db.Tickets.AnyAsync(t => t.Id == ticketId && t.TenantId == tenantId, ct))
+        {
+            return [];
+        }
+
+        // The ticket, and the duplicates of this tenant's that were merged into it.
         List<Guid> tickets = [ticketId, .. await db.Tickets
             .Where(t => t.MergedIntoTicketId == ticketId && t.TenantId == tenantId).Select(t => t.Id).ToListAsync(ct)];
 
+        // The mails filed on any of them.
         List<Guid> mails = await db.InboundMailMessages
             .Where(m => m.TicketId != null && tickets.Contains(m.TicketId.Value))
             .Select(m => m.Id).ToListAsync(ct);
 
+        // Every file on those tickets and mails. Each of those tickets is this tenant's, which is
+        // what admits the file — not the tenant it was written in.
         List<TicketAttachment> rows = await db.TicketAttachments.AsNoTracking()
-            .Where(a => a.TenantId == tenantId
-                        && ((a.TicketId != null && tickets.Contains(a.TicketId.Value))
-                            || (a.InboundMailMessageId != null && mails.Contains(a.InboundMailMessageId.Value))))
+            .Where(a => (a.TicketId != null && tickets.Contains(a.TicketId.Value))
+                        || (a.InboundMailMessageId != null && mails.Contains(a.InboundMailMessageId.Value)))
             .OrderBy(a => a.CreatedAt)
             .ToListAsync(ct);
 
         return [.. rows.Select(View)];
     }
 
-    /// <summary>The file's bytes and how to serve them — only for this tenant's attachment.</summary>
+    /// <summary>
+    /// The file's bytes and how to serve them — only for a file on a ticket this tenant owns,
+    /// by the same rule as <see cref="ForTicketAsync"/>: its own ticket, or the ticket of the mail
+    /// it came with. A file on no ticket at all (a mail not filed on one) is its own tenant's.
+    ///
+    /// <para>The bytes are fetched through the ASKING tenant's storage: the store resolves a link
+    /// only through the tenant that asks. A file whose ticket moved here from another tenant was
+    /// stored behind that tenant's link, so it is listed here and opens to nothing — the bytes
+    /// never cross tenants.</para>
+    /// </summary>
     public async Task<(AttachmentView Meta, Stream Content)?> OpenAsync(Guid tenantId, Guid attachmentId, CancellationToken ct = default)
     {
         using SupportDbContext db = await dbFactory.CreateDbContextAsync(ct);
 
         TicketAttachment? row = await db.TicketAttachments.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.Id == attachmentId && a.TenantId == tenantId && a.Stored, ct);
+            .FirstOrDefaultAsync(a => a.Id == attachmentId && a.Stored, ct);
 
         if (row is null || row.StorageLinkId is not Guid linkId || row.ObjectKey is null)
+        {
+            return null;
+        }
+
+        // Which ticket is the file on: its own, or the one its mail was filed on.
+        Guid? ticketId = row.TicketId ?? (row.InboundMailMessageId is Guid mailId
+            ? await db.InboundMailMessages.Where(m => m.Id == mailId).Select(m => m.TicketId).FirstOrDefaultAsync(ct)
+            : null);
+
+        // On a ticket, the ticket's owner may open it. On none, the tenant it was kept for may.
+        bool ours = ticketId is Guid onTicket
+            ? await db.Tickets.AnyAsync(t => t.Id == onTicket && t.TenantId == tenantId, ct)
+            : row.TenantId == tenantId;
+
+        if (!ours)
         {
             return null;
         }
@@ -480,8 +520,10 @@ public class TicketAttachmentService(IDbContextFactory<SupportDbContext> dbFacto
             .Where(m => m.TicketId != null && tickets.Contains(m.TicketId.Value) && !m.IsDeliveryReport)
             .Select(m => m.Id).ToListAsync(ct);
 
+        // As for agents, a file is admitted by whose ticket it is (checked above, with the
+        // customer), not by the tenant on the file: a moved ticket's mail files stay with the mail.
         List<TicketAttachment> rows = await db.TicketAttachments.AsNoTracking()
-            .Where(a => a.TenantId == tenantId && a.CustomerVisible
+            .Where(a => a.CustomerVisible
                         && ((a.TicketId != null && tickets.Contains(a.TicketId.Value))
                             || (a.InboundMailMessageId != null && mails.Contains(a.InboundMailMessageId.Value))))
             .OrderBy(a => a.CreatedAt)
@@ -500,8 +542,10 @@ public class TicketAttachmentService(IDbContextFactory<SupportDbContext> dbFacto
     {
         using SupportDbContext db = await dbFactory.CreateDbContextAsync(ct);
 
+        // The file is admitted by its ticket below — whose it is, and whose customer — not by the
+        // tenant on the file, which for a moved ticket's mail is the tenant it arrived at.
         TicketAttachment? row = await db.TicketAttachments.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.Id == attachmentId && a.TenantId == tenantId && a.Stored && a.CustomerVisible, ct);
+            .FirstOrDefaultAsync(a => a.Id == attachmentId && a.Stored && a.CustomerVisible, ct);
 
         if (row is null || row.StorageLinkId is not Guid linkId || row.ObjectKey is null)
         {

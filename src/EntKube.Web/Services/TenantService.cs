@@ -921,14 +921,18 @@ public class TenantService(
     /// links survive an unregister (only their "provisioned from" pointer is cleared), so no
     /// storage binding is among them.</para>
     ///
-    /// <para>The cluster's own maintenance windows and alert routing rules go with it, listed but
-    /// not confirmed one by one: the database would otherwise set their cluster to null, and to
-    /// everything that reads them that means every cluster.</para>
+    /// <para>The settings filed against the cluster go with it, listed but not confirmed one by
+    /// one: maintenance windows and alert routing rules (the database would set their cluster to
+    /// null, and to everything that reads them that means every cluster), and what names the
+    /// cluster by id alone — synthetic checks, objectives, telemetry alert rules, mesh mTLS
+    /// postures, trust bundles, certificate distributions. A RUM site stays and loses its link.
+    /// The vault secrets that synced to the cluster stop syncing, and the plan says how many.</para>
     ///
     /// <para>Some things refuse it whatever was confirmed: a just-in-time grant whose access may
     /// still be on the cluster, a VPN tunnel the cluster takes part in, an Elasticsearch cluster
     /// elsewhere that searches one here, a Keycloak or Harbor elsewhere that keeps its data in a
-    /// database here, and another tenant's app using a service here. Each would be left
+    /// database here, an OpenStack connection that routes its traffic through the cluster, and
+    /// another tenant's app using a service here. Each would be left
     /// configured with nothing in EntKube able to undo it, or is not this tenant's to remove, so
     /// the person is told to deal with it first.</para>
     ///
@@ -986,6 +990,12 @@ public class TenantService(
             // The components were read before the transaction, from Catalog. If the set changed
             // since — a Keycloak installed a moment ago — its realms and their apps' links are not
             // in the plan, so we refuse and let the person look again rather than delete them unseen.
+            // ⚠️ This narrows the window; it does not close it. Catalog answers on its own
+            // connection, outside this transaction, so it takes no locks here, and the plan's
+            // realm and binding queries only lock the components it already knew. A component
+            // installed after this check and before the cluster's DELETE could still have its
+            // realms and its apps' bindings cascade away unseen. Reading ClusterComponents through
+            // our own context would close it, and is what CatalogContractAdoptionTests forbids.
             HashSet<Guid> componentsNow = [.. (await catalog.GetComponentsForClusterAsync(tenantId, id, ct)).Select(c => c.Id)];
 
             if (!componentsNow.SetEquals(componentIds))
@@ -1068,8 +1078,9 @@ public class TenantService(
             List<Guid> historicalGrantIds = [.. reading.HistoricalGrantIds];
             await db.JitGrants.Where(g => historicalGrantIds.Contains(g.Id)).ExecuteDeleteAsync(ct);
 
-            // The references inside the cluster's own cascade that would trip it, and the
-            // settings scoped to it that would otherwise widen to every cluster, then the cluster
+            // The references inside the cluster's own cascade that would trip it, the settings
+            // filed against it that would otherwise point at nothing or widen to every cluster,
+            // and the sync of vault secrets that targeted it — then the cluster
             // row itself, which takes its components, routes, data services, kubeconfig — and the
             // confirmed links of apps to those services — with it.
             IQueryable<Guid> thisCluster = db.KubernetesClusters.Where(c => c.Id == id).Select(c => c.Id);
@@ -1104,16 +1115,23 @@ public class TenantService(
             : string.Join("; ", plan.Deployments.Select(d => $"{d.AppName}/{d.EnvironmentName}/{d.DeploymentName} ({d.Id})"));
         string links = plan.LinksFromElsewhere.Count == 0
             ? "none"
-            : string.Join("; ", plan.LinksFromElsewhere.Select(l => $"{l.AppName}/{l.EnvironmentName}/{l.DeploymentName ?? "(allowance)"} to {l.Service} ({l.Id})"));
+            : string.Join("; ", plan.LinksFromElsewhere.Select(l => $"{l.AppName}/{l.EnvironmentName}/{l.DeploymentName ?? l.AppWideLink} to {l.Service} ({l.Id})"));
 
+        // This tenant's settings by name, another tenant's as a count — the same rule as the dialog.
         string settings = plan.ClusterSettings.Count == 0 ? "none" : string.Join("; ", plan.ClusterSettings);
+
+        if (plan.OtherTenantsClusterSettings > 0)
+        {
+            settings += $" (and {plan.OtherTenantsClusterSettings} of another tenant)";
+        }
 
         // The column holds a thousand characters; a cluster with many deployments says less
         // rather than failing the unregister for want of room.
         return Shorten(
             $"Cluster {clusterId} of tenant {tenantId} unregistered; nothing on the cluster was touched. " +
             $"Deployment records removed: {deployments}. Links of apps removed: {links}. " +
-            $"Settings for the cluster removed: {settings}.",
+            $"Settings for the cluster removed: {settings}. " +
+            $"Vault secrets that stop syncing to Kubernetes: {plan.VaultSecretsThatStopSyncing}.",
             AuditDetailsLength);
     }
 
@@ -1263,23 +1281,129 @@ public class TenantService(
                 "That is not this tenant's to remove, so the cluster cannot be unregistered from here.");
         }
 
-        // The settings scoped to this cluster: maintenance windows and alert routing rules. To
-        // everything that reads them, no cluster means every cluster — so the database's set-null
-        // would turn a window for this cluster into one silencing incidents everywhere. They go
-        // with the cluster instead, and the person is told which.
-        List<string> windows = await db.MaintenanceWindows
-            .Where(w => w.ClusterId == clusterId)
-            .OrderBy(w => w.StartsAt)
-            .Select(w => "maintenance window \"" + w.Title + "\"")
-            .ToListAsync(ct);
-        List<string> rules = await db.AlertRoutingRules
-            .Where(r => r.MatchClusterId == clusterId)
-            .OrderBy(r => r.Name)
-            .Select(r => "alert routing rule \"" + r.Name + "\"")
+        // An OpenStack connection can send its API traffic through an egress relay on this
+        // cluster. Without the cluster the route points at nothing, and clearing it would send
+        // the traffic straight out of the EntKube server instead — from an address the provider
+        // may not allow. Which way it goes instead is the person's call, so it refuses. Another
+        // tenant's connection is counted, never named.
+        List<NamedFor> routedConnections = await db.OpenStackConnections
+            .Where(c => c.RouteViaClusterId == clusterId)
+            .Select(c => new NamedFor(c.TenantId, c.Name))
             .ToListAsync(ct);
 
-        ClusterUnregisterPlan plan = new(deployments, blockers, links) { ClusterSettings = [.. windows, .. rules] };
+        foreach (NamedFor connection in routedConnections.Where(c => c.TenantId == tenantId))
+        {
+            blockers.Add(
+                $"The OpenStack connection \"{connection.Name}\" routes its API traffic through this cluster. " +
+                "Choose another route for it first.");
+        }
+
+        int othersRoutedConnections = routedConnections.Count(c => c.TenantId != tenantId);
+
+        if (othersRoutedConnections > 0)
+        {
+            blockers.Add(
+                "An OpenStack connection of another tenant routes its API traffic through this cluster. " +
+                "That is not this tenant's to change, so the cluster cannot be unregistered from here.");
+        }
+
+        // The settings filed against this cluster, which go with it rather than outliving it.
+        // This tenant's are named; another tenant's are only counted.
+        (List<string> settings, int othersSettings) = await FindClusterSettingsAsync(db, tenantId, clusterId, ct);
+
+        // The vault secrets of this tenant that sync to the cluster. Their sync is turned off
+        // rather than left without a target, and the person is told how many.
+        int vaultSecretsThatStopSyncing = await db.VaultSecrets
+            .CountAsync(s => s.Vault.TenantId == tenantId
+                             && s.SyncToKubernetes
+                             && s.KubernetesClusterId == clusterId
+                             && s.OwnerClusterId != clusterId, ct);
+
+        ClusterUnregisterPlan plan = new(deployments, blockers, links)
+        {
+            ClusterSettings = settings,
+            OtherTenantsClusterSettings = othersSettings,
+            VaultSecretsThatStopSyncing = vaultSecretsThatStopSyncing,
+        };
         return new PlanReading(plan, historicalGrantIds);
+    }
+
+    /// <summary>A row that names a cluster, with whose it is and what it is called.</summary>
+    private sealed record NamedFor(Guid TenantId, string Name);
+
+    /// <summary>
+    /// The settings filed against one cluster, in words: this tenant's by name, another
+    /// tenant's as a bare count. Both go with the cluster (see
+    /// <see cref="ClearClusterReferencesAsync"/>); only the naming is the tenant's business.
+    ///
+    /// <para>Two kinds hold the cluster by a set-null key, and to everything that reads them no
+    /// cluster means every cluster: maintenance windows and alert routing rules. The rest name
+    /// it by id with no key at all, so the database would leave them pointing at nothing: a
+    /// synthetic check (its incident is filed on the cluster, and a missing cluster makes the
+    /// database refuse that incident, so its alert would never fire again), a service level
+    /// objective, a telemetry alert rule pinned to the cluster (with no cluster it would evaluate
+    /// every one), the cluster's mesh mTLS postures, trust bundles and certificate distributions.
+    /// A RUM site is the customer's front end and stays; it only loses its link, which to its
+    /// readers means "no cluster to cross-link traces to" and widens nothing.</para>
+    ///
+    /// <para>A rule that a check or an objective keeps for itself goes with its owner and is not
+    /// listed twice.</para>
+    /// </summary>
+    private static async Task<(List<string> Ours, int Others)> FindClusterSettingsAsync(
+        ApplicationDbContext db, Guid tenantId, Guid clusterId, CancellationToken ct)
+    {
+        List<NamedFor> found = [];
+
+        found.AddRange(await db.MaintenanceWindows
+            .Where(w => w.ClusterId == clusterId)
+            .OrderBy(w => w.StartsAt)
+            .Select(w => new NamedFor(w.TenantId, "maintenance window \"" + w.Title + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.AlertRoutingRules
+            .Where(r => r.MatchClusterId == clusterId)
+            .OrderBy(r => r.Name)
+            .Select(r => new NamedFor(r.TenantId, "alert routing rule \"" + r.Name + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.SyntheticChecks
+            .Where(c => c.ClusterId == clusterId)
+            .OrderBy(c => c.Name)
+            .Select(c => new NamedFor(c.TenantId, "synthetic check \"" + c.Name + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.ServiceLevelObjectives
+            .Where(s => s.ClusterId == clusterId)
+            .OrderBy(s => s.Name)
+            .Select(s => new NamedFor(s.TenantId, "service level objective \"" + s.Name + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.TelemetryAlertRules
+            .Where(r => r.ClusterId == clusterId && r.CheckId == null && r.SloId == null)
+            .OrderBy(r => r.Name)
+            .Select(r => new NamedFor(r.TenantId, "telemetry alert rule \"" + r.Name + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.RumSites
+            .Where(s => s.ClusterId == clusterId)
+            .OrderBy(s => s.Name)
+            .Select(s => new NamedFor(s.TenantId, "RUM site \"" + s.Name + "\" (kept, without its link to this cluster)"))
+            .ToListAsync(ct));
+        found.AddRange(await db.MeshMtlsPolicies
+            .Where(p => p.ClusterId == clusterId)
+            .OrderBy(p => p.Namespace)
+            .Select(p => new NamedFor(p.TenantId, "mesh mTLS posture for namespace \"" + p.Namespace + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.CaTrustBundles
+            .Where(b => b.ClusterId == clusterId)
+            .OrderBy(b => b.Name)
+            .Select(b => new NamedFor(b.TenantId, "trust bundle \"" + b.Name + "\""))
+            .ToListAsync(ct));
+        found.AddRange(await db.CertificateDistributions
+            .Where(d => d.ClusterId == clusterId)
+            .OrderBy(d => d.Name)
+            .Select(d => new NamedFor(d.TenantId, "certificate distribution \"" + d.Name + "\""))
+            .ToListAsync(ct));
+
+        List<string> ours = [.. found.Where(f => f.TenantId == tenantId).Select(f => f.Name)];
+        int others = found.Count(f => f.TenantId != tenantId);
+
+        return (ours, others);
     }
 
     /// <summary>A Keycloak or Harbor whose data lives in a database on the cluster, and whose it is.</summary>
@@ -1524,8 +1648,9 @@ public class TenantService(
     /// environment and lives on; only its "provisioned from" pointer is cleared. It is NOT
     /// deleted, because vaulted secrets point at it.</para>
     ///
-    /// <para>And the settings scoped to the cluster that a set-null would widen to every cluster
-    /// — maintenance windows and alert routing rules — are deleted.</para>
+    /// <para>And the settings filed against the cluster go with it, whichever tenant wrote them
+    /// (see <see cref="FindClusterSettingsAsync"/> for each kind and why); a RUM site only loses
+    /// its link, and a vault secret that synced to the cluster stops syncing.</para>
     /// </summary>
     private static async Task ClearClusterReferencesAsync(
         ApplicationDbContext db, IQueryable<Guid> clusterIds, IReadOnlyCollection<Guid> clusterComponentIds, CancellationToken ct)
@@ -1561,6 +1686,64 @@ public class TenantService(
         await db.AlertRoutingRules
             .Where(r => r.MatchClusterId != null && clusterIds.Contains(r.MatchClusterId.Value))
             .ExecuteDeleteAsync(ct);
+
+        // The monitoring filed against the cluster by its id alone — no key, so the database
+        // would leave it pointing at nothing. A synthetic check would go on probing and file its
+        // alert on a cluster that is gone, which the database refuses, so the alert would never
+        // fire again; a telemetry alert rule with no cluster evaluates every cluster. The rules
+        // go first, together with any rule a departing check or objective keeps for itself, then
+        // the objectives (and any built on a departing check), then the checks. Their history —
+        // check results, daily tallies — goes with them by cascade.
+        IQueryable<Guid> checkIds = db.SyntheticChecks
+            .Where(c => clusterIds.Contains(c.ClusterId))
+            .Select(c => c.Id);
+        IQueryable<Guid> objectiveIds = db.ServiceLevelObjectives
+            .Where(s => clusterIds.Contains(s.ClusterId) || (s.CheckId != null && checkIds.Contains(s.CheckId.Value)))
+            .Select(s => s.Id);
+
+        await db.TelemetryAlertRules
+            .Where(r => (r.ClusterId != null && clusterIds.Contains(r.ClusterId.Value))
+                        || (r.CheckId != null && checkIds.Contains(r.CheckId.Value))
+                        || (r.SloId != null && objectiveIds.Contains(r.SloId.Value)))
+            .ExecuteDeleteAsync(ct);
+        await db.ServiceLevelObjectives
+            .Where(s => clusterIds.Contains(s.ClusterId) || (s.CheckId != null && checkIds.Contains(s.CheckId.Value)))
+            .ExecuteDeleteAsync(ct);
+        await db.SyntheticChecks
+            .Where(c => clusterIds.Contains(c.ClusterId))
+            .ExecuteDeleteAsync(ct);
+
+        // A RUM site is the customer's front end, not the cluster's. It stays, and only loses its
+        // link: to its readers no cluster means "nothing to cross-link traces to", which narrows
+        // what it shows rather than widening it.
+        await db.RumSites
+            .Where(s => s.ClusterId != null && clusterIds.Contains(s.ClusterId.Value))
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.ClusterId, (Guid?)null), ct);
+
+        // The cluster's mesh mTLS postures, trust bundles (their source certificates go with them
+        // by cascade) and certificate distributions pinned to it. These are EntKube's records of
+        // what it applied there; what is on the cluster itself is left as it is.
+        await db.MeshMtlsPolicies
+            .Where(p => clusterIds.Contains(p.ClusterId))
+            .ExecuteDeleteAsync(ct);
+        await db.CaTrustBundles
+            .Where(b => clusterIds.Contains(b.ClusterId))
+            .ExecuteDeleteAsync(ct);
+        await db.CertificateDistributions
+            .Where(d => d.ClusterId != null && clusterIds.Contains(d.ClusterId.Value))
+            .ExecuteDeleteAsync(ct);
+
+        // The vault secrets that sync to the cluster as a Kubernetes Secret. The database would
+        // clear their cluster and leave them syncing, and to the deployment importer a syncing
+        // secret with no cluster is one synced to every cluster — it would take a live Secret of
+        // the same name on any other cluster for EntKube's own and not import it. So their sync
+        // is turned off, explicitly. The secret, its value, and the Secret name and namespace it
+        // synced as are kept: syncing it somewhere else is a matter of choosing the cluster.
+        await db.VaultSecrets
+            .Where(s => s.KubernetesClusterId != null && clusterIds.Contains(s.KubernetesClusterId.Value))
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(s => s.SyncToKubernetes, false)
+                .SetProperty(s => s.KubernetesClusterId, (Guid?)null), ct);
     }
 
     // --- User lookup ---
@@ -1622,11 +1805,22 @@ public sealed record ClusterUnregisterPlan(
     public IEnumerable<Guid> RemovalIds => Deployments.Select(d => d.Id).Concat(LinksFromElsewhere.Select(l => l.Id));
 
     /// <summary>
-    /// The settings scoped to this cluster that go with it — its maintenance windows and alert
-    /// routing rules, in words. Not confirmed one by one: they are the cluster's own, and left
-    /// behind they would apply to every cluster.
+    /// This tenant's settings filed against the cluster that go with it, in words: maintenance
+    /// windows, alert routing rules, synthetic checks, objectives, telemetry alert rules, mesh
+    /// mTLS postures, trust bundles, certificate distributions — and RUM sites, which stay but
+    /// lose their link. Not confirmed one by one: they are the cluster's own, and left behind
+    /// they would point at nothing, or apply to every cluster.
     /// </summary>
     public IReadOnlyList<string> ClusterSettings { get; init; } = [];
+
+    /// <summary>
+    /// How many such settings another tenant filed against this cluster. They go too; their
+    /// names are that tenant's business, so they are only counted.
+    /// </summary>
+    public int OtherTenantsClusterSettings { get; init; }
+
+    /// <summary>How many of this tenant's vault secrets sync to the cluster, and stop syncing when it goes.</summary>
+    public int VaultSecretsThatStopSyncing { get; init; }
 }
 
 /// <summary>

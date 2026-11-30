@@ -710,6 +710,191 @@ public class ClusterUnregisterTests : IDisposable
         unregistered.Details.Should().Contain("Patch night").And.Contain("Silence dev");
     }
 
+    /// <summary>
+    /// The plan names what belongs to this tenant and only counts what belongs to another. A
+    /// maintenance window can be filed against any cluster id, so another tenant's window for
+    /// this cluster exists — its title is theirs, and is not shown here. It still goes with the
+    /// cluster: left behind it would cover every cluster they run.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithAnotherTenantsWindowAndCheckForIt_CountsThemWithoutNamingThem()
+    {
+        await SeedWindowAndRuleAsync(clusterId, "Patch night", "Silence dev");
+        Guid theirTenant = await SeedBareTenantAsync();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.MaintenanceWindows.Add(new MaintenanceWindow
+            {
+                Id = Guid.NewGuid(), TenantId = theirTenant, ClusterId = clusterId, Title = "Their patch night",
+                StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "them",
+            });
+            ctx.SyntheticChecks.Add(new SyntheticCheck { Id = Guid.NewGuid(), TenantId = theirTenant, ClusterId = clusterId, Name = "Their probe", Url = "https://their.example.invalid" });
+            await ctx.SaveChangesAsync();
+        }
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.ClusterSettings.Should().BeEquivalentTo(
+            ["maintenance window \"Patch night\"", "alert routing rule \"Silence dev\""]);
+        plan.OtherTenantsClusterSettings.Should().Be(2);
+    }
+
+    // ── Settings filed against the cluster by id alone ────────────────────────
+
+    /// <summary>
+    /// Some settings name a cluster by its id with no foreign key behind it, so the database does
+    /// nothing to them when the cluster goes: a synthetic check (its incident is filed on the
+    /// cluster), a service level objective, a telemetry alert rule pinned to it, a RUM site's
+    /// link to it, and the cluster's mesh mTLS postures, trust bundles and certificate
+    /// distributions. The plan lists them with the cluster's other settings. A rule a check or an
+    /// objective keeps for itself goes with its owner and is not listed twice.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithMonitoringAndTrustFiledAgainstIt_ListsThem()
+    {
+        await SeedClusterScopedSettingsAsync(clusterId, tenantId, "");
+        await SeedClusterScopedSettingsAsync(otherClusterId, tenantId, " on b");
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.ClusterSettings.Should().BeEquivalentTo(
+        [
+            "synthetic check \"Login page\"",
+            "service level objective \"Checkout\"",
+            "telemetry alert rule \"Error rate\"",
+            "RUM site \"Shop\" (kept, without its link to this cluster)",
+            "mesh mTLS posture for namespace \"journal\"",
+            "trust bundle \"corp-ca\"",
+            "certificate distribution \"wildcard\"",
+        ]);
+        plan.OtherTenantsClusterSettings.Should().Be(0);
+    }
+
+    /// <summary>
+    /// What those settings would do if left behind: the synthetic check keeps probing from the
+    /// management plane, and its alert is filed against a cluster that no longer exists — the
+    /// database refuses the incident, and the alert silently never fires again. A telemetry
+    /// alert rule with no cluster evaluates every cluster. So they go with the cluster, along
+    /// with their history (check results, objective tallies) and the rules they keep. A RUM site
+    /// is the customer's front end, not the cluster's: it stays and only loses the link, which to
+    /// its readers means "no cluster to cross-link traces to" and narrows nothing.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WithMonitoringAndTrustFiledAgainstIt_RemovesThemAndKeepsTheRumSiteUnlinked()
+    {
+        ClusterScopedSettings here = await SeedClusterScopedSettingsAsync(clusterId, tenantId, "");
+        ClusterScopedSettings there = await SeedClusterScopedSettingsAsync(otherClusterId, tenantId, " on b");
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.SyntheticChecks.AnyAsync(c => c.Id == here.CheckId)).Should().BeFalse();
+        (await check.SyntheticCheckResults.AnyAsync(r => r.CheckId == here.CheckId)).Should().BeFalse();
+        (await check.ServiceLevelObjectives.AnyAsync(s => s.Id == here.SloId)).Should().BeFalse();
+        (await check.SloDailyTallies.AnyAsync(t => t.SloId == here.SloId)).Should().BeFalse();
+        (await check.TelemetryAlertRules.AnyAsync(r => r.Id == here.RuleId || r.Id == here.CheckRuleId)).Should().BeFalse();
+        (await check.TelemetryAlertRules.AnyAsync(r => r.ClusterId == null)).Should().BeFalse("a telemetry alert rule with no cluster evaluates every cluster");
+        (await check.MeshMtlsPolicies.AnyAsync(p => p.Id == here.MeshPolicyId)).Should().BeFalse();
+        (await check.CaTrustBundles.AnyAsync(b => b.Id == here.TrustBundleId)).Should().BeFalse();
+        (await check.CaTrustBundleSources.AnyAsync(s => s.BundleId == here.TrustBundleId)).Should().BeFalse();
+        (await check.CertificateDistributions.AnyAsync(d => d.Id == here.DistributionId)).Should().BeFalse();
+
+        // The RUM site stays, without its link to a cluster that is gone.
+        RumSite site = await check.RumSites.AsNoTracking().SingleAsync(s => s.Id == here.RumSiteId);
+        site.ClusterId.Should().BeNull();
+
+        // The other cluster's are exactly as they were.
+        (await check.SyntheticChecks.SingleAsync(c => c.Id == there.CheckId)).ClusterId.Should().Be(otherClusterId);
+        (await check.ServiceLevelObjectives.SingleAsync(s => s.Id == there.SloId)).ClusterId.Should().Be(otherClusterId);
+        (await check.TelemetryAlertRules.SingleAsync(r => r.Id == there.RuleId)).ClusterId.Should().Be(otherClusterId);
+        (await check.TelemetryAlertRules.AnyAsync(r => r.Id == there.CheckRuleId)).Should().BeTrue();
+        (await check.RumSites.SingleAsync(s => s.Id == there.RumSiteId)).ClusterId.Should().Be(otherClusterId);
+        (await check.MeshMtlsPolicies.AnyAsync(p => p.Id == there.MeshPolicyId)).Should().BeTrue();
+        (await check.CaTrustBundles.AnyAsync(b => b.Id == there.TrustBundleId)).Should().BeTrue();
+        (await check.CertificateDistributions.AnyAsync(d => d.Id == there.DistributionId)).Should().BeTrue();
+
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain("synthetic check \"Login page\"").And.Contain("trust bundle \"corp-ca\"");
+    }
+
+    /// <summary>
+    /// An OpenStack connection can send its API traffic through an egress relay on a registered
+    /// cluster. Without the cluster, its route would point at nothing — and clearing it would
+    /// quietly send the traffic straight out of the EntKube server instead, from an address the
+    /// provider may not allow. Choosing the route is the person's call, so it refuses the
+    /// unregister until they have.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenAnOpenStackConnectionRoutesThroughIt_IsRefusedNamingTheConnection()
+    {
+        Guid connectionId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.OpenStackConnections.Add(new OpenStackConnection
+            {
+                Id = connectionId, TenantId = tenantId, Name = "city-cloud", AuthUrl = "https://keystone.example.invalid", RouteViaClusterId = clusterId,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Blocked);
+        result.Message.Should().Contain("\"city-cloud\"").And.Contain("through this cluster");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+        (await check.OpenStackConnections.SingleAsync(c => c.Id == connectionId)).RouteViaClusterId.Should().Be(clusterId);
+    }
+
+    // ── Vault secrets that sync to it ─────────────────────────────────────────
+
+    /// <summary>
+    /// A vault secret can be set to sync to this cluster as a Kubernetes Secret. The database
+    /// clears its cluster when the cluster goes, and to the deployment importer a syncing secret
+    /// with no cluster is one synced to every cluster — so on any other cluster it would take a
+    /// live Secret of the same name for EntKube's own and not import it. The unregister turns
+    /// their sync off instead, and the plan says how many.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithVaultSecretsSyncingToIt_CountsThoseThatStopSyncing()
+    {
+        await SeedSyncingVaultSecretAsync(clusterId, "journal-db");
+        await SeedSyncingVaultSecretAsync(clusterId, "journal-smtp");
+        await SeedSyncingVaultSecretAsync(otherClusterId, "journal-db-b");
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.VaultSecretsThatStopSyncing.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WithVaultSecretsSyncingToIt_TurnsTheirSyncOffAndKeepsTheSecrets()
+    {
+        Guid here = await SeedSyncingVaultSecretAsync(clusterId, "journal-db");
+        Guid there = await SeedSyncingVaultSecretAsync(otherClusterId, "journal-db-b");
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        VaultSecret stopped = await check.VaultSecrets.AsNoTracking().SingleAsync(s => s.Id == here);
+        stopped.SyncToKubernetes.Should().BeFalse();
+        stopped.KubernetesClusterId.Should().BeNull();
+
+        VaultSecret untouched = await check.VaultSecrets.AsNoTracking().SingleAsync(s => s.Id == there);
+        untouched.SyncToKubernetes.Should().BeTrue();
+        untouched.KubernetesClusterId.Should().Be(otherClusterId);
+
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain("Vault secrets that stop syncing to Kubernetes: 1");
+    }
+
     // ── Components elsewhere that use a database here ─────────────────────────
 
     /// <summary>
@@ -821,6 +1006,11 @@ public class ClusterUnregisterTests : IDisposable
         await using ApplicationDbContext check = db.CreateContext();
         (await check.KeycloakRealms.AnyAsync(r => r.Id == realmId)).Should().BeFalse();
         (await check.Apps.AnyAsync(a => a.Id == appId)).Should().BeTrue();
+
+        // The audit trail calls the realm what it was — linked to the app — not an allowance.
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain("journal/all environments/linked to it to Keycloak realm")
+            .And.NotContain("(allowance)");
     }
 
     /// <summary>
@@ -1003,6 +1193,88 @@ public class ClusterUnregisterTests : IDisposable
         ctx.AlertRoutingRules.Add(routing);
         await ctx.SaveChangesAsync();
         return (maintenance.Id, routing.Id);
+    }
+
+    /// <summary>Another tenant, with nothing in it but its name.</summary>
+    private async Task<Guid> SeedBareTenantAsync()
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        Guid theirs = Guid.NewGuid();
+        ctx.Tenants.Add(new Tenant { Id = theirs, Name = "Annan", Slug = $"annan-{theirs:N}" });
+        await ctx.SaveChangesAsync();
+        return theirs;
+    }
+
+    private sealed record ClusterScopedSettings(
+        Guid CheckId, Guid SloId, Guid RuleId, Guid CheckRuleId, Guid RumSiteId,
+        Guid MeshPolicyId, Guid TrustBundleId, Guid DistributionId);
+
+    /// <summary>
+    /// Everything that names a cluster by id alone, filed against one cluster: a synthetic check
+    /// with a result and the alert rule it keeps, an objective with a day's tally, a telemetry
+    /// alert rule of its own, a RUM site linked to it, a mesh mTLS posture, a trust bundle with a
+    /// source certificate, and a certificate distribution. <paramref name="suffix"/> keeps two
+    /// clusters' names apart.
+    /// </summary>
+    private async Task<ClusterScopedSettings> SeedClusterScopedSettingsAsync(Guid onCluster, Guid owner, string suffix)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        SyntheticCheck probe = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "Login page" + suffix, Url = "https://journal.example.invalid/login" };
+        ServiceLevelObjective objective = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "Checkout" + suffix, Kind = SloKind.ServiceAvailability, Service = "checkout" };
+        TelemetryAlertRule rule = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "Error rate" + suffix, Service = "checkout" };
+        TelemetryAlertRule checkRule = new()
+        {
+            Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "Synthetic: Login page" + suffix,
+            Kind = TelemetryAlertKind.SyntheticCheck, CheckId = probe.Id,
+        };
+        RumSite site = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "Shop" + suffix, PublicKey = Guid.NewGuid().ToString("N") };
+        MeshMtlsPolicy mesh = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Namespace = "journal" + suffix.Replace(" ", "-") };
+        CaTrustBundle bundle = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "corp-ca" + suffix };
+        CertificateDistribution distribution = new()
+        {
+            Id = Guid.NewGuid(), TenantId = owner, ClusterId = onCluster, Name = "wildcard" + suffix,
+            VaultSecretId = Guid.NewGuid(), TargetSecretName = "wildcard-tls",
+        };
+
+        ctx.SyntheticChecks.Add(probe);
+        ctx.ServiceLevelObjectives.Add(objective);
+        ctx.TelemetryAlertRules.AddRange(rule, checkRule);
+        ctx.RumSites.Add(site);
+        ctx.MeshMtlsPolicies.Add(mesh);
+        ctx.CaTrustBundles.Add(bundle);
+        ctx.CertificateDistributions.Add(distribution);
+        await ctx.SaveChangesAsync();
+
+        // Their history, which goes with them.
+        ctx.SyntheticCheckResults.Add(new SyntheticCheckResult { CheckId = probe.Id, At = DateTime.UtcNow, Passed = true });
+        ctx.SloDailyTallies.Add(new SloDailyTally { SloId = objective.Id, Day = DateOnly.FromDateTime(DateTime.UtcNow), Good = 99, Total = 100 });
+        ctx.CaTrustBundleSources.Add(new CaTrustBundleSource { Id = Guid.NewGuid(), BundleId = bundle.Id, Name = "Corp root", Pem = "-----BEGIN CERTIFICATE-----" });
+        await ctx.SaveChangesAsync();
+
+        return new ClusterScopedSettings(probe.Id, objective.Id, rule.Id, checkRule.Id, site.Id, mesh.Id, bundle.Id, distribution.Id);
+    }
+
+    /// <summary>A vault secret of this tenant's that syncs to a cluster as a Kubernetes Secret.</summary>
+    private async Task<Guid> SeedSyncingVaultSecretAsync(Guid toCluster, string secretName)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        SecretVault? vault = await ctx.SecretVaults.FirstOrDefaultAsync(v => v.TenantId == tenantId);
+
+        if (vault is null)
+        {
+            vault = new SecretVault { Id = Guid.NewGuid(), TenantId = tenantId, EncryptedDataKey = [1, 2, 3], Nonce = new byte[12] };
+            ctx.SecretVaults.Add(vault);
+            await ctx.SaveChangesAsync();
+        }
+
+        VaultSecret secret = new()
+        {
+            Id = Guid.NewGuid(), VaultId = vault.Id, Name = secretName, EncryptedValue = [4, 5, 6], Nonce = new byte[12],
+            SyncToKubernetes = true, KubernetesClusterId = toCluster, KubernetesSecretName = secretName, KubernetesNamespace = "journal",
+        };
+        ctx.VaultSecrets.Add(secret);
+        await ctx.SaveChangesAsync();
+        return secret.Id;
     }
 
     /// <summary>A CloudNativePG cluster on a Kubernetes cluster, with one database in it.</summary>

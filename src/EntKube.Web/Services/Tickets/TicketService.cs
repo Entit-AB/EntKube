@@ -478,7 +478,9 @@ public class TicketService(
     /// moves, the object does not, and the object store reaches a link only through the tenant
     /// asking — so the destination sees the file's name and size but cannot open it, and once the
     /// source tenant is purged nobody can. An attachment that came with a mail stays with that
-    /// mail, which says which mailbox it arrived in. And the source tenant's own records ABOUT
+    /// mail, which says which mailbox it arrived in; the destination still lists it, because a
+    /// ticket's files are admitted by whose ticket it is (TicketAttachmentService.ForTicketAsync),
+    /// not by the tenant on the file. And the source tenant's own records ABOUT
     /// the ticket stay its own: the knowledge-base answers it gave on it, its bridge's external
     /// link, the time it logged and the work its customer authorised.</para>
     /// </summary>

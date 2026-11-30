@@ -386,9 +386,45 @@ public class ClusterUnregisterConfirmRenderTests : BunitContext, IDisposable
         IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => { });
 
         IElement settings = cut.WaitForElement("[data-test=unregister-cluster-settings]");
-        settings.TextContent.Should().Contain("Maintenance windows and alert routing rules for this cluster are removed")
+        settings.TextContent.Should().Contain("Settings filed against this cluster are removed with it")
             .And.Contain("Patch night");
         cut.Find("[data-test=unregister-plain]").Should().NotBeNull();
+    }
+
+    /// <summary>
+    /// Another tenant's settings for this cluster go too, and the dialog says how many without
+    /// naming them. A vault secret that synced to the cluster stops syncing, and the dialog
+    /// says how many of those there are as well.
+    /// </summary>
+    [Fact]
+    public void ClusterUnregisterConfirm_WithAnotherTenantsWindowAndASyncingVaultSecret_CountsThem()
+    {
+        using (ApplicationDbContext ctx = testDb.CreateContext())
+        {
+            Guid theirTenant = Guid.NewGuid();
+            ctx.Tenants.Add(new Tenant { Id = theirTenant, Name = "Annan", Slug = $"annan-{theirTenant:N}" });
+            ctx.MaintenanceWindows.Add(new MaintenanceWindow
+            {
+                Id = Guid.NewGuid(), TenantId = theirTenant, ClusterId = clusterId, Title = "Their patch night",
+                StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "them",
+            });
+            SecretVault vault = new() { Id = Guid.NewGuid(), TenantId = tenantId, EncryptedDataKey = [1, 2, 3], Nonce = new byte[12] };
+            ctx.SecretVaults.Add(vault);
+            ctx.SaveChanges();
+
+            ctx.VaultSecrets.Add(new VaultSecret
+            {
+                Id = Guid.NewGuid(), VaultId = vault.Id, Name = "journal-db", EncryptedValue = [4, 5, 6], Nonce = new byte[12],
+                SyncToKubernetes = true, KubernetesClusterId = clusterId, KubernetesSecretName = "journal-db", KubernetesNamespace = "journal",
+            });
+            ctx.SaveChanges();
+        }
+
+        IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => { });
+
+        IElement settings = cut.WaitForElement("[data-test=unregister-cluster-settings]");
+        settings.TextContent.Should().Contain("1 of another tenant").And.NotContain("Their patch night");
+        cut.Find("[data-test=unregister-vault-secrets]").TextContent.Should().Contain("1 vault secret stops syncing to Kubernetes");
     }
 
     private sealed class SignedInAs(string name) : AuthenticationStateProvider

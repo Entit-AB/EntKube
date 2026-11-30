@@ -193,6 +193,38 @@ public class TicketAttachmentTests : IDisposable
         (await attachments.AddToTicketAsync(theirs, t.Id, null, [File("b.txt", "text/plain", 10)], false, "x")).Should().BeNull();
     }
 
+    /// <summary>
+    /// A ticket's files are admitted by whose ticket it is. That opens a moved ticket's mail
+    /// attachments to the tenant it moved to — and must open nothing else: a tenant that does
+    /// not own a ticket lists and opens none of its files, whichever tenant each row carries,
+    /// and that includes the tenant the ticket left.
+    /// </summary>
+    [Fact]
+    public async Task ForTicketAsync_ForATicketAnotherTenantOwns_ListsAndOpensNothing()
+    {
+        Ticket t = await Raise();
+        List<AttachmentView>? added = await attachments.AddToTicketAsync(ours, t.Id, null, [File("a.txt", "text/plain", 10)], false, "nils");
+        Guid own = added!.Single().Id;
+        Guid fromMail = await MailFile(t.Id, "screenshot.png");
+
+        // Before the move: ours, and only ours.
+        (await attachments.ForTicketAsync(theirs, t.Id)).Should().BeEmpty();
+        (await attachments.OpenAsync(theirs, fromMail)).Should().BeNull();
+        (await attachments.OpenAsync(theirs, own)).Should().BeNull();
+
+        // The ticket moves to them. The mail, and its file, stay in our mailbox.
+        Guid theirCustomer = Guid.NewGuid();
+        db.Customers.Add(new Customer { Id = theirCustomer, TenantId = theirs, Name = "Regionen" });
+        await db.SaveChangesAsync();
+        await tickets.MoveAsync(ours, t.Id, theirCustomer, null, "nils", "Deras.", DateTime.UtcNow);
+
+        // Now theirs, and only theirs: they open the mail's file, we open nothing on it.
+        (await attachments.OpenAsync(theirs, fromMail)).Should().NotBeNull();
+        (await attachments.OpenAsync(ours, fromMail)).Should().BeNull();
+        (await attachments.OpenAsync(ours, own)).Should().BeNull();
+        (await attachments.ForTicketAsync(ours, t.Id)).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task The_duplicates_mail_attachments_are_shown_on_the_ticket_it_was_merged_into()
     {

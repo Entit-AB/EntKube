@@ -10,7 +10,8 @@
 
    Before anyone confirms, it asks what unregistering would mean: which
    deployment records still target the cluster, which apps lose their
-   link to a service on it, which of its own settings go with it, and
+   link to a service on it, which settings filed against it go with it,
+   how many vault secrets stop syncing to it, and
    whether anything refuses it outright. It shows that, offers the matching buttons, and
    shows whatever the unregister answers — a refusal or a failure stays
    on the page instead of escaping as "an error has occurred".
@@ -156,13 +157,27 @@
         }
     }
 
-    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0 && plan.ClusterSettings.Count > 0)
+    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0
+         && (plan.ClusterSettings.Count > 0 || plan.OtherTenantsClusterSettings > 0))
     {
-        @* The cluster's own settings go with it: left behind, no cluster would mean every cluster. *@
+        @* The settings filed against the cluster go with it: left behind, they would point at
+           nothing, or apply to every cluster. This tenant's are named; another tenant's are
+           only counted, because their names are that tenant's business. *@
         <div class="text-muted mt-2" data-test="unregister-cluster-settings">
             <i class="bi bi-info-circle me-1"></i>
-            Maintenance windows and alert routing rules for this cluster are removed with it — left behind, they
-            would apply to every cluster: @string.Join(", ", plan.ClusterSettings).
+            Settings filed against this cluster are removed with it — left behind, they would point at nothing
+            or apply to every cluster: @SettingsInWords.
+        </div>
+    }
+
+    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0 && plan.VaultSecretsThatStopSyncing > 0)
+    {
+        @* A vault secret that synced to the cluster would be left syncing to no cluster, which the
+           deployment importer reads as every cluster. Its sync is turned off; the secret stays. *@
+        <div class="text-muted mt-2" data-test="unregister-vault-secrets">
+            <i class="bi bi-info-circle me-1"></i>
+            @VaultSecretsInWords to Kubernetes. They synced to this cluster; the secrets are kept, and can be set to
+            sync to another cluster.
         </div>
     }
 
@@ -192,6 +207,31 @@
     private string? error;
 
     private EffectivePermissions Held => Permissions ?? EffectivePermissions.Nothing;
+
+    /// <summary>
+    /// This tenant's settings by name, and how many another tenant filed: "maintenance window
+    /// "Patch night", and 1 of another tenant".
+    /// </summary>
+    private string SettingsInWords
+    {
+        get
+        {
+            List<string> parts = [.. plan!.ClusterSettings];
+
+            if (plan.OtherTenantsClusterSettings > 0)
+            {
+                string others = $"{plan.OtherTenantsClusterSettings} of another tenant";
+                parts.Add(parts.Count == 0 ? others : $"and {others}");
+            }
+
+            return string.Join(", ", parts);
+        }
+    }
+
+    /// <summary>"1 vault secret stops syncing", "3 vault secrets stop syncing".</summary>
+    private string VaultSecretsInWords => plan!.VaultSecretsThatStopSyncing == 1
+        ? "1 vault secret stops syncing"
+        : $"{plan.VaultSecretsThatStopSyncing} vault secrets stop syncing";
 
     /// <summary>Making EntKube forget a cluster — its kubeconfig and components — is the cluster's Manage.</summary>
     private bool MayUnregister => Held.Allows(TenantFeature.Clusters, AccessLevel.Manage);
