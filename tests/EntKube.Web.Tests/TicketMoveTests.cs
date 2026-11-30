@@ -704,6 +704,59 @@ public class TicketMoveTests : IDisposable
         stored.TenantId.Should().Be(ours);
     }
 
+    /// <summary>
+    /// What is written on a ticket goes with it. Attachments, drafts, notifications, who is
+    /// looking at it, highlights and issue links each carry the tenant they were written in as a
+    /// column of their own, and every read of them asks by that column. A move that rewrote only
+    /// the ticket left them behind: the destination could not list the ticket's files, and purging
+    /// the tenant it left deleted them by that column.
+    ///
+    /// <para>What stays with the source tenant: its knowledge-base answers used on the ticket, its
+    /// bridge's external link, the time it logged and the work its customer authorised — those
+    /// are the source's own records about the ticket, not the ticket's. And the attachment bytes
+    /// stay in the source tenant's bucket: the row moves, the object does not.</para>
+    /// </summary>
+    [Fact]
+    public async Task MoveAsync_ToAnotherTenant_TakesWhatIsWrittenOnTheTicketAlong()
+    {
+        Ticket ticket = await Reported();
+        TicketEvent note = new() { Id = Guid.NewGuid(), TicketId = ticket.Id, Kind = TicketEventKind.Note, Detail = "Loggar bifogade." };
+        db.TicketEvents.Add(note);
+        await db.SaveChangesAsync();
+
+        Guid attachmentId = Guid.NewGuid();
+        Guid draftId = Guid.NewGuid();
+        Guid notificationId = Guid.NewGuid();
+        Guid highlightId = Guid.NewGuid();
+        Guid issueLinkId = Guid.NewGuid();
+
+        // Everything an agent in our tenant wrote on it before anybody noticed whose it was.
+        db.TicketAttachments.Add(new TicketAttachment { Id = attachmentId, TenantId = ours, TicketId = ticket.Id, FileName = "error.log" });
+        db.TicketDrafts.Add(new TicketDraft { Id = draftId, TenantId = ours, TicketId = ticket.Id, Kind = TicketDraftKind.SharedNote, Text = "Ring Karin." });
+        db.UserNotifications.Add(new UserNotification { Id = notificationId, TenantId = ours, UserId = "agent-1", TicketId = ticket.Id, Text = "Nytt ärende" });
+        db.TicketPresences.Add(new TicketPresence { TicketId = ticket.Id, TenantId = ours, UserId = "agent-1", Name = "Agent" });
+        db.TicketHighlights.Add(new TicketHighlight { Id = highlightId, TenantId = ours, EventId = note.Id, Text = "Loggar" });
+        db.TicketIssueLinks.Add(new TicketIssueLink { Id = issueLinkId, TenantId = ours, TicketId = ticket.Id, Url = "https://issues.example.invalid/1", Reference = "BUG-1" });
+        await db.SaveChangesAsync();
+
+        await tickets.MoveAsync(ours, ticket.Id, theirCustomer, theirApp, "nils", "Deras applikation.", Tue(11));
+
+        db.ChangeTracker.Clear();
+
+        // Each row now says the tenant the ticket lives in.
+        db.TicketAttachments.Single(a => a.Id == attachmentId).TenantId.Should().Be(theirs);
+        db.TicketDrafts.Single(d => d.Id == draftId).TenantId.Should().Be(theirs);
+        db.UserNotifications.Single(n => n.Id == notificationId).TenantId.Should().Be(theirs);
+        db.TicketPresences.Single(p => p.TicketId == ticket.Id).TenantId.Should().Be(theirs);
+        db.TicketHighlights.Single(h => h.Id == highlightId).TenantId.Should().Be(theirs);
+        db.TicketIssueLinks.Single(l => l.Id == issueLinkId).TenantId.Should().Be(theirs);
+
+        // And the destination lists the file through the same read its ticket screen uses.
+        TicketAttachmentService attachments = new(new TestDbContextFactory(connection), new UnconfiguredAttachmentStore());
+        List<AttachmentView> theirView = await attachments.ForTicketAsync(theirs, ticket.Id);
+        theirView.Select(a => a.Id).Should().Equal(attachmentId);
+    }
+
     /// <summary>The queue reads describe what was worked and when it is due.</summary>
     [Fact]
     public async Task Another_tenants_queue_is_not_readable()

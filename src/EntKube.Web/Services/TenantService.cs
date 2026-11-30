@@ -169,8 +169,8 @@ public class TenantService(
         await db.KbCategories.Where(c => c.TenantId == id).ExecuteUpdateAsync(u => u.SetProperty(c => c.ParentId, (Guid?)null), ct);
         await db.KbCategories.Where(c => c.TenantId == id).ExecuteDeleteAsync(ct);
         await db.KnowledgeSectionMoves.Where(m => m.TenantId == id).ExecuteDeleteAsync(ct);
-        // Support records that NAME an app without belonging to it: tickets, time entries, contract
-        // contacts and a ticket bridge's default app. They go later, with their customer, so until
+        // Support records that NAME an app without belonging to it: tickets, time entries and a
+        // ticket bridge's default app. They go later, with their customer, so until
         // then they still point at the apps — and the database refused to delete an app a ticket
         // named ("FK_Tickets_Apps_AppId", reported from a running installation). The link is
         // optional on every one of them, so we clear it. This tenant's own records still go with
@@ -189,8 +189,11 @@ public class TenantService(
         // The time logged against it stays: a time entry lets go of its authorisation by itself.
         await db.WorkAuthorisations.Where(w => w.App!.Customer.TenantId == id || w.Ticket!.TenantId == id)
             .ExecuteDeleteAsync(ct);
+        // A contract contact is the same: one without an app is the contact for the customer's
+        // whole portfolio, so clearing the link would make another tenant's contact for one of
+        // our apps their contact for everything. It goes with the app it was named for.
         await db.ContractContacts.Where(c => c.App!.Customer.TenantId == id)
-            .ExecuteUpdateAsync(u => u.SetProperty(c => c.AppId, (Guid?)null), ct);
+            .ExecuteDeleteAsync(ct);
         await db.TicketBridgeConnections.Where(c => c.DefaultApp!.Customer.TenantId == id)
             .ExecuteUpdateAsync(u => u.SetProperty(c => c.DefaultAppId, (Guid?)null), ct);
 
@@ -224,15 +227,18 @@ public class TenantService(
 
         // What is written on a ticket — drafts, attachments, notifications about it, who is looking
         // at it, highlights, issue links — carries the tenant it was written in as a column of its
-        // own. A ticket moved to another tenant keeps those rows with OUR tenant on them, because a
-        // move rewrites only the ticket. So they are deleted by their ticket: the ones on a ticket
-        // that is going, plus the ones that belong to no ticket at all (a draft of a new ticket, a
-        // notification about nothing in particular). A ticket that now lives elsewhere keeps them.
+        // own. A move now rewrites those rows to the tenant the ticket goes to (TicketService.MoveAsync),
+        // but a ticket moved before that still has rows with OUR tenant on them. So they are deleted
+        // by their ticket: the ones on a ticket that is going, plus the ones that belong to no ticket
+        // at all (a draft of a new ticket, a notification about nothing in particular). A ticket
+        // that now lives elsewhere keeps them.
         await db.TicketDrafts
             .Where(d => (d.TicketId == null && d.TenantId == id) || d.Ticket!.TenantId == id)
             .ExecuteDeleteAsync(ct);
         // The attachment objects in the bucket are the tenant's own storage and are left there, as
-        // every other purge leaves infrastructure.
+        // every other purge leaves infrastructure. That includes the bytes of a ticket moved away:
+        // its attachment rows go with it, the objects never did, and the storage link to them goes
+        // with us below — so the other tenant still sees each file's name and size, not its content.
         await db.TicketAttachments
             .Where(a => (a.TicketId == null && a.TenantId == id) || a.Ticket!.TenantId == id)
             .ExecuteDeleteAsync(ct);
@@ -873,12 +879,28 @@ public class TenantService(
             return null;
         }
 
-        // The cluster's components are Catalog's, so they are asked of Catalog; a Keycloak realm or
-        // a storage binding on one of them is a link the plan has to list.
-        List<Guid> componentIds = (await catalog.GetComponentsForClusterAsync(tenantId, clusterId, ct)).Select(c => c.Id).ToList();
+        // The components are Catalog's, so they are asked of Catalog: this cluster's, because a
+        // Keycloak realm or Harbor project on one of them is a link the plan has to list, and the
+        // tenant's others, so a Keycloak elsewhere can be named by the cluster it runs on.
+        TenantComponents components = await TenantComponentsAsync(tenantId, clusterId, ct);
 
-        PlanReading reading = await PlanClusterUnregisterAsync(db, tenantId, clusterId, componentIds, ct);
+        PlanReading reading = await PlanClusterUnregisterAsync(db, tenantId, clusterId, components, ct);
         return reading.Plan;
+    }
+
+    /// <summary>
+    /// The tenant's components as Catalog knows them: the ids of those on the cluster being
+    /// unregistered, and which cluster every one of them runs on, by name.
+    /// </summary>
+    private sealed record TenantComponents(IReadOnlyList<Guid> OnThisCluster, IReadOnlyDictionary<Guid, string> ClusterNameOf);
+
+    private async Task<TenantComponents> TenantComponentsAsync(Guid tenantId, Guid clusterId, CancellationToken ct)
+    {
+        IReadOnlyList<EntKube.Contracts.Catalog.InstalledComponent> all = await catalog.GetComponentsForTenantAsync(tenantId, ct);
+        List<Guid> here = [.. all.Where(c => c.ClusterId == clusterId).Select(c => c.Id)];
+        Dictionary<Guid, string> clusterNameOf = all.ToDictionary(c => c.Id, c => c.ClusterName);
+
+        return new TenantComponents(here, clusterNameOf);
     }
 
     /// <summary>
@@ -889,21 +911,30 @@ public class TenantService(
     /// <para>Two kinds of record go with the cluster that the person may not expect, so each goes
     /// only when they confirmed it: the deployment records that target the cluster (they hold it by
     /// a Restrict key, and before this the delete simply crashed on them), and the links that apps
-    /// on OTHER clusters have to a service here — a database, cache, broker, Kafka, Elasticsearch,
-    /// Keycloak realm or storage binding, or an allowance to use one — which the database would
-    /// otherwise take along unseen. <paramref name="confirmedRemovals"/> must name every one of
-    /// them, exactly as the plan listed them; one that appeared after the dialog opened refuses the
-    /// unregister again rather than going unseen. Removing them needs Deployments: Manage as well
-    /// as Clusters: Manage; that is the page's question to ask before it passes the list.</para>
+    /// have to a service here — a deployment elsewhere bound to a database, cache, broker, Kafka,
+    /// Elasticsearch or Keycloak realm here, an app's allowance to use a database or cache here, a
+    /// Keycloak realm or Harbor project here linked to an app — which the database would otherwise
+    /// take along unseen. <paramref name="confirmedRemovals"/> must name every one of them, exactly
+    /// as the plan listed them; one that appeared after the dialog opened refuses the unregister
+    /// again rather than going unseen. Removing them needs Deployments: Manage as well as
+    /// Clusters: Manage; that is the page's question to ask before it passes the list. Storage
+    /// links survive an unregister (only their "provisioned from" pointer is cleared), so no
+    /// storage binding is among them.</para>
+    ///
+    /// <para>The cluster's own maintenance windows and alert routing rules go with it, listed but
+    /// not confirmed one by one: the database would otherwise set their cluster to null, and to
+    /// everything that reads them that means every cluster.</para>
     ///
     /// <para>Some things refuse it whatever was confirmed: a just-in-time grant whose access may
     /// still be on the cluster, a VPN tunnel the cluster takes part in, an Elasticsearch cluster
-    /// elsewhere that searches one here, and another tenant's app using a service here. Each would
-    /// be left configured with nothing in EntKube able to undo it, or is not this tenant's to
-    /// remove, so the person is told to deal with it first.</para>
+    /// elsewhere that searches one here, a Keycloak or Harbor elsewhere that keeps its data in a
+    /// database here, and another tenant's app using a service here. Each would be left
+    /// configured with nothing in EntKube able to undo it, or is not this tenant's to remove, so
+    /// the person is told to deal with it first.</para>
     ///
     /// <para>What was removed, and by whom, is written to the audit trail. The removed deployments'
-    /// own audit history is kept, no longer attached to a deployment that does not exist.</para>
+    /// own audit history is kept, no longer attached to a deployment that does not exist but
+    /// still naming it in its text.</para>
     /// </summary>
     /// <param name="tenantId">
     /// Whose cluster. ⚠️ This is the registration EntKube reaches the cluster through —
@@ -932,57 +963,80 @@ public class TenantService(
             return ClusterUnregisterResult.NotFound();
         }
 
-        // The cluster's components, asked of Catalog — the module that owns them — before the
-        // transaction opens. A few rows of other modules point at them and must let go first.
-        List<Guid> componentIds = (await catalog.GetComponentsForClusterAsync(tenantId, id, ct)).Select(c => c.Id).ToList();
-
-        // Everything from here happens in one serializable transaction, and the plan is read
-        // inside it, so what we decide on is what we delete: if somebody adds a deployment, a link
-        // or a grant between our reading and our deleting, the database aborts one of us rather
-        // than letting the delete take it along unseen.
-        await using Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx =
-            await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
-
-        PlanReading reading = await PlanClusterUnregisterAsync(db, tenantId, id, componentIds, ct);
-        ClusterUnregisterPlan plan = reading.Plan;
-
-        // Anything that refuses the unregister outright is reported, and nothing is touched.
-        if (plan.Blockers.Count > 0)
-        {
-            return ClusterUnregisterResult.Blocked(plan);
-        }
-
-        // Deployment records go only with the person's explicit say-so, and only the ones they
-        // saw. If any deployment is not on their list — they never opted in, or one arrived after
-        // the dialog opened — we refuse with the fresh list instead.
-        bool everyDeploymentConfirmed = plan.Deployments.All(
-            d => confirmedRemovals is not null && confirmedRemovals.Contains(d.Id));
-
-        if (!everyDeploymentConfirmed)
-        {
-            return ClusterUnregisterResult.DeploymentsTargetIt(plan);
-        }
-
-        // The same for the apps elsewhere that would lose their link to a service here.
-        bool everyLinkConfirmed = plan.LinksFromElsewhere.All(
-            l => confirmedRemovals is not null && confirmedRemovals.Contains(l.Id));
-
-        if (!everyLinkConfirmed)
-        {
-            return ClusterUnregisterResult.LinksFromElsewhere(plan);
-        }
+        // The tenant's components, asked of Catalog — the module that owns them — before the
+        // transaction opens. A few rows of other modules point at this cluster's, and must let go
+        // first; Catalog's own connection cannot join our transaction.
+        TenantComponents components = await TenantComponentsAsync(tenantId, id, ct);
+        List<Guid> componentIds = [.. components.OnThisCluster];
+        ClusterUnregisterPlan plan = ClusterUnregisterPlan.Empty;
 
         try
         {
-            List<Guid> deploymentIds = plan.Deployments.Select(d => d.Id).ToList();
+            // Everything from here happens in one serializable transaction, and the plan is read
+            // inside it, so what we decide on is what we delete: if somebody adds a deployment, a
+            // link or a grant between our reading and our deleting, the database aborts one of us
+            // rather than letting the delete take it along unseen. Reading the plan is inside the
+            // try too — on Postgres a conflict can surface at any statement, reads included.
+            await using Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx =
+                await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+
+            PlanReading reading = await PlanClusterUnregisterAsync(db, tenantId, id, components, ct);
+            plan = reading.Plan;
+
+            // The components were read before the transaction, from Catalog. If the set changed
+            // since — a Keycloak installed a moment ago — its realms and their apps' links are not
+            // in the plan, so we refuse and let the person look again rather than delete them unseen.
+            HashSet<Guid> componentsNow = [.. (await catalog.GetComponentsForClusterAsync(tenantId, id, ct)).Select(c => c.Id)];
+
+            if (!componentsNow.SetEquals(componentIds))
+            {
+                return ClusterUnregisterResult.ComponentsChanged(plan);
+            }
+
+            // Anything that refuses the unregister outright is reported, and nothing is touched.
+            if (plan.Blockers.Count > 0)
+            {
+                return ClusterUnregisterResult.Blocked(plan);
+            }
+
+            // Deployment records go only with the person's explicit say-so, and only the ones they
+            // saw. If any deployment is not on their list — they never opted in, or one arrived
+            // after the dialog opened — we refuse with the fresh list instead.
+            bool everyDeploymentConfirmed = plan.Deployments.All(
+                d => confirmedRemovals is not null && confirmedRemovals.Contains(d.Id));
+
+            if (!everyDeploymentConfirmed)
+            {
+                return ClusterUnregisterResult.DeploymentsTargetIt(plan);
+            }
+
+            // The same for the apps that would lose their link to a service here.
+            bool everyLinkConfirmed = plan.LinksFromElsewhere.All(
+                l => confirmedRemovals is not null && confirmedRemovals.Contains(l.Id));
+
+            if (!everyLinkConfirmed)
+            {
+                return ClusterUnregisterResult.LinksFromElsewhere(plan);
+            }
 
             // The removed deployments' audit history stays. Their events would go with them by
-            // cascade; letting go of the deployment keeps them in the trail.
-            await db.AuditEvents.Where(e => e.DeploymentId != null && deploymentIds.Contains(e.DeploymentId.Value))
-                .ExecuteUpdateAsync(u => u.SetProperty(e => e.DeploymentId, (Guid?)null), ct);
+            // cascade; letting go of the deployment keeps them in the trail. An event's only key
+            // to what it was about is that deployment, so before the key goes, the event is told
+            // in its own words which deployment it was: id, app, environment and name.
+            foreach (DeploymentOnCluster deployment in plan.Deployments)
+            {
+                string attribution = Shorten(
+                    $"Deployment {deployment.AppName}/{deployment.EnvironmentName}/{deployment.DeploymentName} ({deployment.Id}), " +
+                    "removed when its cluster was unregistered. ", 400);
 
-            // And the unregister itself goes into the trail: who, which cluster, and what went with
-            // it. Written in this transaction, so a failed unregister leaves no record of success.
+                await db.AuditEvents.Where(e => e.DeploymentId == deployment.Id)
+                    .ExecuteUpdateAsync(u => u
+                        .SetProperty(e => e.Details, e => (attribution + (e.Details ?? "")).Substring(0, AuditDetailsLength))
+                        .SetProperty(e => e.DeploymentId, (Guid?)null), ct);
+            }
+
+            // And the unregister itself goes into the trail: who, which cluster, and what went
+            // with it. Written in this transaction, so a failed unregister leaves no record of success.
             db.AuditEvents.Add(new AuditEvent
             {
                 Id = Guid.NewGuid(),
@@ -999,6 +1053,8 @@ public class TenantService(
             // cascade: routes, bindings, manifests, rollouts, health snapshots. A deployment's
             // resource tree is flattened first, because a database that checks row by row trips
             // on a parent resource deleted before its child.
+            List<Guid> deploymentIds = [.. plan.Deployments.Select(d => d.Id)];
+
             if (deploymentIds.Count > 0)
             {
                 await db.DeploymentResources.Where(r => deploymentIds.Contains(r.DeploymentId))
@@ -1007,14 +1063,15 @@ public class TenantService(
             }
 
             // The just-in-time grants the plan found to be history — denied, lapsed, or ended and
-            // torn down. Only those: a grant that appeared since was never judged, so it is left to
-            // hold the cluster, and the delete below fails rather than forget live access.
+            // torn down. Only those: a grant that appeared since was never judged, so it is left
+            // to hold the cluster, and the delete below fails rather than forget live access.
             List<Guid> historicalGrantIds = [.. reading.HistoricalGrantIds];
             await db.JitGrants.Where(g => historicalGrantIds.Contains(g.Id)).ExecuteDeleteAsync(ct);
 
-            // The references inside the cluster's own cascade that would trip it, then the
-            // cluster row itself, which takes its components, routes, data services, kubeconfig —
-            // and the confirmed links of apps elsewhere to those services — with it.
+            // The references inside the cluster's own cascade that would trip it, and the
+            // settings scoped to it that would otherwise widen to every cluster, then the cluster
+            // row itself, which takes its components, routes, data services, kubeconfig — and the
+            // confirmed links of apps to those services — with it.
             IQueryable<Guid> thisCluster = db.KubernetesClusters.Where(c => c.Id == id).Select(c => c.Id);
             await ClearClusterReferencesAsync(db, thisCluster, componentIds, ct);
             await db.KubernetesClusters.Where(c => c.Id == id && c.TenantId == tenantId).ExecuteDeleteAsync(ct);
@@ -1032,6 +1089,13 @@ public class TenantService(
         return ClusterUnregisterResult.Unregistered(plan);
     }
 
+    /// <summary>The audit trail's text column holds this many characters; Postgres and SQL Server refuse more.</summary>
+    private const int AuditDetailsLength = 1000;
+
+    /// <summary>Text cut to fit a column, with an ellipsis where it was cut.</summary>
+    private static string Shorten(string text, int length) =>
+        text.Length <= length ? text : string.Concat(text.AsSpan(0, length - 1), "…");
+
     /// <summary>The audit trail's account of an unregister: the cluster, and each record that went with it.</summary>
     private static string DescribeUnregister(Guid tenantId, Guid clusterId, ClusterUnregisterPlan plan)
     {
@@ -1042,8 +1106,15 @@ public class TenantService(
             ? "none"
             : string.Join("; ", plan.LinksFromElsewhere.Select(l => $"{l.AppName}/{l.EnvironmentName}/{l.DeploymentName ?? "(allowance)"} to {l.Service} ({l.Id})"));
 
-        return $"Cluster {clusterId} of tenant {tenantId} unregistered; nothing on the cluster was touched. " +
-            $"Deployment records removed: {deployments}. Links of apps on other clusters removed: {links}.";
+        string settings = plan.ClusterSettings.Count == 0 ? "none" : string.Join("; ", plan.ClusterSettings);
+
+        // The column holds a thousand characters; a cluster with many deployments says less
+        // rather than failing the unregister for want of room.
+        return Shorten(
+            $"Cluster {clusterId} of tenant {tenantId} unregistered; nothing on the cluster was touched. " +
+            $"Deployment records removed: {deployments}. Links of apps removed: {links}. " +
+            $"Settings for the cluster removed: {settings}.",
+            AuditDetailsLength);
     }
 
     /// <summary>
@@ -1058,8 +1129,10 @@ public class TenantService(
     /// break, and what refuses it outright.
     /// </summary>
     private static async Task<PlanReading> PlanClusterUnregisterAsync(
-        ApplicationDbContext db, Guid tenantId, Guid clusterId, IReadOnlyCollection<Guid> componentIds, CancellationToken ct)
+        ApplicationDbContext db, Guid tenantId, Guid clusterId, TenantComponents components, CancellationToken ct)
     {
+        IReadOnlyCollection<Guid> componentIds = components.OnThisCluster;
+
         // The deployments that target the cluster, and then their descendants: an app-of-apps
         // child is a Cascade of its parent, so the database would take it along even when it
         // targets another cluster. Listing it is the difference between knowing and finding out.
@@ -1162,8 +1235,24 @@ public class TenantService(
                 "Remove that remote link first.");
         }
 
-        // The apps elsewhere that use a service here. Ours are listed for the person to confirm;
-        // another tenant's are not ours to remove, nor to name, so they refuse the unregister.
+        // A Keycloak or Harbor on ANOTHER cluster that keeps its own data in a database here. The
+        // database goes with this cluster and the component's pointer to it would quietly be
+        // cleared — EntKube would stop writing its database settings. That is a dependency to
+        // move, not a link to remove, so it refuses the unregister. Another tenant's is counted,
+        // never named.
+        (List<string> databaseUsers, int othersDatabaseUsers) =
+            await FindComponentsElsewhereOnADatabaseHereAsync(db, tenantId, clusterId, components, ct);
+        blockers.AddRange(databaseUsers);
+
+        if (othersDatabaseUsers > 0)
+        {
+            blockers.Add(
+                "A Keycloak or Harbor of another tenant keeps its data in a database on this cluster. " +
+                "That is not this tenant's to change, so the cluster cannot be unregistered from here.");
+        }
+
+        // The apps that use a service here. Ours are listed for the person to confirm; another
+        // tenant's are not ours to remove, nor to name, so they refuse the unregister.
         (List<ServiceLinkFromElsewhere> links, int othersLinks) =
             await FindLinksFromElsewhereAsync(db, tenantId, clusterId, componentIds, affected, ct);
 
@@ -1174,7 +1263,77 @@ public class TenantService(
                 "That is not this tenant's to remove, so the cluster cannot be unregistered from here.");
         }
 
-        return new PlanReading(new ClusterUnregisterPlan(deployments, blockers, links), historicalGrantIds);
+        // The settings scoped to this cluster: maintenance windows and alert routing rules. To
+        // everything that reads them, no cluster means every cluster — so the database's set-null
+        // would turn a window for this cluster into one silencing incidents everywhere. They go
+        // with the cluster instead, and the person is told which.
+        List<string> windows = await db.MaintenanceWindows
+            .Where(w => w.ClusterId == clusterId)
+            .OrderBy(w => w.StartsAt)
+            .Select(w => "maintenance window \"" + w.Title + "\"")
+            .ToListAsync(ct);
+        List<string> rules = await db.AlertRoutingRules
+            .Where(r => r.MatchClusterId == clusterId)
+            .OrderBy(r => r.Name)
+            .Select(r => "alert routing rule \"" + r.Name + "\"")
+            .ToListAsync(ct);
+
+        ClusterUnregisterPlan plan = new(deployments, blockers, links) { ClusterSettings = [.. windows, .. rules] };
+        return new PlanReading(plan, historicalGrantIds);
+    }
+
+    /// <summary>A Keycloak or Harbor whose data lives in a database on the cluster, and whose it is.</summary>
+    private sealed record DatabaseUseElsewhere(string Kind, Guid OwnerTenantId, Guid? ComponentId, string? DisplayName, string DatabaseName);
+
+    /// <summary>
+    /// The Keycloaks and Harbors on other clusters — or on none — that keep their data in a
+    /// PostgreSQL database on this cluster. Returns a blocker in words for each of this tenant's,
+    /// and a bare count of another tenant's.
+    /// </summary>
+    private static async Task<(List<string> Blockers, int Others)> FindComponentsElsewhereOnADatabaseHereAsync(
+        ApplicationDbContext db, Guid tenantId, Guid clusterId, TenantComponents components, CancellationToken ct)
+    {
+        List<Guid?> here = [.. components.OnThisCluster.Select(c => (Guid?)c)];
+        List<DatabaseUseElsewhere> uses = [];
+
+        // Keycloak can use a CloudNativePG database or a registered PostgreSQL one.
+        uses.AddRange(await db.KeycloakComponentConfigs
+            .Where(k => !here.Contains(k.ClusterComponentId) && k.CnpgDatabase!.CnpgCluster.KubernetesClusterId == clusterId)
+            .Select(k => new DatabaseUseElsewhere("Keycloak", k.TenantId, k.ClusterComponentId, k.DisplayName, k.CnpgDatabase!.Name))
+            .ToListAsync(ct));
+        uses.AddRange(await db.KeycloakComponentConfigs
+            .Where(k => !here.Contains(k.ClusterComponentId)
+                && k.RegisteredPostgresDatabase!.RegisteredPostgresInstance.KubernetesClusterId == clusterId)
+            .Select(k => new DatabaseUseElsewhere("Keycloak", k.TenantId, k.ClusterComponentId, k.DisplayName, k.RegisteredPostgresDatabase!.Name))
+            .ToListAsync(ct));
+
+        // Harbor uses a CloudNativePG database.
+        uses.AddRange(await db.HarborComponentConfigs
+            .Where(h => !here.Contains((Guid?)h.ClusterComponentId) && h.CnpgDatabase!.CnpgCluster.KubernetesClusterId == clusterId)
+            .Select(h => new DatabaseUseElsewhere("Harbor", h.TenantId, (Guid?)h.ClusterComponentId, null, h.CnpgDatabase!.Name))
+            .ToListAsync(ct));
+
+        List<string> blockers = [];
+        int others = 0;
+
+        foreach (DatabaseUseElsewhere use in uses)
+        {
+            if (use.OwnerTenantId != tenantId)
+            {
+                others++;
+                continue;
+            }
+
+            // Named by the cluster it runs on, which is how the person finds it; by its own name
+            // when Catalog does not know its component.
+            string who = use.ComponentId is Guid componentId && components.ClusterNameOf.TryGetValue(componentId, out string? cluster)
+                ? $"{use.Kind} on {cluster}"
+                : $"{use.Kind} \"{use.DisplayName ?? use.Kind}\"";
+
+            blockers.Add($"{who} uses the database \"{use.DatabaseName}\" on this cluster. Move it to another database first.");
+        }
+
+        return (blockers, others);
     }
 
     /// <summary>An Elasticsearch cluster elsewhere (<c>Local</c>) searching one here (<c>Remote</c>) as <c>Alias</c>.</summary>
@@ -1186,19 +1345,24 @@ public class TenantService(
     /// <summary>An app's allowance to use a service on the cluster, with the app and environment it is for.</summary>
     private sealed record ServiceAllowance(Guid LinkId, Guid AppId, Guid EnvironmentId, Guid OwnerTenantId, string AppName, string EnvironmentName, string Service);
 
+    /// <summary>A realm or registry project on the cluster linked to an app: the row, whose app, and the service in words.</summary>
+    private sealed record AppLinkHere(Guid LinkId, Guid OwnerTenantId, string AppName, string Service);
+
     /// <summary>Where a deployment runs and whose it is.</summary>
     private sealed record DeploymentPlace(Guid Id, Guid AppId, Guid EnvironmentId, Guid OwnerTenantId, string AppName, string EnvironmentName, string Name, string ClusterName);
 
     /// <summary>
     /// The data services on a cluster go with it — and so does every link an app has to one of
-    /// them, wherever that app runs. This finds the links of apps whose deployment is NOT already
-    /// going with the cluster (those are listed as deployments): bindings to a database, cache,
-    /// broker, Kafka, Elasticsearch, Keycloak realm or storage, and an app's allowance to use a
-    /// database or cache here.
+    /// them, wherever that app runs. This finds the bindings of deployments that are NOT already
+    /// going with the cluster (those are listed as deployments) to a database, cache, broker,
+    /// Kafka, Elasticsearch or Keycloak realm here; and the links that belong to an app rather
+    /// than one deployment — its allowance to use a database or cache here, and a Keycloak realm
+    /// or Harbor project here linked to it. The app stays whatever happens to its deployments, so
+    /// those are always listed.
     ///
-    /// <para>An allowance belongs to an app in an environment, not to one deployment. It is listed
-    /// unless the app's deployments in that environment are all going with the cluster anyway —
-    /// then it is part of an app the person is already removing from here.</para>
+    /// <para>Storage is not among them: a storage link provisioned from a component here belongs
+    /// to its environment and survives the unregister — only its "provisioned from" pointer is
+    /// cleared — so no app's storage binding is lost.</para>
     ///
     /// <para>Returns this tenant's links, named for the dialog, and a bare count of another
     /// tenant's, which are never named.</para>
@@ -1244,10 +1408,6 @@ public class TenantService(
             .Where(b => components.Contains(b.KeycloakRealm.ComponentConfig.ClusterComponentId))
             .Select(b => new ServiceUse(b.Id, b.AppDeploymentId, "Keycloak realm \"" + b.KeycloakRealm.RealmName + "\""))
             .ToListAsync(ct));
-        uses.AddRange(await db.StorageBindings
-            .Where(b => b.AppDeploymentId != null && components.Contains(b.ComponentId))
-            .Select(b => new ServiceUse(b.Id, b.AppDeploymentId!.Value, "storage \"" + b.StorageLink.Name + "\""))
-            .ToListAsync(ct));
 
         // A binding of a deployment that goes with the cluster anyway is not news; the rest are.
         uses = [.. uses.Where(u => !deploymentsGoingAnyway.Contains(u.DeploymentId))];
@@ -1275,11 +1435,21 @@ public class TenantService(
                 "Redis \"" + a.RedisCluster.Name + "\""))
             .ToListAsync(ct));
 
-        // Where the bound deployments run, and where the allowed apps have deployments — read once.
+        // The realms and registry projects here that are linked to an app.
+        List<AppLinkHere> appLinks = [];
+        appLinks.AddRange(await db.KeycloakRealms
+            .Where(r => r.LinkedAppId != null && components.Contains(r.ComponentConfig.ClusterComponentId))
+            .Select(r => new AppLinkHere(r.Id, r.LinkedApp!.Customer.TenantId, r.LinkedApp.Name, "Keycloak realm \"" + r.RealmName + "\""))
+            .ToListAsync(ct));
+        appLinks.AddRange(await db.HarborProjects
+            .Where(p => p.LinkedAppId != null && components.Contains((Guid?)p.HarborComponentConfig.ClusterComponentId))
+            .Select(p => new AppLinkHere(p.Id, p.LinkedApp!.Customer.TenantId, p.LinkedApp.Name, "Harbor project \"" + p.ProjectName + "\""))
+            .ToListAsync(ct));
+
+        // Where the bound deployments run — read once.
         List<Guid> usedBy = [.. uses.Select(u => u.DeploymentId).Distinct()];
-        List<Guid> allowedApps = [.. allowances.Select(a => a.AppId).Distinct()];
         List<DeploymentPlace> places = await db.AppDeployments
-            .Where(d => usedBy.Contains(d.Id) || allowedApps.Contains(d.AppId))
+            .Where(d => usedBy.Contains(d.Id))
             .Select(d => new DeploymentPlace(d.Id, d.AppId, d.EnvironmentId, d.App.Customer.TenantId, d.App.Name, d.Environment.Name, d.Name, d.Cluster.Name))
             .ToListAsync(ct);
         Dictionary<Guid, DeploymentPlace> placeOf = places.ToDictionary(p => p.Id);
@@ -1300,18 +1470,10 @@ public class TenantService(
             links.Add(new ServiceLinkFromElsewhere(use.LinkId, place.AppName, place.EnvironmentName, place.Name, place.ClusterName, use.Service));
         }
 
+        // An allowance is the app's, and the app stays even when every deployment of it here goes:
+        // it loses the permission all the same, so it is always listed.
         foreach (ServiceAllowance allowance in allowances)
         {
-            // The app's deployments in the allowance's environment. If there are some, and every
-            // one of them goes with the cluster, the allowance is part of what is already going.
-            List<DeploymentPlace> there = [.. places.Where(p => p.AppId == allowance.AppId && p.EnvironmentId == allowance.EnvironmentId)];
-            bool partOfWhatIsGoing = there.Count > 0 && there.All(p => deploymentsGoingAnyway.Contains(p.Id));
-
-            if (partOfWhatIsGoing)
-            {
-                continue;
-            }
-
             if (allowance.OwnerTenantId != tenantId)
             {
                 othersLinks++;
@@ -1319,6 +1481,21 @@ public class TenantService(
             }
 
             links.Add(new ServiceLinkFromElsewhere(allowance.LinkId, allowance.AppName, allowance.EnvironmentName, null, null, allowance.Service));
+        }
+
+        // A realm or registry project linked to an app is the app's too, in every environment.
+        foreach (AppLinkHere appLink in appLinks)
+        {
+            if (appLink.OwnerTenantId != tenantId)
+            {
+                othersLinks++;
+                continue;
+            }
+
+            links.Add(new ServiceLinkFromElsewhere(appLink.LinkId, appLink.AppName, "all environments", null, null, appLink.Service)
+            {
+                AppWideLink = "linked to it",
+            });
         }
 
         List<ServiceLinkFromElsewhere> ordered = [.. links
@@ -1346,6 +1523,9 @@ public class TenantService(
     /// <para>A storage link provisioned from one of the cluster's components belongs to its
     /// environment and lives on; only its "provisioned from" pointer is cleared. It is NOT
     /// deleted, because vaulted secrets point at it.</para>
+    ///
+    /// <para>And the settings scoped to the cluster that a set-null would widen to every cluster
+    /// — maintenance windows and alert routing rules — are deleted.</para>
     /// </summary>
     private static async Task ClearClusterReferencesAsync(
         ApplicationDbContext db, IQueryable<Guid> clusterIds, IReadOnlyCollection<Guid> clusterComponentIds, CancellationToken ct)
@@ -1370,6 +1550,17 @@ public class TenantService(
         await db.StorageLinks
             .Where(l => componentIds.Contains(l.ComponentId))
             .ExecuteUpdateAsync(u => u.SetProperty(l => l.ComponentId, (Guid?)null), ct);
+
+        // Maintenance windows and alert routing rules scoped to the cluster. The database would
+        // set their cluster to null, and to everything that reads them no cluster means every
+        // cluster: a window for this one would silence incidents on all of them, a rule matching
+        // it would match everything. They go with the cluster instead — whichever tenant wrote them.
+        await db.MaintenanceWindows
+            .Where(w => w.ClusterId != null && clusterIds.Contains(w.ClusterId.Value))
+            .ExecuteDeleteAsync(ct);
+        await db.AlertRoutingRules
+            .Where(r => r.MatchClusterId != null && clusterIds.Contains(r.MatchClusterId.Value))
+            .ExecuteDeleteAsync(ct);
     }
 
     // --- User lookup ---
@@ -1429,6 +1620,13 @@ public sealed record ClusterUnregisterPlan(
     /// what the page passes back as its confirmation, so nothing listed later goes unconfirmed.
     /// </summary>
     public IEnumerable<Guid> RemovalIds => Deployments.Select(d => d.Id).Concat(LinksFromElsewhere.Select(l => l.Id));
+
+    /// <summary>
+    /// The settings scoped to this cluster that go with it — its maintenance windows and alert
+    /// routing rules, in words. Not confirmed one by one: they are the cluster's own, and left
+    /// behind they would apply to every cluster.
+    /// </summary>
+    public IReadOnlyList<string> ClusterSettings { get; init; } = [];
 }
 
 /// <summary>
@@ -1438,7 +1636,14 @@ public sealed record ClusterUnregisterPlan(
 /// app's allowance to use the service, which belongs to the app rather than one deployment.
 /// </summary>
 public sealed record ServiceLinkFromElsewhere(
-    Guid Id, string AppName, string EnvironmentName, string? DeploymentName, string? DeploymentCluster, string Service);
+    Guid Id, string AppName, string EnvironmentName, string? DeploymentName, string? DeploymentCluster, string Service)
+{
+    /// <summary>
+    /// How the app is tied to the service when no deployment is: "allowed to use it" for an
+    /// allowance, "linked to it" for a Keycloak realm or Harbor project linked to the app.
+    /// </summary>
+    public string AppWideLink { get; init; } = "allowed to use it";
+}
 
 /// <summary>How an unregister ended.</summary>
 public enum ClusterUnregisterOutcome
@@ -1499,25 +1704,70 @@ public sealed record ClusterUnregisterResult(ClusterUnregisterOutcome Outcome, s
         new(ClusterUnregisterOutcome.Failed, $"Unregistering the cluster failed and nothing was changed: {reason}", plan);
 
     /// <summary>
+    /// The cluster's components changed between Catalog's first answer and the plan — a
+    /// component installed or removed a moment ago. Nothing was deleted; looking again is all it takes.
+    /// </summary>
+    public static ClusterUnregisterResult ComponentsChanged(ClusterUnregisterPlan plan) =>
+        new(ClusterUnregisterOutcome.Failed,
+            "The cluster's components changed while it was being unregistered, so nothing was changed. Please try again.",
+            plan);
+
+    /// <summary>
     /// The database refused part of the unregister, and the transaction rolled back. Usually a
     /// reference nobody mapped: the person is shown what the database said. But a serializable
-    /// transaction is also aborted when somebody changed what it read at the same moment
-    /// (SQLSTATE 40001, or a deadlock, 40P01) — that is timing, not a fault, and the answer is
-    /// simply to try again.
+    /// transaction is also aborted when somebody changed what it read at the same moment — that
+    /// is timing, not a fault, and the answer is simply to try again.
     /// </summary>
     public static ClusterUnregisterResult FromDatabaseRefusal(ClusterUnregisterPlan plan, Exception ex)
     {
-        // EF wraps what the database said when the refusal came through SaveChanges.
-        Exception said = ex.InnerException ?? ex;
-
-        if (said is System.Data.Common.DbException { SqlState: "40001" or "40P01" })
+        if (IsConcurrencyConflict(ex))
         {
             return new(ClusterUnregisterOutcome.Failed,
                 "Somebody changed this cluster's records while it was being unregistered, so nothing was changed. Please try again.",
                 plan);
         }
 
+        // EF wraps what the database said when the refusal came through SaveChanges.
+        Exception said = ex.InnerException ?? ex;
         return Failed(plan, said.Message);
+    }
+
+    /// <summary>
+    /// Whether a database error is a concurrency conflict — another transaction got there first —
+    /// rather than a fault. Each provider says it its own way, so each is asked in its own words,
+    /// anywhere in the chain of exceptions (EF wraps what the database said):
+    /// <list type="bullet">
+    /// <item>PostgreSQL reports a SQLSTATE: 40001 for a serialization failure, 40P01 for a deadlock.</item>
+    /// <item>SQL Server — the default provider — reports no SQLSTATE but an error number: 1205 when
+    /// its transaction was chosen as the deadlock victim, 3960 for a snapshot update conflict. Its
+    /// exception is recognised by its type's name, so this needs no reference to its client library.</item>
+    /// <item>SQLite reports BUSY (5) or LOCKED (6) when another connection holds the database.</item>
+    /// </list>
+    /// </summary>
+    public static bool IsConcurrencyConflict(Exception ex)
+    {
+        for (Exception? said = ex; said is not null; said = said.InnerException)
+        {
+            if (said is System.Data.Common.DbException { SqlState: "40001" or "40P01" })
+            {
+                return true;
+            }
+
+            if (said is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 })
+            {
+                return true;
+            }
+
+            // SQL Server's exception, by name: its error number is a public property.
+            if (said.GetType().Name == "SqlException"
+                && said.GetType().GetProperty("Number")?.GetValue(said) is int number
+                && number is 1205 or 3960)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>"1 deployment record", "3 deployment records".</summary>

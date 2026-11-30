@@ -249,14 +249,16 @@ public class ClusterUnregisterConfirmRenderTests : BunitContext, IDisposable
         IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => unregistered = true);
         IElement plain = cut.WaitForElement("[data-test=unregister-plain]");
 
+        // Catalog's table: the components are asked of Catalog before the unregister's own
+        // transaction, so this one escapes the service rather than coming back as Failed.
         using (ApplicationDbContext ctx = testDb.CreateContext())
         {
-            ctx.Database.ExecuteSqlRaw("DROP TABLE VpnLocalEndpoints;");
+            ctx.Database.ExecuteSqlRaw("DROP TABLE ClusterComponents;");
         }
 
         plain.Click();
 
-        cut.WaitForAssertion(() => cut.Find("[data-test=unregister-error]").TextContent.Should().Contain("VpnLocalEndpoints"));
+        cut.WaitForAssertion(() => cut.Find("[data-test=unregister-error]").TextContent.Should().Contain("ClusterComponents"));
         unregistered.Should().BeFalse();
     }
 
@@ -328,7 +330,7 @@ public class ClusterUnregisterConfirmRenderTests : BunitContext, IDisposable
         bool unregistered = false;
         IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => unregistered = true);
 
-        cut.WaitForAssertion(() => cut.Markup.Should().Contain("These apps on other clusters lose their link to a service on this cluster"));
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("These apps lose their link to a service on this cluster"));
         string[] row = Rows(cut, "unregister-links").Should().ContainSingle().Subject;
         row[0].Should().Be("Patientportal");
         row[1].Should().Be("production");
@@ -343,6 +345,50 @@ public class ClusterUnregisterConfirmRenderTests : BunitContext, IDisposable
         using ApplicationDbContext check = testDb.CreateContext();
         check.CacheBindings.Any().Should().BeFalse();
         check.AppDeployments.Any(d => d.Id == elsewhere).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// When the plan lists only links — no deployment record goes — the person without both
+    /// permissions is told what removing THESE needs, not to "move the deployments first": there
+    /// are none to move.
+    /// </summary>
+    [Fact]
+    public void ClusterUnregisterConfirm_WithOnlyLinksAndWithoutDeploymentsManage_SaysRemovingTheseLinksNeedsBoth()
+    {
+        Guid elsewhere = SeedDeployment("journal-prod", otherClusterId);
+        SeedRedisBinding(elsewhere);
+
+        IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(
+            Holding(clusters: AccessLevel.Manage, deployments: AccessLevel.Edit), () => { });
+
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Removing these links needs Clusters: Manage and Deployments: Manage."));
+        cut.Markup.Should().NotContain("move the deployments first");
+    }
+
+    /// <summary>
+    /// A maintenance window or alert routing rule for this cluster goes with it — left behind,
+    /// it would apply to every cluster. The dialog says so before anyone confirms, even when
+    /// nothing else stands in the way.
+    /// </summary>
+    [Fact]
+    public void ClusterUnregisterConfirm_WithAMaintenanceWindowForTheCluster_SaysItGoesWithTheCluster()
+    {
+        using (ApplicationDbContext ctx = testDb.CreateContext())
+        {
+            ctx.MaintenanceWindows.Add(new MaintenanceWindow
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, ClusterId = clusterId, Title = "Patch night",
+                StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "ops@entit.se",
+            });
+            ctx.SaveChanges();
+        }
+
+        IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => { });
+
+        IElement settings = cut.WaitForElement("[data-test=unregister-cluster-settings]");
+        settings.TextContent.Should().Contain("Maintenance windows and alert routing rules for this cluster are removed")
+            .And.Contain("Patch night");
+        cut.Find("[data-test=unregister-plain]").Should().NotBeNull();
     }
 
     private sealed class SignedInAs(string name) : AuthenticationStateProvider
@@ -390,6 +436,24 @@ public class ClusterUnregisterConfirmRenderTests : BunitContext, IDisposable
             .Add(c => c.OnUnregistered, onUnregistered)
             .Add(c => c.OnCancel, () => { })
             .AddCascadingValue(permissions));
+
+    /// <summary>Redis "sessions" on the cluster being unregistered, bound to the given deployment.</summary>
+    private void SeedRedisBinding(Guid deploymentId)
+    {
+        using ApplicationDbContext ctx = testDb.CreateContext();
+        RedisCluster redis = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, KubernetesClusterId = clusterId, Name = "sessions",
+            Namespace = "redis", RedisVersion = "7.2", StorageSize = "1Gi",
+        };
+        ctx.RedisClusters.Add(redis);
+        ctx.SaveChanges();
+        ctx.CacheBindings.Add(new CacheBinding
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, RedisClusterId = redis.Id, AppDeploymentId = deploymentId, KubernetesSecretName = "journal-redis",
+        });
+        ctx.SaveChanges();
+    }
 
     private Guid SeedDeployment(string name, Guid? onCluster = null)
     {

@@ -2,6 +2,7 @@ using EntKube.Web.Data;
 using EntKube.Web.Services;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Moq;
 
 namespace EntKube.Web.Tests;
 
@@ -552,7 +553,7 @@ public class ClusterUnregisterTests : IDisposable
     /// try again rather than shown a database error.
     /// </summary>
     [Fact]
-    public void A_serialization_failure_is_answered_with_try_again()
+    public void FromDatabaseRefusal_WithASerializationFailure_SaysTryAgain()
     {
         ClusterUnregisterResult conflict = ClusterUnregisterResult.FromDatabaseRefusal(
             ClusterUnregisterPlan.Empty, new DbUpdateException("wrapped", new FakeDbException("could not serialize access", "40001")));
@@ -564,6 +565,294 @@ public class ClusterUnregisterTests : IDisposable
         broken.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
         broken.Message.Should().Contain("violates foreign key constraint");
         broken.Message.Should().NotContain("try again");
+    }
+
+    /// <summary>
+    /// SQL Server is the default provider, and it does not report a conflict as a SQLSTATE: a
+    /// serializable transaction that loses comes back as the deadlock victim (error 1205), and a
+    /// snapshot transaction as an update conflict (3960). Both are timing, not a fault.
+    /// </summary>
+    [Fact]
+    public void FromDatabaseRefusal_WithASqlServerDeadlock_SaysTryAgain()
+    {
+        ClusterUnregisterResult conflict = ClusterUnregisterResult.FromDatabaseRefusal(
+            ClusterUnregisterPlan.Empty, new DbUpdateException("wrapped", new SqlException("Transaction (Process ID 61) was deadlocked", 1205)));
+
+        conflict.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
+        conflict.Message.Should().Contain("try again");
+        conflict.Message.Should().NotContain("deadlocked");
+    }
+
+    [Theory]
+    [InlineData(1205, true)]
+    [InlineData(3960, true)]
+    [InlineData(547, false)]
+    public void IsConcurrencyConflict_WithASqlServerError_RecognisesDeadlocksAndSnapshotConflicts(int number, bool conflict)
+    {
+        ClusterUnregisterResult.IsConcurrencyConflict(new SqlException("SQL Server said no", number)).Should().Be(conflict);
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(6, true)]
+    [InlineData(19, false)]
+    public void IsConcurrencyConflict_WithASqliteError_RecognisesBusyAndLocked(int code, bool conflict)
+    {
+        ClusterUnregisterResult.IsConcurrencyConflict(new Microsoft.Data.Sqlite.SqliteException("SQLite said no", code)).Should().Be(conflict);
+    }
+
+    [Theory]
+    [InlineData("40001", true)]
+    [InlineData("40P01", true)]
+    [InlineData("23503", false)]
+    public void IsConcurrencyConflict_WithASqlState_RecognisesSerializationFailuresAndDeadlocks(string sqlState, bool conflict)
+    {
+        ClusterUnregisterResult.IsConcurrencyConflict(
+            new DbUpdateException("wrapped", new FakeDbException("Postgres said no", sqlState))).Should().Be(conflict);
+    }
+
+    /// <summary>
+    /// Reading the plan happens inside the serializable transaction too, and on Postgres a
+    /// conflict can surface at any statement — so a failure while reading it comes back as an
+    /// answer like any other, not as an exception the page has to catch. Here a table the plan
+    /// reads has gone from under it.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenReadingThePlanFails_ComesBackFailedInsteadOfThrowing()
+    {
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            await ctx.Database.ExecuteSqlRawAsync("DROP TABLE VpnLocalEndpoints;");
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
+        result.Message.Should().Contain("VpnLocalEndpoints");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// The components are Catalog's, read before the transaction opens; a component added in
+    /// between would take its Keycloak realms, and every app's binding to them, along unseen. So
+    /// once the plan is read the components are asked for again, and if the set changed the
+    /// unregister is refused with "try again" rather than deleting what nobody listed.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenTheClustersComponentsChangedSinceThePlan_RefusesAndChangesNothing()
+    {
+        Mock<EntKube.Contracts.Catalog.ICatalogApi> catalog = new();
+        catalog.Setup(c => c.GetComponentsForTenantAsync(tenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EntKube.Contracts.Catalog.InstalledComponent>());
+        catalog.Setup(c => c.GetComponentsForClusterAsync(tenantId, clusterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new EntKube.Contracts.Catalog.InstalledComponent(
+                    Guid.NewGuid(), tenantId, clusterId, "prod-a", envId, "keycloak", "keycloak",
+                    EntKube.Contracts.Catalog.ComponentStatus.Installed, "keycloak", "keycloak", null, null, null, null, null, DateTime.UtcNow),
+            ]);
+        TenantService sut = new(db.Factory, db.CreateVaultService(), catalog.Object);
+
+        ClusterUnregisterResult result = await sut.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
+        result.Message.Should().Contain("try again");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+    }
+
+    // ── The cluster's own settings ────────────────────────────────────────────
+
+    /// <summary>
+    /// A maintenance window and an alert routing rule can be scoped to one cluster, and "no
+    /// cluster" means "every cluster" to everything that reads them. The database would set their
+    /// cluster to null when the cluster goes — turning a window for this cluster into one that
+    /// silences incidents on every cluster, and a rule matching it into a rule matching all. So
+    /// they are the cluster's own settings and go with it; the plan says which.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithAMaintenanceWindowAndARoutingRuleForIt_ListsThem()
+    {
+        await SeedWindowAndRuleAsync(clusterId, "Patch night", "Silence dev");
+        await SeedWindowAndRuleAsync(otherClusterId, "Patch night on b", "Silence b");
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.ClusterSettings.Should().BeEquivalentTo(
+            ["maintenance window \"Patch night\"", "alert routing rule \"Silence dev\""]);
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WithAMaintenanceWindowAndARoutingRuleForIt_RemovesThemRatherThanWideningThemToEveryCluster()
+    {
+        (Guid windowHere, Guid ruleHere) = await SeedWindowAndRuleAsync(clusterId, "Patch night", "Silence dev");
+        (Guid windowThere, Guid ruleThere) = await SeedWindowAndRuleAsync(otherClusterId, "Patch night on b", "Silence b");
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.MaintenanceWindows.AnyAsync(w => w.Id == windowHere)).Should().BeFalse();
+        (await check.AlertRoutingRules.AnyAsync(r => r.Id == ruleHere)).Should().BeFalse();
+        (await check.MaintenanceWindows.AnyAsync(w => w.ClusterId == null)).Should().BeFalse("a window with no cluster is a window for every cluster");
+        (await check.AlertRoutingRules.AnyAsync(r => r.MatchClusterId == null)).Should().BeFalse("a rule with no cluster matches every cluster");
+
+        // The other cluster's are exactly as they were.
+        (await check.MaintenanceWindows.SingleAsync(w => w.Id == windowThere)).ClusterId.Should().Be(otherClusterId);
+        (await check.AlertRoutingRules.SingleAsync(r => r.Id == ruleThere)).MatchClusterId.Should().Be(otherClusterId);
+
+        // And the audit trail says they went.
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain("Patch night").And.Contain("Silence dev");
+    }
+
+    // ── Components elsewhere that use a database here ─────────────────────────
+
+    /// <summary>
+    /// A Keycloak on ANOTHER cluster can keep its own data in a PostgreSQL database here. The
+    /// database goes with this cluster, and the database would quietly clear Keycloak's pointer
+    /// to it — after which EntKube stops writing Keycloak's database settings. That is not a
+    /// link to remove but a dependency to move, so it refuses the unregister, naming both.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenKeycloakOnAnotherClusterUsesADatabaseHere_IsRefusedNamingBoth()
+    {
+        Guid databaseId = await SeedCnpgDatabaseAsync(clusterId, tenantId, "keycloak-db");
+        Guid configId = await SeedKeycloakAsync(otherClusterId, tenantId, databaseId);
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Blocked);
+        result.Message.Should().Contain("Keycloak on prod-b uses the database \"keycloak-db\" on this cluster").And.Contain("Move it");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+        (await check.KeycloakComponentConfigs.SingleAsync(k => k.Id == configId)).CnpgDatabaseId.Should().Be(databaseId);
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WhenHarborOnAnotherClusterUsesADatabaseHere_IsRefusedNamingBoth()
+    {
+        Guid databaseId = await SeedCnpgDatabaseAsync(clusterId, tenantId, "harbor-db");
+        Guid configId;
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ClusterComponent harbor = new() { Id = Guid.NewGuid(), ClusterId = otherClusterId, Name = "harbor", ComponentType = "harbor" };
+            ctx.ClusterComponents.Add(harbor);
+            await ctx.SaveChangesAsync();
+
+            HarborComponentConfig config = new() { Id = Guid.NewGuid(), TenantId = tenantId, ClusterComponentId = harbor.Id, CnpgDatabaseId = databaseId };
+            ctx.HarborComponentConfigs.Add(config);
+            await ctx.SaveChangesAsync();
+            configId = config.Id;
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Blocked);
+        result.Message.Should().Contain("Harbor on prod-b uses the database \"harbor-db\" on this cluster");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.HarborComponentConfigs.SingleAsync(h => h.Id == configId)).CnpgDatabaseId.Should().Be(databaseId);
+    }
+
+    /// <summary>Another tenant's Keycloak on a database here refuses it too — without naming anything of theirs.</summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenAnotherTenantsKeycloakUsesADatabaseHere_IsRefusedWithoutNamingIt()
+    {
+        (Guid theirClusterId, _) = await SeedAnotherTenantWithADeploymentAsync();
+        Guid theirTenant = await TenantOfClusterAsync(theirClusterId);
+        Guid databaseId = await SeedCnpgDatabaseAsync(clusterId, tenantId, "shared-db");
+        await SeedKeycloakAsync(theirClusterId, theirTenant, databaseId);
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Blocked);
+        result.Message.Should().Contain("another tenant");
+        result.Message.Should().NotContain("Keycloak on");
+    }
+
+    /// <summary>
+    /// A Keycloak realm or a Harbor project on this cluster can be linked to an app. The realm
+    /// and the project go with the cluster, and with them the app's link — wherever the app runs.
+    /// They are listed like any other link, and go only when confirmed.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithARealmAndARegistryProjectHereLinkedToAnApp_ListsBothLinks()
+    {
+        (Guid realmId, Guid projectId) = await SeedRealmAndRegistryProjectLinkedToTheAppAsync();
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.LinksFromElsewhere.Select(l => l.Id).Should().BeEquivalentTo([realmId, projectId]);
+
+        ServiceLinkFromElsewhere realm = plan.LinksFromElsewhere.Single(l => l.Id == realmId);
+        realm.AppName.Should().Be("journal");
+        realm.DeploymentName.Should().BeNull("a realm is linked to the app, not to one deployment");
+        realm.Service.Should().Contain("Keycloak realm").And.Contain("patients");
+
+        ServiceLinkFromElsewhere project = plan.LinksFromElsewhere.Single(l => l.Id == projectId);
+        project.Service.Should().Contain("Harbor project").And.Contain("journal-images");
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WithARealmLinkedToAnApp_GoesOnlyWhenTheLinkIsConfirmed()
+    {
+        (Guid realmId, _) = await SeedRealmAndRegistryProjectLinkedToTheAppAsync();
+
+        ClusterUnregisterResult refused = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        refused.Outcome.Should().Be(ClusterUnregisterOutcome.LinksFromElsewhere);
+
+        await using (ApplicationDbContext between = db.CreateContext())
+        {
+            (await between.KeycloakRealms.AnyAsync(r => r.Id == realmId)).Should().BeTrue();
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, refused.Plan.RemovalIds.ToList());
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KeycloakRealms.AnyAsync(r => r.Id == realmId)).Should().BeFalse();
+        (await check.Apps.AnyAsync(a => a.Id == appId)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// An app's allowance to use a cache here goes with the cache even when every deployment of
+    /// that app in the environment goes with the cluster too. The app stays, and loses the
+    /// permission, so the plan lists it and the audit trail names it.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WhenTheAppsDeploymentsAllGoWithTheCluster_StillListsItsAllowance()
+    {
+        Guid deploymentId = await SeedDeploymentAsync("journal-prod", clusterId);
+        Guid bindingId = await SeedRedisWithBindingAsync(clusterId, deploymentId, tenantId);
+        Guid allowanceId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            Guid redisId = await ctx.CacheBindings.Where(b => b.Id == bindingId).Select(b => b.RedisClusterId).SingleAsync();
+            ctx.AppAllowedCaches.Add(new AppAllowedCache { Id = allowanceId, AppId = appId, EnvironmentId = envId, RedisClusterId = redisId });
+            await ctx.SaveChangesAsync();
+        }
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.LinksFromElsewhere.Select(l => l.Id).Should().Equal(allowanceId);
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, plan.RemovalIds.ToList(), "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain(allowanceId.ToString());
     }
 
     // ── The audit trail ───────────────────────────────────────────────────────
@@ -584,7 +873,7 @@ public class ClusterUnregisterTests : IDisposable
             ctx.AuditEvents.Add(new AuditEvent
             {
                 Id = earlierEventId, DeploymentId = deploymentId, Action = "RestartWorkload", ResourceKind = "Deployment",
-                ResourceName = "journal", PerformedBy = "someone@entit.se",
+                ResourceName = "journal", PerformedBy = "someone@entit.se", Details = "Restarted by hand.",
             });
             await ctx.SaveChangesAsync();
         }
@@ -604,6 +893,52 @@ public class ClusterUnregisterTests : IDisposable
         AuditEvent earlier = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Id == earlierEventId);
         earlier.DeploymentId.Should().BeNull();
         earlier.Action.Should().Be("RestartWorkload");
+
+        // Let go of its deployment, the event still says which one it was about — by id, and by
+        // app, environment and name — and what it said before.
+        earlier.Details.Should().Contain(deploymentId.ToString())
+            .And.Contain("journal/production/journal-prod")
+            .And.Contain("Restarted by hand.");
+    }
+
+    /// <summary>
+    /// The audit text has a column of 1000 characters, and Postgres and SQL Server refuse a value
+    /// that does not fit — which would fail the whole unregister. A cluster with many deployments,
+    /// and history that already fills its column, still unregisters, with the text cut to fit.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WithManyDeploymentsAndFullHistory_KeepsTheAuditTextWithinItsColumn()
+    {
+        List<Guid> deploymentIds = [];
+
+        for (int i = 0; i < 30; i++)
+        {
+            deploymentIds.Add(await SeedDeploymentAsync($"journal-deployment-with-a-long-name-{i:D2}", clusterId));
+        }
+
+        Guid fullEventId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.AuditEvents.Add(new AuditEvent
+            {
+                Id = fullEventId, DeploymentId = deploymentIds[0], Action = "RestartWorkload", ResourceKind = "Deployment",
+                Details = new string('x', 1000),
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, deploymentIds, "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details!.Length.Should().BeLessThanOrEqualTo(1000);
+
+        AuditEvent full = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Id == fullEventId);
+        full.Details!.Length.Should().BeLessThanOrEqualTo(1000);
+        full.Details.Should().Contain(deploymentIds[0].ToString());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -652,6 +987,95 @@ public class ClusterUnregisterTests : IDisposable
     {
         await using ApplicationDbContext ctx = db.CreateContext();
         return await ctx.KubernetesClusters.Where(c => c.Id == id).Select(c => c.TenantId).SingleAsync();
+    }
+
+    /// <summary>A maintenance window and a suppressing alert routing rule scoped to one cluster.</summary>
+    private async Task<(Guid WindowId, Guid RuleId)> SeedWindowAndRuleAsync(Guid onCluster, string window, string rule)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        MaintenanceWindow maintenance = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, ClusterId = onCluster, Title = window,
+            StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "ops@entit.se",
+        };
+        AlertRoutingRule routing = new() { Id = Guid.NewGuid(), TenantId = tenantId, Name = rule, MatchClusterId = onCluster, SuppressIncident = true };
+        ctx.MaintenanceWindows.Add(maintenance);
+        ctx.AlertRoutingRules.Add(routing);
+        await ctx.SaveChangesAsync();
+        return (maintenance.Id, routing.Id);
+    }
+
+    /// <summary>A CloudNativePG cluster on a Kubernetes cluster, with one database in it.</summary>
+    private async Task<Guid> SeedCnpgDatabaseAsync(Guid onCluster, Guid owner, string name)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        CnpgCluster postgres = new()
+        {
+            Id = Guid.NewGuid(), TenantId = owner, KubernetesClusterId = onCluster, Name = "pg", Namespace = "pg",
+            PostgresVersion = "16", StorageSize = "1Gi",
+        };
+        ctx.CnpgClusters.Add(postgres);
+        await ctx.SaveChangesAsync();
+
+        CnpgDatabase database = new() { Id = Guid.NewGuid(), CnpgClusterId = postgres.Id, Name = name, Owner = name };
+        ctx.CnpgDatabases.Add(database);
+        await ctx.SaveChangesAsync();
+        return database.Id;
+    }
+
+    /// <summary>A Keycloak component on a cluster, keeping its own data in the given database.</summary>
+    private async Task<Guid> SeedKeycloakAsync(Guid onCluster, Guid owner, Guid cnpgDatabaseId)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        ClusterComponent keycloak = new() { Id = Guid.NewGuid(), ClusterId = onCluster, Name = "keycloak", ComponentType = "keycloak" };
+        ctx.ClusterComponents.Add(keycloak);
+        await ctx.SaveChangesAsync();
+
+        KeycloakComponentConfig config = new() { Id = Guid.NewGuid(), TenantId = owner, ClusterComponentId = keycloak.Id, CnpgDatabaseId = cnpgDatabaseId };
+        ctx.KeycloakComponentConfigs.Add(config);
+        await ctx.SaveChangesAsync();
+        return config.Id;
+    }
+
+    /// <summary>A Keycloak realm and a Harbor project on this cluster, both linked to the app.</summary>
+    private async Task<(Guid RealmId, Guid ProjectId)> SeedRealmAndRegistryProjectLinkedToTheAppAsync()
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        ClusterComponent keycloak = new() { Id = Guid.NewGuid(), ClusterId = clusterId, Name = "keycloak", ComponentType = "keycloak" };
+        ClusterComponent harbor = new() { Id = Guid.NewGuid(), ClusterId = clusterId, Name = "harbor", ComponentType = "harbor" };
+        ctx.ClusterComponents.AddRange(keycloak, harbor);
+        await ctx.SaveChangesAsync();
+
+        KeycloakComponentConfig keycloakConfig = new() { Id = Guid.NewGuid(), TenantId = tenantId, ClusterComponentId = keycloak.Id };
+        HarborComponentConfig harborConfig = new() { Id = Guid.NewGuid(), TenantId = tenantId, ClusterComponentId = harbor.Id };
+        ctx.KeycloakComponentConfigs.Add(keycloakConfig);
+        ctx.HarborComponentConfigs.Add(harborConfig);
+        await ctx.SaveChangesAsync();
+
+        KeycloakRealm realm = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, KeycloakComponentConfigId = keycloakConfig.Id,
+            RealmName = "patients", DisplayName = "Patients", LinkedAppId = appId,
+        };
+        HarborProject project = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, HarborComponentConfigId = harborConfig.Id,
+            ProjectName = "journal-images", LinkedAppId = appId,
+        };
+        ctx.KeycloakRealms.Add(realm);
+        ctx.HarborProjects.Add(project);
+        await ctx.SaveChangesAsync();
+        return (realm.Id, project.Id);
+    }
+
+    /// <summary>
+    /// A SQL Server error, the way Microsoft.Data.SqlClient reports one: no SQLSTATE, an error
+    /// number instead. The real one cannot be constructed outside its library, so this stands in
+    /// for it under the same type name.
+    /// </summary>
+    private sealed class SqlException(string message, int number) : System.Data.Common.DbException(message)
+    {
+        public int Number { get; } = number;
     }
 
     /// <summary>A database error with a SQLSTATE, the way Npgsql reports one.</summary>

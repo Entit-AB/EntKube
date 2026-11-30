@@ -202,48 +202,74 @@ public class TenantPurgeReferenceGapsTests : IDisposable
     }
 
     /// <summary>
-    /// A ticket moved from one tenant to another keeps its attachments, issue links and
-    /// highlights — but those rows keep the tenant they were written in, because a move rewrites
-    /// only the ticket's own columns. Purging the tenant the ticket LEFT used to delete them by
-    /// that column, stripping a ticket that now lives somewhere else. They belong to the ticket,
-    /// so they go only with a ticket that is going; a row with no ticket at all (a draft for a
-    /// new ticket) still goes with its tenant.
+    /// A ticket moved from one tenant to another keeps what is written on it — attachments, issue
+    /// links, highlights, drafts, notifications, who is looking at it. The move rewrites each of
+    /// those rows to the tenant the ticket now lives in, so purging the tenant it LEFT does not
+    /// strip a ticket that is no longer its own, and the destination can still read them the way
+    /// its ticket screen does. A row with no ticket at all (a draft of a new ticket) still goes
+    /// with its tenant.
+    ///
+    /// <para>What the destination can NOT reach after the purge is the attachment's bytes: they
+    /// stay in the bucket of the tenant the ticket left, behind a storage link that the purge
+    /// deletes. The row says the file existed, its name and size; opening it finds nothing.</para>
     /// </summary>
     [Fact]
-    public async Task DeleteTenant_WhenOneOfItsTicketsMovedToAnotherTenant_LeavesThatTicketItsAttachmentsAndLinks()
+    public async Task DeleteTenant_WhenOneOfItsTicketsMovedToAnotherTenant_LeavesThatTicketWhatIsWrittenOnIt()
     {
         Seeded ours = await SeedTenantWithEverythingAsync("Acme", "acme", ticketNumber: 1);
         Seeded theirs = await SeedTenantWithEverythingAsync("Other", "other", ticketNumber: 2);
+        Guid movedTicketId = Guid.NewGuid();
         Guid attachmentId = Guid.NewGuid();
         Guid issueLinkId = Guid.NewGuid();
         Guid highlightId = Guid.NewGuid();
+        Guid noteDraftId = Guid.NewGuid();
+        Guid notificationId = Guid.NewGuid();
         Guid newTicketDraftId = Guid.NewGuid();
 
         await using (ApplicationDbContext ctx = db.CreateContext())
         {
-            // Their ticket was filed with us first: what was written on it then carries our tenant.
-            TicketEvent comment = new() { Id = Guid.NewGuid(), TicketId = theirs.TicketId, Kind = TicketEventKind.Note, Detail = "Logs attached." };
+            // A ticket filed with us that turns out to be theirs: what we wrote on it carries our tenant.
+            ctx.Tickets.Add(new Ticket
+            {
+                Id = movedTicketId, TenantId = ours.TenantId, CustomerId = ours.CustomerId, Number = 7, Title = "Their app is down",
+            });
+            await ctx.SaveChangesAsync();
+
+            TicketEvent comment = new() { Id = Guid.NewGuid(), TicketId = movedTicketId, Kind = TicketEventKind.Note, Detail = "Logs attached." };
             ctx.TicketEvents.Add(comment);
             await ctx.SaveChangesAsync();
 
             ctx.TicketAttachments.Add(new TicketAttachment
             {
-                Id = attachmentId, TenantId = ours.TenantId, TicketId = theirs.TicketId, FileName = "error.log",
+                Id = attachmentId, TenantId = ours.TenantId, TicketId = movedTicketId, FileName = "error.log",
+                Size = 42, Stored = true, ObjectKey = $"{ours.TenantId:N}/error", StorageLinkId = ours.StorageLinkId,
             });
             ctx.TicketIssueLinks.Add(new TicketIssueLink
             {
-                Id = issueLinkId, TenantId = ours.TenantId, TicketId = theirs.TicketId,
+                Id = issueLinkId, TenantId = ours.TenantId, TicketId = movedTicketId,
                 Url = "https://issues.example.invalid/1", Reference = "BUG-1",
             });
             ctx.TicketHighlights.Add(new TicketHighlight
             {
                 Id = highlightId, TenantId = ours.TenantId, EventId = comment.Id, Text = "Logs attached.",
             });
+            ctx.TicketDrafts.Add(new TicketDraft { Id = noteDraftId, TenantId = ours.TenantId, TicketId = movedTicketId, Kind = TicketDraftKind.SharedNote, Text = "Call them back." });
+            ctx.TicketPresences.Add(new TicketPresence { TicketId = movedTicketId, TenantId = ours.TenantId, UserId = "agent-1", Name = "Agent" });
+            ctx.UserNotifications.Add(new UserNotification { Id = notificationId, TenantId = ours.TenantId, UserId = "agent-1", TicketId = movedTicketId, Text = "New ticket" });
 
             // And a draft of a new ticket in our tenant, which belongs to no ticket at all.
             ctx.TicketDrafts.Add(new TicketDraft { Id = newTicketDraftId, TenantId = ours.TenantId, Kind = TicketDraftKind.SharedNewTicket, Title = "Half-written" });
             await ctx.SaveChangesAsync();
         }
+
+        // The ticket moves to them the way an agent moves it: through the ticket service.
+        using Microsoft.Data.Sqlite.SqliteConnection support = new(db.ConnectionString);
+        support.Open();
+        TestDbContextFactory supportFactory = new(support);
+        EntKube.Web.Services.Tickets.TicketService tickets = new(
+            supportFactory, new EntKube.Web.Services.Contracts.ContractService(supportFactory), SilentTicketNotifier.For(supportFactory));
+
+        await tickets.MoveAsync(ours.TenantId, movedTicketId, theirs.CustomerId, theirs.AppId, "agent", "It is theirs.", DateTime.UtcNow);
 
         bool removed = await tenants.DeleteTenantAsync(ours.TenantId);
 
@@ -252,15 +278,99 @@ public class TenantPurgeReferenceGapsTests : IDisposable
         await using ApplicationDbContext check = db.CreateContext();
 
         // Their ticket keeps what is written on it.
-        (await check.TicketAttachments.AnyAsync(a => a.Id == attachmentId)).Should().BeTrue();
         (await check.TicketIssueLinks.AnyAsync(l => l.Id == issueLinkId)).Should().BeTrue();
         (await check.TicketHighlights.AnyAsync(h => h.Id == highlightId)).Should().BeTrue();
+        (await check.TicketDrafts.AnyAsync(d => d.Id == noteDraftId)).Should().BeTrue();
+        (await check.TicketPresences.AnyAsync(p => p.TicketId == movedTicketId)).Should().BeTrue();
+        (await check.UserNotifications.AnyAsync(n => n.Id == notificationId)).Should().BeTrue();
+
+        // And they can still read the attachment the way their ticket screen does: its name, its
+        // size, that it was kept. The bytes were in our bucket, behind the storage link the purge
+        // just deleted, so the row still points at that link — the object store resolves a link
+        // only through the asking tenant, and theirs has no such link.
+        EntKube.Web.Services.Tickets.TicketAttachmentService attachments = new(supportFactory, new UnconfiguredAttachmentStore());
+        List<EntKube.Web.Services.Tickets.AttachmentView> theirView = await attachments.ForTicketAsync(theirs.TenantId, movedTicketId);
+        EntKube.Web.Services.Tickets.AttachmentView seen = theirView.Should().ContainSingle().Subject;
+        seen.Id.Should().Be(attachmentId);
+        seen.FileName.Should().Be("error.log");
+        seen.Stored.Should().BeTrue();
+        (await check.StorageLinks.AnyAsync(l => l.Id == ours.StorageLinkId)).Should().BeFalse("the bytes' link went with our tenant");
 
         // Our draft of a new ticket went with us.
         (await check.TicketDrafts.AnyAsync(d => d.Id == newTicketDraftId)).Should().BeFalse();
     }
 
-    private sealed record Seeded(Guid TenantId, Guid CustomerId, Guid AppId, Guid TicketId);
+    /// <summary>
+    /// A contract contact without an app is the contact for the customer's whole portfolio. So
+    /// when the app a contact was named for goes with the purged tenant, the contact goes too —
+    /// clearing the link would quietly make another tenant's contact for one app the contact for
+    /// everything. Their contact for the whole portfolio is left exactly as it was.
+    /// </summary>
+    [Fact]
+    public async Task DeleteTenant_WhenAnotherTenantsContactIsForOneOfItsApps_DeletesThatContactRatherThanWideningIt()
+    {
+        Seeded ours = await SeedTenantWithEverythingAsync("Acme", "acme", ticketNumber: 1);
+        Seeded theirs = await SeedTenantWithEverythingAsync("Other", "other", ticketNumber: 2);
+        Guid forOurApp = Guid.NewGuid();
+        Guid theirPortfolioContact = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.ContractContacts.AddRange(
+                new ContractContact { Id = forOurApp, TenantId = theirs.TenantId, CustomerId = theirs.CustomerId, AppId = ours.AppId, Name = "Owner of their use of our app" },
+                new ContractContact { Id = theirPortfolioContact, TenantId = theirs.TenantId, CustomerId = theirs.CustomerId, Name = "Portfolio contact" });
+            await ctx.SaveChangesAsync();
+        }
+
+        bool removed = await tenants.DeleteTenantAsync(ours.TenantId);
+
+        removed.Should().BeTrue();
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.ContractContacts.AnyAsync(c => c.Id == forOurApp)).Should().BeFalse();
+
+        List<ContractContact> portfolio = await check.ContractContacts.AsNoTracking()
+            .Where(c => c.TenantId == theirs.TenantId && c.AppId == null)
+            .ToListAsync();
+        portfolio.Should().ContainSingle();
+        portfolio[0].Id.Should().Be(theirPortfolioContact);
+    }
+
+    /// <summary>
+    /// A maintenance window or alert routing rule with no cluster means "every cluster". Another
+    /// tenant's row that names one of the purged tenant's clusters is deleted with the cluster,
+    /// rather than left by the database's set-null to silence or catch everything they run.
+    /// </summary>
+    [Fact]
+    public async Task DeleteTenant_WhenAnotherTenantsWindowOrRuleNamesOneOfItsClusters_DeletesItRatherThanWideningIt()
+    {
+        Seeded ours = await SeedTenantWithEverythingAsync("Acme", "acme", ticketNumber: 1);
+        Seeded theirs = await SeedTenantWithEverythingAsync("Other", "other", ticketNumber: 2);
+        Guid windowId = Guid.NewGuid();
+        Guid ruleId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            Guid ourCluster = await ctx.KubernetesClusters.Where(c => c.TenantId == ours.TenantId).Select(c => c.Id).SingleAsync();
+            ctx.MaintenanceWindows.Add(new MaintenanceWindow
+            {
+                Id = windowId, TenantId = theirs.TenantId, ClusterId = ourCluster, Title = "Patch night",
+                StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "them",
+            });
+            ctx.AlertRoutingRules.Add(new AlertRoutingRule { Id = ruleId, TenantId = theirs.TenantId, Name = "Silence it", MatchClusterId = ourCluster, SuppressIncident = true });
+            await ctx.SaveChangesAsync();
+        }
+
+        bool removed = await tenants.DeleteTenantAsync(ours.TenantId);
+
+        removed.Should().BeTrue();
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.MaintenanceWindows.AnyAsync(w => w.Id == windowId)).Should().BeFalse();
+        (await check.AlertRoutingRules.AnyAsync(r => r.Id == ruleId)).Should().BeFalse();
+    }
+
+    private sealed record Seeded(Guid TenantId, Guid CustomerId, Guid AppId, Guid TicketId, Guid StorageLinkId);
 
     /// <summary>
     /// A tenant with one row on every reference the mapping pass found — each one a constraint
@@ -505,6 +615,6 @@ public class TenantPurgeReferenceGapsTests : IDisposable
         ctx.GitRepositories.Add(repo);
 
         await ctx.SaveChangesAsync();
-        return new Seeded(tenant.Id, customer.Id, app.Id, ticket.Id);
+        return new Seeded(tenant.Id, customer.Id, app.Id, ticket.Id, link.Id);
     }
 }

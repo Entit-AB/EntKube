@@ -396,6 +396,8 @@ public class TicketService(
                     $"{links.Count} link(s) to other tickets removed by the move to another tenant.",
                     customerVisible: false));
             }
+
+            await TakeAlongWhatIsWrittenOnItAsync(db, ticket.Id, destination.TenantId, ct);
         }
 
         ticket.TenantId = destination.TenantId;
@@ -461,6 +463,58 @@ public class TicketService(
         await db.SaveChangesAsync(ct);
 
         return new TicketMove(ticket, windowChanged);
+    }
+
+    /// <summary>
+    /// A ticket moving to another tenant takes along what is written on it. Its attachments,
+    /// drafts, notifications, who is looking at it, highlights and issue links each carry the
+    /// tenant they were written in as a column of their own, and every read of them asks by that
+    /// column — so left behind, the destination could not see them, and purging the tenant the
+    /// ticket left would delete them. They are rewritten here, tracked, so they are saved in the
+    /// same breath as the ticket itself.
+    ///
+    /// <para><b>What stays behind, deliberately.</b> An attachment's bytes stay where they were
+    /// stored, in the source tenant's bucket behind the source tenant's storage link: the row
+    /// moves, the object does not, and the object store reaches a link only through the tenant
+    /// asking — so the destination sees the file's name and size but cannot open it, and once the
+    /// source tenant is purged nobody can. An attachment that came with a mail stays with that
+    /// mail, which says which mailbox it arrived in. And the source tenant's own records ABOUT
+    /// the ticket stay its own: the knowledge-base answers it gave on it, its bridge's external
+    /// link, the time it logged and the work its customer authorised.</para>
+    /// </summary>
+    private static async Task TakeAlongWhatIsWrittenOnItAsync(
+        SupportDbContext db, Guid ticketId, Guid toTenantId, CancellationToken ct)
+    {
+        foreach (TicketAttachment attachment in await db.TicketAttachments.Where(a => a.TicketId == ticketId).ToListAsync(ct))
+        {
+            attachment.TenantId = toTenantId;
+        }
+
+        foreach (TicketDraft draft in await db.TicketDrafts.Where(d => d.TicketId == ticketId).ToListAsync(ct))
+        {
+            draft.TenantId = toTenantId;
+        }
+
+        foreach (UserNotification notification in await db.UserNotifications.Where(n => n.TicketId == ticketId).ToListAsync(ct))
+        {
+            notification.TenantId = toTenantId;
+        }
+
+        foreach (TicketPresence presence in await db.TicketPresences.Where(p => p.TicketId == ticketId).ToListAsync(ct))
+        {
+            presence.TenantId = toTenantId;
+        }
+
+        // Highlights hang off the ticket's history entries rather than the ticket itself.
+        foreach (TicketHighlight highlight in await db.TicketHighlights.Where(h => h.Event.TicketId == ticketId).ToListAsync(ct))
+        {
+            highlight.TenantId = toTenantId;
+        }
+
+        foreach (TicketIssueLink issueLink in await db.TicketIssueLinks.Where(l => l.TicketId == ticketId).ToListAsync(ct))
+        {
+            issueLink.TenantId = toTenantId;
+        }
     }
 
     /// <summary>Where a ticket sits, in the words the history should use.</summary>

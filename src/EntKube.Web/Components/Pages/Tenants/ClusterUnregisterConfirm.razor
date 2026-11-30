@@ -9,9 +9,9 @@
    The cluster page's "Unregister" confirmation.
 
    Before anyone confirms, it asks what unregistering would mean: which
-   deployment records still target the cluster, which apps on other
-   clusters lose their link to a service on it, and whether anything
-   refuses it outright. It shows that, offers the matching buttons, and
+   deployment records still target the cluster, which apps lose their
+   link to a service on it, which of its own settings go with it, and
+   whether anything refuses it outright. It shows that, offers the matching buttons, and
    shows whatever the unregister answers — a refusal or a failure stays
    on the page instead of escaping as "an error has occurred".
 
@@ -97,7 +97,7 @@
             @* The data services on the cluster go with it, and with them these apps' links to them. *@
             <div class="mb-2">
                 <i class="bi bi-exclamation-triangle me-1 text-warning"></i>
-                These apps on other clusters lose their link to a service on this cluster. EntKube removes the links;
+                These apps lose their link to a service on this cluster. EntKube removes the links;
                 their workloads keep running, but EntKube stops providing them with that service.
             </div>
             <table class="table table-sm mb-2" data-test="unregister-links">
@@ -113,7 +113,7 @@
                             <td>
                                 @if (link.DeploymentName is null)
                                 {
-                                    <span class="text-muted">allowed to use it</span>
+                                    <span class="text-muted">@link.AppWideLink</span>
                                 }
                                 else
                                 {
@@ -156,6 +156,16 @@
         }
     }
 
+    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0 && plan.ClusterSettings.Count > 0)
+    {
+        @* The cluster's own settings go with it: left behind, no cluster would mean every cluster. *@
+        <div class="text-muted mt-2" data-test="unregister-cluster-settings">
+            <i class="bi bi-info-circle me-1"></i>
+            Maintenance windows and alert routing rules for this cluster are removed with it — left behind, they
+            would apply to every cluster: @string.Join(", ", plan.ClusterSettings).
+        </div>
+    }
+
     @if (!string.IsNullOrEmpty(error))
     {
         <div class="alert alert-danger py-1 small mt-2 mb-0" data-test="unregister-error">
@@ -192,8 +202,13 @@
 
     private const string UnregisterNeeds = "Unregistering a cluster needs Clusters: Manage.";
 
-    private const string RemovalNeeds =
-        "Removing deployment records needs Clusters: Manage and Deployments: Manage. Ask somebody who has both, or move the deployments first.";
+    /// <summary>
+    /// What removing the listed records needs, in the words of what is listed: deployment records
+    /// can be moved instead; links alone cannot, so moving is not offered for them.
+    /// </summary>
+    private string RemovalNeeds => plan!.Deployments.Count > 0
+        ? "Removing deployment records needs Clusters: Manage and Deployments: Manage. Ask somebody who has both, or move the deployments first."
+        : "Removing these links needs Clusters: Manage and Deployments: Manage. Ask somebody who has both.";
 
     /// <summary>The removal button says exactly what goes: "these 2 deployment records", "this link", "1 deployment record and 2 links".</summary>
     private string RemoveButtonLabel
