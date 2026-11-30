@@ -88,7 +88,11 @@
                         </div>
                         <div class="col-md-2">
                             <label class="form-label small">Stack version</label>
-                            <input class="form-control form-control-sm" @bind="form.Version" placeholder="9.5.0" />
+                            <input class="form-control form-control-sm" @bind="form.Version" disabled="@(editingId is not null)" placeholder="9.5.0" />
+                            @if (editingId is not null)
+                            {
+                                <div class="form-text small">Change it with Upgrade… in the cluster's Version section.</div>
+                            }
                         </div>
                     </div>
 

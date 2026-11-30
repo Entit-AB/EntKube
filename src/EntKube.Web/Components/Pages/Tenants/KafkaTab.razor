@@ -772,9 +772,17 @@
 
     private async Task SaveEdit(Guid id)
     {
-        // Changing the replicas, version, storage or resources of an existing cluster changes how it runs:
-        // day-to-day work.
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        // Changing the replicas, storage or resources of an existing cluster changes how it runs: day-to-day
+        // work. The same form carries the Kafka version, though, and moving a cluster to another major
+        // version is not a step Kafka can take back — so that edit takes the permission's top level. The version the cluster runs now is the one on its row; a
+        // cluster that cannot be found, or a version that cannot be read, counts as the major case, so the
+        // larger question is asked.
+        string? currentVersion = clusters.FirstOrDefault(k => k.Id == id)?.KafkaVersion;
+        bool isMajorUpgrade = DatabaseTab.IsMajorVersionChange(currentVersion, editVersion);
+
+        if (isMajorUpgrade
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
         {
             return;
         }

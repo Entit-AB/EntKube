@@ -396,9 +396,17 @@
 
     private async Task HandleFileUpload(InputFileChangeEventArgs e)
     {
-        // Uploading adds objects to an existing bucket, and may replace one of the same name: day-to-day
-        // work, not something a viewer does.
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        // Uploading a file under a new name adds an object to an existing bucket: day-to-day work, not
+        // something a viewer does. Uploading one under a name that is already there replaces that object,
+        // and its old content is gone for good — that destroys data, so it takes the permission's top
+        // level. Whether a name is taken is read from the listing on screen; when it cannot be told, the
+        // upload counts as an overwrite, so the larger question is asked.
+        IReadOnlyList<IBrowserFile> chosen = e.GetMultipleFiles(e.FileCount);
+        bool overwrites = OverwritesAnExistingObject(listing, chosen.Select(f => currentPrefix + f.Name));
+
+        if (overwrites
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
         {
             return;
         }
@@ -424,6 +432,33 @@
         {
             uploadingFile = false;
         }
+    }
+
+    // The bucket is listed one page at a time: StorageBrowserService.ListAsync asks for at most this many
+    // entries, folders and files together, and does not fetch a second page.
+    private const int ListingPageSize = 1000;
+
+    /// <summary>
+    /// Whether uploading under these keys would replace an object already in the bucket. The answer
+    /// comes from the listing on screen. When there is no listing, or it came back as full as one page
+    /// can be (so more may lie beyond it), nobody can say the names are free, and the answer is yes.
+    /// </summary>
+    private static bool OverwritesAnExistingObject(StorageBrowseResult? shown, IEnumerable<string> keys)
+    {
+        if (shown is null)
+        {
+            return true;
+        }
+
+        // The folder's own marker is left out of a listing, so a full page can show one entry fewer.
+        if (shown.Folders.Count + shown.Objects.Count >= ListingPageSize - 1)
+        {
+            return true;
+        }
+
+        HashSet<string> existing = [.. shown.Objects.Select(o => o.Key)];
+
+        return keys.Any(existing.Contains);
     }
 
     private async Task CreateFolder()

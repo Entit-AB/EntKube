@@ -137,9 +137,14 @@ public class DataServicesWriteGuardTests
         new("Tenants/StorageTab.razor", "SavePolicy", TenantFeature.Storage, AccessLevel.Edit),
         new("Tenants/StorageTab.razor", "RemovePolicy", TenantFeature.Storage, AccessLevel.Edit),
 
-        // In the bucket browser, uploading and making a folder add to a bucket day-to-day, and a
-        // shared link hands the object to anyone who holds it, so it is not for a viewer.
+        // In the bucket browser, uploading a new file adds to a bucket day-to-day. Uploading one
+        // whose name is already there replaces the object that was, and the old content is gone:
+        // that destroys data, so it is the top level. The guard branches on which it is.
+        new("Tenants/StorageBrowser.razor", "HandleFileUpload", TenantFeature.Storage, AccessLevel.Manage),
         new("Tenants/StorageBrowser.razor", "HandleFileUpload", TenantFeature.Storage, AccessLevel.Edit),
+
+        // Making a folder adds to a bucket day-to-day, and a shared link hands the object to
+        // anyone who holds it, so it is not for a viewer.
         new("Tenants/StorageBrowser.razor", "CreateFolder", TenantFeature.Storage, AccessLevel.Edit),
         new("Tenants/StorageBrowser.razor", "OnFolderNameKeyDown", TenantFeature.Storage, AccessLevel.Edit),
         new("Tenants/StorageBrowser.razor", "GenerateLink", TenantFeature.Storage, AccessLevel.Edit),
@@ -171,9 +176,14 @@ public class DataServicesWriteGuardTests
         new("Tenants/MessagingTab.razor", "ConfirmCascadeDelete", TenantFeature.Messaging, AccessLevel.Manage),
         new("Tenants/MessagingTab.razor", "ConfirmCascadeDelete", TenantFeature.Messaging, AccessLevel.Edit),
 
-        // Resizing a broker, adding topology, users and permissions, binding apps, backing up and
-        // scheduling backups, and copying the admin secret into the vault are the day-to-day.
+        // The broker's edit form resizes it, which is day-to-day, but it also carries the RabbitMQ
+        // version. A jump to another major version cannot be taken back, so that edit is the top
+        // level; the guard branches on which it is.
+        new("Tenants/MessagingTab.razor", "SaveClusterEdit", TenantFeature.Messaging, AccessLevel.Manage),
         new("Tenants/MessagingTab.razor", "SaveClusterEdit", TenantFeature.Messaging, AccessLevel.Edit),
+
+        // Adding topology, users and permissions, binding apps, backing up and scheduling backups,
+        // and copying the admin secret into the vault are the day-to-day.
         new("Tenants/MessagingTab.razor", "CreateVhost", TenantFeature.Messaging, AccessLevel.Edit),
         new("Tenants/MessagingTab.razor", "CreateQueue", TenantFeature.Messaging, AccessLevel.Edit),
         new("Tenants/MessagingTab.razor", "CreateExchange", TenantFeature.Messaging, AccessLevel.Edit),
@@ -202,9 +212,13 @@ public class DataServicesWriteGuardTests
         new("Tenants/KafkaTab.razor", "DeleteCluster", TenantFeature.Messaging, AccessLevel.Manage),
         new("Tenants/KafkaTab.razor", "DeleteTopic", TenantFeature.Messaging, AccessLevel.Manage),
 
-        // Resizing a cluster, adding topics, users and app bindings, syncing and removing them,
-        // are the day-to-day.
+        // The edit form resizes a cluster, which is day-to-day, but it also carries the Kafka
+        // version. A jump to another major version cannot be taken back, so that edit is the top
+        // level; the guard branches on which it is.
+        new("Tenants/KafkaTab.razor", "SaveEdit", TenantFeature.Messaging, AccessLevel.Manage),
         new("Tenants/KafkaTab.razor", "SaveEdit", TenantFeature.Messaging, AccessLevel.Edit),
+
+        // Adding topics, users and app bindings, syncing and removing them, are the day-to-day.
         new("Tenants/KafkaTab.razor", "AddTopic", TenantFeature.Messaging, AccessLevel.Edit),
         new("Tenants/KafkaTab.razor", "AddUser", TenantFeature.Messaging, AccessLevel.Edit),
         new("Tenants/KafkaTab.razor", "DeleteUser", TenantFeature.Messaging, AccessLevel.Edit),
@@ -304,6 +318,15 @@ public class DataServicesWriteGuardTests
 
         // Deleting a routing binding removes a route; a vhost, queue or exchange takes messages.
         ("Tenants/MessagingTab.razor", "ConfirmCascadeDelete", "cascadeKind == \"binding\"", AccessLevel.Edit, AccessLevel.Manage),
+
+        // An edit that moves a broker to another major version cannot be taken back; one that
+        // keeps the major version is a resize or a rolling patch.
+        ("Tenants/KafkaTab.razor", "SaveEdit", "isMajorUpgrade", AccessLevel.Manage, AccessLevel.Edit),
+        ("Tenants/MessagingTab.razor", "SaveClusterEdit", "isMajorUpgrade", AccessLevel.Manage, AccessLevel.Edit),
+
+        // An upload over an object that is already there throws the old content away; one under
+        // a new name only adds.
+        ("Tenants/StorageBrowser.razor", "HandleFileUpload", "overwrites", AccessLevel.Manage, AccessLevel.Edit),
     ];
 
     [Fact]
