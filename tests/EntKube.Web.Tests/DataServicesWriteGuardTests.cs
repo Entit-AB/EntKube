@@ -1,4 +1,6 @@
+using System.Text.RegularExpressions;
 using EntKube.Web.Data;
+using FluentAssertions;
 
 namespace EntKube.Web.Tests;
 
@@ -246,4 +248,124 @@ public class DataServicesWriteGuardTests
 
     [Fact]
     public void Nothing_in_these_pages_writes_without_asking_first() => WriteGuardSource.AssertComplete(Components, Writes, NotWrites);
+
+    // ───────────────────────────── What the table cannot see ─────────────────────────────
+
+    // The ratchet finds a guard by its words: a call to PermissionGuard.Refuses naming the right
+    // permission, before the write. It does not read what the handler does with the answer. A
+    // guard whose answer is thrown away, or turned round with a "not", still reads as a guard to
+    // it, and the write goes ahead for the very person it refuses. Most of these pages cannot be
+    // rendered in a test, so the shape of the question is held here instead: every refusal is the
+    // whole condition of an if (or both arms of a level that depends on the input), and that if
+    // leaves the handler.
+    private const string Refusal = @"PermissionGuard\s*\.\s*Refuses\s*\([^()]*\)";
+
+    private static readonly Regex RefusalLeaves = new(
+        $@"\bif\s*\(\s*{Refusal}\s*\)\s*\{{[^{{}}]*\breturn\s*;[^{{}}]*\}}");
+
+    private static readonly Regex BranchedRefusalLeaves = new(
+        $@"\bif\s*\([^?;{{}}]*\?\s*{Refusal}\s*:\s*{Refusal}\s*\)\s*\{{[^{{}}]*\breturn\s*;[^{{}}]*\}}");
+
+    [Fact]
+    public void Every_refusal_stops_the_handler_it_is_asked_in()
+    {
+        List<string> problems = [];
+
+        foreach (string file in Components)
+        {
+            string masked = WriteGuardSource.Mask(WriteGuardSource.Read(file));
+
+            // Every question asked anywhere on the page, and the ones asked in a shape that
+            // leaves the handler when the answer is no. The two counts must agree.
+            int asked = Regex.Matches(masked, Refusal).Count;
+            int leaving = RefusalLeaves.Matches(masked).Count + (2 * BranchedRefusalLeaves.Matches(masked).Count);
+
+            if (asked != leaving)
+            {
+                problems.Add($"{file}: asks {asked} time(s), but only {leaving} refusal(s) leave the handler");
+            }
+        }
+
+        problems.Should().BeEmpty("a refusal that does not stop the handler lets the write through");
+    }
+
+    // A level that depends on the input is asked as "condition ? one level : the other". The
+    // table lists both levels, so it cannot tell when the condition is the wrong way round — a
+    // restore in place asked at Edit, a new cluster created at Edit. Each one is written out here,
+    // condition and all.
+    private static readonly (string File, string Method, string Condition, AccessLevel WhenTrue, AccessLevel WhenFalse)[] LevelsByInput =
+    [
+        // A new search cluster (nothing being edited) is the top level; resizing one is Edit.
+        ("Tenants/SearchTab.razor", "SaveFormAsync", "editingId is null", AccessLevel.Manage, AccessLevel.Edit),
+
+        // A restore in place replaces live indices; one beside them touches nothing live.
+        ("Tenants/SearchTab.razor", "RunRestoreAsync", "restoreInPlace", AccessLevel.Manage, AccessLevel.Edit),
+        ("Tenants/SearchTab.razor", "ConfirmRestore", "restoreInPlace", AccessLevel.Manage, AccessLevel.Edit),
+
+        // Deleting a routing binding removes a route; a vhost, queue or exchange takes messages.
+        ("Tenants/MessagingTab.razor", "ConfirmCascadeDelete", "cascadeKind == \"binding\"", AccessLevel.Edit, AccessLevel.Manage),
+    ];
+
+    [Fact]
+    public void A_level_that_depends_on_the_input_asks_the_top_level_for_the_destructive_case()
+    {
+        List<string> problems = [];
+
+        foreach ((string file, string method, string condition, AccessLevel whenTrue, AccessLevel whenFalse) in LevelsByInput)
+        {
+            string body = WholeBodyOf(file, method);
+            string expected =
+                $@"if\s*\(\s*{Regex.Escape(condition).Replace(@"\ ", @"\s+")}\s*\?\s*PermissionGuard\.Refuses\([^()]*AccessLevel\.{whenTrue}\b[^()]*\)\s*:\s*PermissionGuard\.Refuses\([^()]*AccessLevel\.{whenFalse}\b[^()]*\)\s*\)";
+
+            if (!Regex.IsMatch(body, expected))
+            {
+                problems.Add($"{file}: {method} should ask {whenTrue} when {condition}, and {whenFalse} otherwise");
+            }
+        }
+
+        problems.Should().BeEmpty();
+    }
+
+    // A secret is revealed by a read, which the ratchet does not count as a write — so it accepts
+    // the Secrets question anywhere in the method, even after the secret has been fetched into the
+    // page. The question has to come before the fetch: once the value is in the component's state,
+    // one render is all it takes to send it to the browser.
+    private static readonly (string File, string Method, string Fetch)[] SecretReads =
+    [
+        ("Tenants/SearchTab.razor", "RevealPasswordAsync", "GetElasticPasswordAsync"),
+        ("Tenants/SearchTab.razor", "RevealUserPasswordAsync", "GetUserPasswordAsync"),
+        ("Tenants/CacheTab.razor", "ShowCredentials", "GetCredentialsAsync"),
+        ("Tenants/MessagingTab.razor", "LoadCredentials", "GetVaultCredentialsAsync"),
+    ];
+
+    [Fact]
+    public void A_secret_is_asked_for_before_it_is_fetched()
+    {
+        List<string> problems = [];
+
+        foreach ((string file, string method, string fetch) in SecretReads)
+        {
+            string body = WholeBodyOf(file, method);
+            Match asked = Regex.Match(body, @"PermissionGuard\.Refuses\([^()]*TenantFeature\.Secrets\s*,\s*AccessLevel\.View\b");
+            Match fetched = Regex.Match(body, $@"\.\s*{Regex.Escape(fetch)}\s*\(");
+
+            fetched.Success.Should().BeTrue($"{file}: {method} should still fetch the secret through {fetch}");
+
+            if (!asked.Success || asked.Index > fetched.Index)
+            {
+                problems.Add($"{file}: {method} fetches the secret through {fetch} before it asks Secrets: View");
+            }
+        }
+
+        problems.Should().BeEmpty();
+    }
+
+    // The method's own text, comments and strings left in, so a condition such as
+    // cascadeKind == "binding" can be read.
+    private static string WholeBodyOf(string file, string method)
+    {
+        string source = WriteGuardSource.Read(file);
+        WriteGuardSource.Method found = WriteGuardSource.Methods(source).Single(m => m.Name == method);
+        return source[found.Start..found.End];
+    }
 }
