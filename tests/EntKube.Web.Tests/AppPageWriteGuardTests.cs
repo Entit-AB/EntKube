@@ -145,6 +145,13 @@ public partial class AppPageWriteGuardTests
 
         // A Secret's YAML in the resource tree has its data blanked, but it is still the Secret.
         new(Tree, "LoadYamlAsync", TenantFeature.Secrets, AccessLevel.View),
+
+        // The Manifests tab shows the stored manifests, and a stored Secret holds its values in the
+        // clear. Without Secrets: View a Secret manifest is blanked before it is kept in the page.
+        // Opening one for editing would put the blanked copy in the editor, and saving it would
+        // write the blanks over the real values, so that asks Secrets: View too.
+        new(AppPage, "LoadManifests", TenantFeature.Secrets, AccessLevel.View),
+        new(AppPage, "StartEditManifest", TenantFeature.Secrets, AccessLevel.View),
     ];
 
     /// <summary>A guarded method, and the portal role it asks for when the page is in the portal.</summary>

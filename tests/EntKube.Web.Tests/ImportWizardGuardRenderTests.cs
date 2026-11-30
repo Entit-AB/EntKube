@@ -15,13 +15,16 @@ namespace EntKube.Web.Tests;
 /// <summary>
 /// The import wizard adopts a workload already running on a cluster. Importing always brings a
 /// new deployment into being, but what ELSE it writes depends on what was chosen in the review:
-/// Secrets and registry credentials go into the vault, a Postgres database the workload uses is
-/// adopted, and the server it lives on may be registered as a new database instance.
+/// Secrets and registry credentials go into the vault, an image-pull secret becomes a new registry
+/// credential, an HTTPRoute becomes one of the app's hostnames, a Postgres database the workload
+/// uses is adopted, and the server it lives on may be registered as a new database instance.
 ///
 /// <para>The ratchet sees that each of those permissions is asked for; it cannot see WHEN. These
 /// tests hold the conditions: whoever may import a deployment, but not change secrets, cannot
-/// have the wizard put a registry credential into the vault; and whoever may bind databases,
-/// but not bring new ones into EntKube, cannot have it register a Postgres server.</para>
+/// have the wizard put a registry credential into the vault; whoever may change secrets, but not
+/// add registry credentials, cannot have it add one; whoever may import, but not change the app's
+/// routes, cannot have it publish a hostname; and whoever may bind databases, but not bring new
+/// ones into EntKube, cannot have it register a Postgres server.</para>
 /// </summary>
 public class ImportWizardGuardRenderTests : BunitContext, IDisposable
 {
@@ -150,6 +153,60 @@ public class ImportWizardGuardRenderTests : BunitContext, IDisposable
         });
 
         Told.Should().Contain(PermissionGuard.RefusalFor(TenantFeature.Secrets, AccessLevel.Edit));
+        AnythingImported().Should().BeFalse();
+    }
+
+    /// <summary>
+    /// An image-pull secret chosen for import does not only go into the vault: it becomes a new
+    /// registry credential, and EntKube pushes a pull secret from it into the namespace. Adding a
+    /// registry credential is the container registry's top level, so being allowed to change
+    /// secrets is not enough.
+    /// </summary>
+    [Fact]
+    public async Task Changing_secrets_is_not_enough_to_add_a_registry_credential_while_importing()
+    {
+        permissions = Holding((TenantFeature.Deployments, AccessLevel.Manage), (TenantFeature.Secrets, AccessLevel.Edit));
+
+        await ImportAsync(new ImportPreview
+        {
+            ClusterId = cluster.Id,
+            RegistryCredentials =
+            [
+                new DetectedRegistryCredential
+                {
+                    SecretName = "regcred", Namespace = "journal", Server = "registry.example.com",
+                    Username = "robot", Password = "s3cret", Import = true,
+                },
+            ],
+        });
+
+        Told.Should().Contain(PermissionGuard.RefusalFor(TenantFeature.ContainerRegistry, AccessLevel.Manage));
+        AnythingImported().Should().BeFalse();
+    }
+
+    /// <summary>
+    /// An HTTPRoute chosen for import becomes one of the app's hostnames — a route that publishes
+    /// the app. Changing an app's routes is Apps: Edit, wherever it is done from.
+    /// </summary>
+    [Fact]
+    public async Task Importing_a_deployment_is_not_enough_to_publish_the_app_on_a_hostname()
+    {
+        permissions = Holding((TenantFeature.Deployments, AccessLevel.Manage));
+
+        await ImportAsync(new ImportPreview
+        {
+            ClusterId = cluster.Id,
+            Routes =
+            [
+                new DetectedRoute
+                {
+                    Hostname = "journal.example.com", Namespace = "journal", Import = true,
+                    Rules = [new DetectedRouteRule { ServiceName = "journal", ServicePort = 8080 }],
+                },
+            ],
+        });
+
+        Told.Should().Contain(PermissionGuard.RefusalFor(TenantFeature.Apps, AccessLevel.Edit));
         AnythingImported().Should().BeFalse();
     }
 

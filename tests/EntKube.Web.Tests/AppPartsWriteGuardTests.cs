@@ -152,6 +152,13 @@ public class AppPartsWriteGuardTests
         new("Tenants/ImportDeploymentWizard.razor", "RunImport", TenantFeature.Databases, AccessLevel.Edit),
         new("Tenants/ImportDeploymentWizard.razor", "RunImport", TenantFeature.Databases, AccessLevel.Manage),
 
+        // An image-pull secret chosen for import becomes a new registry credential, with a pull
+        // secret pushed from it into the namespace: adding a registry credential is the container
+        // registry's top level, as it is in the registries panel. An HTTPRoute chosen for import
+        // becomes one of the app's hostnames, which is changing the app's routes: Apps: Edit.
+        new("Tenants/ImportDeploymentWizard.razor", "RunImport", TenantFeature.ContainerRegistry, AccessLevel.Manage),
+        new("Tenants/ImportDeploymentWizard.razor", "RunImport", TenantFeature.Apps, AccessLevel.Edit),
+
         // The scan writes nothing, but it reads the namespaces' Secrets and holds their decoded
         // values in the page for the import. Only somebody who may import, and may see secret
         // values, has it read them.
@@ -218,6 +225,9 @@ public class AppPartsWriteGuardTests
     // Network and mTLS rules are an Admin's; a Viewer or an Operator only looks. The ratchet
     // above cannot see a portal rule, so it is read here: each write asks
     // PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.X, ...) before it writes.
+    //
+    // Binding and applying an outbound client certificate are not in that table: they are
+    // nobody's in the portal (see RefusedInThePortal below). Removing a binding stays an Admin's.
 
     private sealed record PortalWrite(string File, string Method, CustomerAccessRole Role);
 
@@ -229,8 +239,6 @@ public class AppPartsWriteGuardTests
         new("Tenants/ConnectivityTab.razor", "DeleteDep", CustomerAccessRole.Admin),
         new("Tenants/ConnectivityTab.razor", "ApplyPolicies", CustomerAccessRole.Admin),
         new("Tenants/MeshMtlsPanel.razor", "SetMode", CustomerAccessRole.Admin),
-        new("Tenants/OutboundMtlsPanel.razor", "AddCredential", CustomerAccessRole.Admin),
-        new("Tenants/OutboundMtlsPanel.razor", "Apply", CustomerAccessRole.Admin),
         new("Tenants/OutboundMtlsPanel.razor", "Delete", CustomerAccessRole.Admin),
         new("Tenants/AppL4RoutesPanel.razor", "AddRoute", CustomerAccessRole.Admin),
         new("Tenants/AppL4RoutesPanel.razor", "ApplyRoute", CustomerAccessRole.Admin),
@@ -271,6 +279,60 @@ public class AppPartsWriteGuardTests
     [Fact]
     public void Every_portal_write_asks_for_its_portal_role_before_it_writes() =>
         PortalProblems(PortalWrites).Should().BeEmpty();
+
+    // Some writes are not the customer's at any role. The outbound mTLS panel binds a certificate
+    // from the TENANT's vault — every certificate the tenant holds, whichever customer it was
+    // issued for — and applying it places that certificate and its private key in a Secret in the
+    // customer's namespace. A customer's Admin cannot be trusted with other customers'
+    // certificates, so in the portal these are refused outright: "if (IsPortalView) { ... return; }"
+    // before the first write.
+    private sealed record PortalRefusal(string File, string Method, string Why);
+
+    private static readonly PortalRefusal[] RefusedInThePortal =
+    [
+        new("Tenants/OutboundMtlsPanel.razor", "AddCredential",
+            "binds a certificate from the tenant's vault, which holds other customers' certificates too"),
+        new("Tenants/OutboundMtlsPanel.razor", "Apply",
+            "places a tenant certificate and its private key in a Secret in the customer's namespace"),
+    ];
+
+    [Fact]
+    public void Writes_that_are_nobodys_in_the_portal_are_refused_there_before_they_write()
+    {
+        List<string> problems = [];
+        Regex refusedOutright = new(@"if\s*\(\s*IsPortalView\s*\)\s*\{[^{}]*?\breturn\s*;");
+
+        foreach (IGrouping<string, PortalRefusal> byFile in RefusedInThePortal.GroupBy(r => r.File))
+        {
+            string source = WriteGuardSource.Read(byFile.Key);
+            IReadOnlyList<WriteGuardSource.Method> methods = WriteGuardSource.Methods(source);
+            IReadOnlySet<string> injected = WriteGuardSource.InjectedNames(source);
+            IReadOnlySet<string> writing = WriteGuardSource.WritingMethods(source, new HashSet<string>());
+
+            foreach (PortalRefusal refusal in byFile)
+            {
+                List<WriteGuardSource.Method> named = [.. methods.Where(m => m.Name == refusal.Method)];
+
+                if (named.Count == 0)
+                {
+                    problems.Add($"{refusal.File}: has no method {refusal.Method}");
+                    continue;
+                }
+
+                foreach (WriteGuardSource.Method m in named)
+                {
+                    Match refused = refusedOutright.Match(m.Body);
+
+                    if (!refused.Success || refused.Index > FirstWrite(m, injected, writing))
+                    {
+                        problems.Add($"{refusal.File}: {refusal.Method} {refusal.Why}, so the portal must refuse it before it writes");
+                    }
+                }
+            }
+        }
+
+        problems.Should().BeEmpty();
+    }
 
     [Fact]
     public void Every_realm_change_in_the_portal_asks_for_its_portal_role_before_it_writes() =>

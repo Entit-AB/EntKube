@@ -8,6 +8,10 @@ namespace EntKube.Web.Tests;
 /// <c>kubectl apply</c> wrote — which is how EntKube applies manifests — also carries the whole
 /// Secret, values and all, in its <c>last-applied-configuration</c> annotation. Blanking the data
 /// and leaving that annotation showed every value anyway.
+///
+/// <para>The Manifests tab shows the manifests EntKube stores for a deployment, and a stored
+/// Secret manifest holds its values in the clear. On the tenant page somebody who may open
+/// deployments, but may not see secret values, is shown it blanked the same way.</para>
 /// </summary>
 public class AppPageSecretYamlTests
 {
@@ -79,5 +83,63 @@ public class AppPageSecretYamlTests
 
         shown.Should().NotContain("dG9rZW4tdmFsdWU=").And.NotContain("token-value");
         shown.Should().Contain("  name: api-token");
+    }
+
+    // ───────────────────────────── Stored manifests ─────────────────────────────
+
+    // A Secret as a person pastes it into the Manifests tab: the values in the clear.
+    private const string StoredSecret = """
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: db-creds
+          namespace: billing
+        type: Opaque
+        stringData:
+          password: super-secret
+        data:
+          username: YWRtaW4=
+        """;
+
+    private const string StoredDeployment = """
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: billing
+        spec:
+          replicas: 2
+        """;
+
+    [Fact]
+    public void A_secret_manifest_is_shown_blanked_to_somebody_who_may_not_see_secret_values()
+    {
+        string shown = SecretYaml.ManifestAsShown("Secret", StoredSecret, maySeeSecretValues: false);
+
+        shown.Should().NotContain("super-secret").And.NotContain("YWRtaW4=");
+        shown.Should().Contain("password: [REDACTED]").And.Contain("username: [REDACTED]");
+        shown.Should().Contain("  name: db-creds", "the keys and the metadata are still shown");
+    }
+
+    [Fact]
+    public void A_secret_manifest_is_shown_as_stored_to_somebody_who_may_see_secret_values()
+    {
+        SecretYaml.ManifestAsShown("Secret", StoredSecret, maySeeSecretValues: true).Should().Be(StoredSecret);
+    }
+
+    [Fact]
+    public void A_manifest_that_is_not_a_secret_is_shown_as_stored()
+    {
+        SecretYaml.ManifestAsShown("Deployment", StoredDeployment, maySeeSecretValues: false).Should().Be(StoredDeployment);
+    }
+
+    [Fact]
+    public void A_manifest_recorded_under_another_kind_is_a_secret_when_its_yaml_says_so()
+    {
+        // The recorded kind is typed by whoever added the manifest; the YAML is what is applied.
+        SecretYaml.IsSecretManifest("Opaque", StoredSecret).Should().BeTrue();
+        SecretYaml.IsSecretManifest("secret", StoredDeployment).Should().BeTrue();
+        SecretYaml.IsSecretManifest("Deployment", StoredDeployment).Should().BeFalse();
+
+        SecretYaml.ManifestAsShown("Opaque", StoredSecret, maySeeSecretValues: false).Should().NotContain("super-secret");
     }
 }

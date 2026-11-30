@@ -3182,8 +3182,27 @@ else
 
     private async Task LoadManifests()
     {
-        if (selectedDeployment is not null)
-            manifests = await DeploymentService.GetManifestsAsync(TenantId, selectedDeployment.Id);
+        if (selectedDeployment is null)
+        {
+            return;
+        }
+
+        List<DeploymentManifest> stored = await DeploymentService.GetManifestsAsync(TenantId, selectedDeployment.Id);
+
+        // A stored Secret manifest holds its values in the clear, and opening deployments is not
+        // the same as being allowed to see secret values. On the tenant page, somebody without
+        // Secrets: View is shown every Secret manifest with its values blanked — decided here,
+        // before the manifests are kept in the page, so the values never reach it. The portal is
+        // unchanged: the customer's role already decides what they see there.
+        bool maySeeSecretValues = IsPortalView
+            || !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
+
+        foreach (DeploymentManifest manifest in stored)
+        {
+            manifest.YamlContent = SecretYaml.ManifestAsShown(manifest.Kind, manifest.YamlContent, maySeeSecretValues);
+        }
+
+        manifests = stored;
     }
 
     private async Task AddManifest()
@@ -3210,7 +3229,21 @@ else
         finally { savingManifest = false; }
     }
 
-    private void StartEditManifest(DeploymentManifest m) { editingManifestId = m.Id; editManifestYaml = m.YamlContent; }
+    private void StartEditManifest(DeploymentManifest m)
+    {
+        // Somebody without Secrets: View is shown a Secret manifest blanked. Opening that copy for
+        // editing would put the blanks in the editor, and saving would write them over the real
+        // values — so on the tenant page a Secret manifest opens for editing only with Secrets: View.
+        if (!IsPortalView
+            && SecretYaml.IsSecretManifest(m.Kind, m.YamlContent)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
+        editingManifestId = m.Id;
+        editManifestYaml = m.YamlContent;
+    }
 
     private async Task SaveManifest(Guid id)
     {

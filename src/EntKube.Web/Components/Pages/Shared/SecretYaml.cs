@@ -3,8 +3,9 @@ using System.Text;
 namespace EntKube.Web.Components.Pages.Shared;
 
 /// <summary>
-/// A Kubernetes Secret's YAML, as the resource tree shows it: every value blanked, every key kept,
-/// so a person can see what the Secret holds without seeing what it is.
+/// A Kubernetes Secret's YAML, as the resource tree and the Manifests tab show it to somebody who
+/// may not see secret values: every value blanked, every key kept, so a person can see what the
+/// Secret holds without seeing what it is.
 /// </summary>
 public static class SecretYaml
 {
@@ -73,5 +74,56 @@ public static class SecretYaml
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// A manifest EntKube stores for a deployment, as the Manifests tab may show it: a Secret's
+    /// values blanked for somebody who may not see secret values, anything else as stored.
+    /// </summary>
+    public static string ManifestAsShown(string kind, string yaml, bool maySeeSecretValues)
+    {
+        // Somebody who may see secret values sees the manifest exactly as it is stored, and so does
+        // everybody for a manifest that is not a Secret.
+        if (maySeeSecretValues || !IsSecretManifest(kind, yaml))
+        {
+            return yaml;
+        }
+
+        // Everybody else sees the Secret with its values blanked.
+        return Redact(yaml);
+    }
+
+    /// <summary>
+    /// Whether a stored manifest is a Kubernetes Secret. The kind recorded beside it is typed by
+    /// whoever added it, while the YAML is what is applied to the cluster, so it is a Secret when
+    /// either says so: the recorded kind, or a <c>kind: Secret</c> at the top level of the YAML.
+    /// </summary>
+    public static bool IsSecretManifest(string kind, string yaml)
+    {
+        if (string.Equals(kind.Trim(), "Secret", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Only a line that starts in the first column is the object's own kind; a "kind:" further
+        // in belongs to something the object refers to.
+        foreach (string raw in yaml.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r', ' ', '\t');
+
+            if (!line.StartsWith("kind:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string declared = line["kind:".Length..].Trim().Trim('"', '\'');
+
+            if (declared == "Secret")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

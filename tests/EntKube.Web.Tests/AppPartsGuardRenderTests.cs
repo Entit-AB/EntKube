@@ -372,15 +372,79 @@ public class AppPartsGuardRenderTests : BunitContext, IDisposable
         ToldItNeeds(TenantFeature.Secrets, AccessLevel.Edit);
     }
 
+    /// <summary>
+    /// The certificates the panel binds are the TENANT's — every one in its vault, whichever
+    /// customer it was issued for — and applying one places its private key in the customer's
+    /// namespace. They are not the customer's to place, so in the portal not even a customer's
+    /// Admin may, and the panel says so rather than naming a role that would not help.
+    /// </summary>
     [Fact]
-    public async Task A_portal_operator_cannot_push_a_tenant_certificate_into_the_apps_namespace()
+    public async Task Not_even_a_portal_admin_can_push_a_tenant_certificate_into_the_apps_namespace()
     {
         permissions = EffectivePermissions.Everything;
-        IRenderedComponent<OutboundMtlsPanel> panel = RenderOutbound(portal: true, CustomerAccessRole.Operator);
+        IRenderedComponent<OutboundMtlsPanel> panel = RenderOutbound(portal: true, CustomerAccessRole.Admin);
 
         await Handle(panel, "Apply", Credential(tenantId, appId));
 
-        ToldItNeedsTheRole(CustomerAccessRole.Admin);
+        toasts.Toasts.Select(t => t.Message).Should().Contain(OutboundMtlsPanel.TenantCertificatesAreNotTheCustomers);
+    }
+
+    [Fact]
+    public async Task Not_even_a_portal_admin_can_bind_a_tenant_certificate_to_the_app()
+    {
+        permissions = EffectivePermissions.Everything;
+        IRenderedComponent<OutboundMtlsPanel> panel = RenderOutbound(portal: true, CustomerAccessRole.Admin);
+
+        await Handle(panel, "AddCredential");
+
+        db.OutboundMtlsCredentials.AsNoTracking().Any().Should().BeFalse();
+        toasts.Toasts.Select(t => t.Message).Should().Contain(OutboundMtlsPanel.TenantCertificatesAreNotTheCustomers);
+    }
+
+    /// <summary>
+    /// Refusing the write is not enough if the page still lists every certificate in the tenant's
+    /// vault to the customer: their names say who else the tenant serves. The portal is never
+    /// handed the list; the tenant page, which may bind them, is.
+    /// </summary>
+    [Fact]
+    public async Task The_portal_is_never_handed_the_tenants_certificates()
+    {
+        (string certificatePem, string keyPem) = SelfSignedCertificate("partner-client.example.com");
+        (bool imported, _, CertificateBundle? bundle) = CertificateImporter.Import(
+            System.Text.Encoding.UTF8.GetBytes(keyPem.Trim() + "\n" + certificatePem.Trim()), "client.pem", null);
+        imported.Should().BeTrue();
+        (bool stored, string? error, _) = await Services.GetRequiredService<VaultService>()
+            .SetTenantCertificateAsync(tenantId, "other-customers-client-cert", bundle!);
+        stored.Should().BeTrue(error);
+
+        permissions = Holding((TenantFeature.Governance, AccessLevel.Edit), (TenantFeature.Secrets, AccessLevel.Edit));
+        IRenderedComponent<OutboundMtlsPanel> tenantPage = RenderOutbound(portal: false, CustomerAccessRole.Viewer);
+        IRenderedComponent<OutboundMtlsPanel> portal = RenderOutbound(portal: true, CustomerAccessRole.Admin);
+
+        tenantPage.WaitForState(() => !OutboundField<bool>(tenantPage, "loading"));
+        portal.WaitForState(() => !OutboundField<bool>(portal, "loading"));
+
+        OutboundField<List<TenantCertificateInfo>>(tenantPage, "certificates")
+            .Should().ContainSingle("the tenant page lists the vault's certificates to bind");
+        OutboundField<List<TenantCertificateInfo>>(portal, "certificates").Should().BeEmpty();
+    }
+
+    private static T OutboundField<T>(IRenderedComponent<OutboundMtlsPanel> panel, string field) =>
+        (T)typeof(OutboundMtlsPanel)
+            .GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(panel.Instance)!;
+
+    private static (string CertificatePem, string KeyPem) SelfSignedCertificate(string commonName)
+    {
+        using System.Security.Cryptography.RSA rsa = System.Security.Cryptography.RSA.Create(2048);
+        System.Security.Cryptography.X509Certificates.CertificateRequest request = new(
+            $"CN={commonName}", rsa,
+            System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using System.Security.Cryptography.X509Certificates.X509Certificate2 certificate =
+            request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(365));
+
+        return (certificate.ExportCertificatePem(), rsa.ExportPkcs8PrivateKeyPem());
     }
 
     // ───────────────────────────── VPN ─────────────────────────────
