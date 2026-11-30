@@ -1,0 +1,106 @@
+@using EntKube.Web.Services
+
+@* ═══════════════════════════════════════════════════════════════════
+   Portal → App → a service → "View credentials".
+
+   Shows a customer the keys one of their app's services writes into the app's
+   Kubernetes Secret, so they can check them against what the app is using. The
+   panel that opens it decides which binding, and hands over how to load it;
+   this only shows what comes back.
+
+   Credentials stay masked until asked for, one at a time, as a database's
+   password does. A value the platform does not show is said to be missing.
+   ═══════════════════════════════════════════════════════════════════ *@
+
+@if (loading)
+{
+    <div class="text-center py-2"><div class="spinner-border spinner-border-sm text-primary" role="status"></div></div>
+}
+else if (connection is null)
+{
+    <div class="text-muted small" data-test="connection-unavailable">
+        These credentials are not available.
+    </div>
+}
+else
+{
+    <div class="small text-muted mb-1">
+        Kubernetes secret <code>@connection.SecretName</code> in <code>@connection.Namespace</code> holds:
+    </div>
+
+    @if (connection.Notice is not null)
+    {
+        <div class="alert alert-warning py-1 px-2 small mb-2" data-test="connection-notice">
+            <i class="bi bi-info-circle me-1"></i>@connection.Notice
+        </div>
+    }
+
+    <table class="table table-sm mb-0">
+        <tbody>
+            @foreach (KeyValuePair<string, string?> entry in connection.Keys.OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                <tr data-key="@entry.Key">
+                    <td class="text-muted small text-nowrap" style="width:1%">@entry.Key</td>
+                    <td>
+                        @if (entry.Value is null)
+                        {
+                            <span class="text-muted small fst-italic">not shown</span>
+                        }
+                        else if (AppConnection.IsSensitive(entry.Key) && !revealed.Contains(entry.Key))
+                        {
+                            <code class="small text-muted">••••••••</code>
+                            <button class="btn btn-sm btn-link py-0 px-1" aria-label="Reveal @entry.Key"
+                                    @onclick="() => revealed.Add(entry.Key)">
+                                <i class="bi bi-eye"></i>
+                            </button>
+                        }
+                        else
+                        {
+                            <code class="user-select-all small">@entry.Value</code>
+                            @if (AppConnection.IsSensitive(entry.Key))
+                            {
+                                <button class="btn btn-sm btn-link py-0 px-1" aria-label="Hide @entry.Key"
+                                        @onclick="() => revealed.Remove(entry.Key)">
+                                    <i class="bi bi-eye-slash"></i>
+                                </button>
+                            }
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    /// <summary>
+    /// How to read the binding's keys. The panel that opens this has already decided the binding
+    /// is one of the app's own; the service it calls checks that again.
+    /// </summary>
+    [Parameter, EditorRequired] public Func<Task<AppConnection?>> Load { get; set; } = null!;
+
+    private AppConnection? connection;
+    private bool loading = true;
+    private readonly HashSet<string> revealed = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The keys are read once, when the customer opens them. Opening them again — after a sync,
+        // say — reads them again, because the panel renders this afresh each time.
+
+        try
+        {
+            connection = await Load();
+        }
+        catch
+        {
+            // A vault or database that cannot be reached shows as "not available" in this one row
+            // rather than tearing down the whole portal circuit.
+            connection = null;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+}

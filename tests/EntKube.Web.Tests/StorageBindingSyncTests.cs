@@ -3,6 +3,7 @@ using EntKube.Web.Services;
 using EntKube.Web.Services.Agents;
 using EntKube.Web.Services.Clusters;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -45,6 +46,9 @@ public class StorageBindingSyncTests : IDisposable
     private readonly List<string> namespaces = [];
 
     private Guid ours, theirs, ourBindingId, theirBindingId;
+
+    /// <summary>Each seeded binding's app, for the portal's "what does my app receive" view.</summary>
+    private readonly Dictionary<Guid, Guid> appOf = [];
 
     public StorageBindingSyncTests()
     {
@@ -163,6 +167,7 @@ public class StorageBindingSyncTests : IDisposable
         await vault.SetStorageLinkSecretAsync(tenantId, linkId, "ACCESS_KEY", $"AK-{label}", default);
         await vault.SetStorageLinkSecretAsync(tenantId, linkId, "SECRET_KEY", $"SK-{label}", default);
 
+        appOf[bindingId] = appId;
         return bindingId;
     }
 
@@ -243,6 +248,63 @@ public class StorageBindingSyncTests : IDisposable
         namespaces.Should().BeEmpty();
         applied.Should().BeEmpty();
         merged.Should().BeEmpty();
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  What the customer portal shows
+    // ════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// The portal shows a customer the keys their app's Secret receives, so they can check them.
+    /// It reads them the way the sync does, so the two cannot drift apart.
+    ///
+    /// <para>All but the secret key. The keys belong to the storage link, not to the app: a link
+    /// can carry a whole MinIO tenant's keys or an OpenStack project's, which open other customers'
+    /// buckets as well. The access key says which credential the app has; the secret stays back.</para>
+    /// </summary>
+    [Fact]
+    public async Task The_portal_shows_the_keys_the_sync_writes_but_the_secret_key()
+    {
+        await SeedAsync();
+        await sut.SyncStorageBindingAsync(ours, ourBindingId);
+
+        AppConnection? shown = await sut.ConnectionForAppAsync(ours, appOf[ourBindingId], ourBindingId);
+
+        shown.Should().NotBeNull();
+        shown!.Keys.Where(k => k.Key != "STORAGE_SECRET_KEY")
+            .Should().BeEquivalentTo(merged.Single().Keys.Where(k => k.Key != "STORAGE_SECRET_KEY"));
+        shown.Keys.Should().ContainKey("STORAGE_SECRET_KEY").WhoseValue.Should().BeNull();
+        shown.Keys.Values.Should().NotContain("SK-ours");
+        shown.Keys["STORAGE_ACCESS_KEY"].Should().Be("AK-ours");
+        shown.SecretName.Should().Be("ours-storage");
+        shown.Namespace.Should().Be("ours-ns");
+        shown.Notice.Should().Contain("secret key");
+    }
+
+    [Fact]
+    public async Task Another_tenants_or_another_apps_binding_shows_nothing()
+    {
+        await SeedAsync();
+
+        (await sut.ConnectionForAppAsync(ours, appOf[theirBindingId], theirBindingId)).Should().BeNull();
+        (await sut.ConnectionForAppAsync(theirs, appOf[ourBindingId], ourBindingId)).Should().BeNull();
+        (await sut.ConnectionForAppAsync(ours, appOf[theirBindingId], ourBindingId)).Should().BeNull(
+            "the binding is this tenant's, but not this app's");
+    }
+
+    [Fact]
+    public async Task Credentials_missing_from_the_vault_are_said_to_be_missing()
+    {
+        await SeedAsync();
+        Guid linkId = db.Set<StorageBinding>().Single(b => b.Id == ourBindingId).StorageLinkId;
+        await db.Set<VaultSecret>()
+            .Where(s => s.StorageLinkId == linkId && s.Name == "ACCESS_KEY")
+            .ExecuteDeleteAsync();
+
+        AppConnection shown = (await sut.ConnectionForAppAsync(ours, appOf[ourBindingId], ourBindingId))!;
+
+        shown.Keys["STORAGE_ACCESS_KEY"].Should().BeNull();
+        shown.Notice.Should().Contain("not in the vault");
     }
 
     // ════════════════════════════════════════════════════════════════

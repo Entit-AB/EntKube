@@ -117,7 +117,7 @@ else
 
                                     @* Services *@
                                     <div class="tree-sub indent-3">Services</div>
-                                    @foreach ((string Key, string Label, string Icon) svc in VisibleAppServices(app))
+                                    @foreach (PortalAppService svc in VisibleAppServices(app))
                                     {
                                         <button type="button" class="node leaf indent-3 @(AppServiceSelected(app, svc.Key) ? "selected" : "")"
                                                 @onclick="() => SelectAppService(app, svc.Key)">
@@ -176,11 +176,11 @@ else
                                       EnvironmentId="selectedPortalEnvironment.Id"
                                       @key="(selectedPortalApp.Id, selectedPortalEnvironment.Id)" />
             }
-            else if (portalInitialSection is "databases" or "messaging" or "cache"
+            else if (portalInitialSection is not null && PortalAppPage.EnvironmentServices.Contains(portalInitialSection)
                      && selectedPortalApp is not null && selectedPortalEnvironment is not null)
             {
-                @* Databases/Messaging/Cache get their own customer-facing panels rather than the
-                   internal environment view: each resolves what this app is entitled to and shows
+                @* Each service chosen per environment gets its own customer-facing page rather than
+                   a tab on the app page: each resolves what this app is entitled to and shows
                    nothing else, so a customer can manage its own resources without ever seeing —
                    or reaching — another customer's on the same shared service. *@
                 @if (portalInitialSection == "databases")
@@ -199,13 +199,37 @@ else
                                           AccessRole="currentAccessRole"
                                           @key="(selectedPortalApp.Id, selectedPortalEnvironment.Id)" />
                 }
-                else
+                else if (portalInitialSection == "cache")
                 {
                     <PortalCachePanel App="selectedPortalApp"
                                       Environment="selectedPortalEnvironment"
                                       TenantId="selectedCustomer.TenantId"
                                       AccessRole="currentAccessRole"
                                       @key="(selectedPortalApp.Id, selectedPortalEnvironment.Id)" />
+                }
+                else if (portalInitialSection == "storage")
+                {
+                    <PortalStoragePanel App="selectedPortalApp"
+                                        Environment="selectedPortalEnvironment"
+                                        TenantId="selectedCustomer.TenantId"
+                                        @key="(selectedPortalApp.Id, selectedPortalEnvironment.Id)" />
+                }
+                else if (portalInitialSection == "registries")
+                {
+                    @* The registry credentials the app's deployments pull their images with, in
+                       this environment. Anyone may reveal a password; an admin may change them. *@
+                    <div class="d-flex align-items-center mb-3">
+                        <i class="bi bi-box-seam fs-4 me-2 text-primary"></i>
+                        <div>
+                            <h4 class="mb-0">Registries — @selectedPortalApp.Name</h4>
+                            <small class="text-muted">@selectedPortalEnvironment.Name</small>
+                        </div>
+                    </div>
+                    <DockerRegistriesPanel TenantId="selectedCustomer.TenantId"
+                                           AppId="selectedPortalApp.Id"
+                                           Environment="selectedPortalEnvironment"
+                                           IsAdmin="currentAccessRole >= CustomerAccessRole.Admin"
+                                           @key="(selectedPortalApp.Id, selectedPortalEnvironment.Id)" />
                 }
             }
             else if (selectedPortalEnvironment is not null && selectedPortalApp is not null)
@@ -263,7 +287,7 @@ else
             }
             else if (portalInitialSection is not null && selectedPortalApp is not null)
             {
-                @* Env-scoped service (Databases/Cache/Messaging) with more than one environment:
+                @* A service chosen per environment, for an app with more than one environment:
                    let the user pick which environment's view to open. *@
                 <div class="d-flex align-items-center mb-3">
                     <i class="bi @SectionIcon(portalInitialSection) fs-4 me-2 text-primary"></i>
@@ -714,7 +738,7 @@ else
                 selectedPortalEnvironment = env;
                 // Preserve a deep-linked env-scoped section (portal Services leaf) so a reload
                 // reopens on the same tab and keeps the tree leaf highlighted.
-                if (SectionParam is "databases" or "messaging" or "cache")
+                if (SectionParam is not null && PortalAppPage.EnvironmentServices.Contains(SectionParam))
                 {
                     portalInitialSection = SectionParam;
                     activeAppId = app.Id;
@@ -837,6 +861,8 @@ else
             case "databases":
             case "messaging":
             case "cache":
+            case "storage":
+            case "registries":
             case "cluster-access":
                 // Env-scoped section. Land straight in when the app has a single environment;
                 // otherwise the render shows an environment picker for the chosen section.
@@ -862,21 +888,12 @@ else
         UpdateUrl(app: selectedPortalApp?.Id, env: env.Id, section: portalInitialSection);
     }
 
-    private static string SectionLabel(string? key) => key switch
-    {
-        "databases" => "Databases",
-        "messaging" => "Messaging",
-        "cache" => "Cache",
-        _ => "Section",
-    };
+    // A service's name and icon, from the one list of an app's services.
+    private static string SectionLabel(string? key) =>
+        PortalAppPage.Services(hasIdentity: true, hasHarborProject: true).FirstOrDefault(s => s.Key == key)?.Label ?? "Section";
 
-    private static string SectionIcon(string? key) => key switch
-    {
-        "databases" => "bi-database",
-        "messaging" => "bi-send",
-        "cache" => "bi-lightning",
-        _ => "bi-grid",
-    };
+    private static string SectionIcon(string? key) =>
+        PortalAppPage.Services(hasIdentity: true, hasHarborProject: true).FirstOrDefault(s => s.Key == key)?.Icon ?? "bi-grid";
 
     private void SelectOp(string key)
     {
@@ -979,28 +996,17 @@ else
     private bool EnvNodeSelected(Data.App app, Data.Environment env) =>
         selectedPortalApp?.Id == app.Id && selectedPortalEnvironment?.Id == env.Id;
 
-    // Per-app service leaves. Databases/Messaging/Cache are env-scoped; selecting one lets the
-    // user pick an environment (or jumps straight in when there is only one), then opens that
-    // environment's view focused on the section — keeping the app page's own tab bar uncluttered.
-    private List<(string Key, string Label, string Icon)> AppServiceItems(Data.App app)
-    {
-        var items = new List<(string Key, string Label, string Icon)>
-        {
-            ("secrets", "App Secrets", "bi-key"),
-            ("databases", "Databases", "bi-database"),
-            ("messaging", "Messaging", "bi-send"),
-            ("cache", "Cache", "bi-lightning"),
-        };
-        if (appRealms.ContainsKey(app.Id)) items.Add(("identity", "Identity", "bi-shield-lock"));
-        if (appHarborProjects.ContainsKey(app.Id)) items.Add(("registry", "Registry", "bi-archive"));
-        items.Add(("urls", "URLs", "bi-globe"));
-        items.Add(("cluster-access", "Cluster access", "bi-terminal"));
-        return items;
-    }
+    // Per-app service leaves, from the one list in PortalAppPage. The ones chosen per environment
+    // let the user pick an environment (or jump straight in when there is only one), then open
+    // that service's own page — the app page's tabs are about the app itself.
+    private List<PortalAppService> AppServiceItems(Data.App app) =>
+        PortalAppPage.Services(
+            hasIdentity: appRealms.ContainsKey(app.Id),
+            hasHarborProject: appHarborProjects.ContainsKey(app.Id));
 
-    private List<(string Key, string Label, string Icon)> VisibleAppServices(Data.App app)
+    private List<PortalAppService> VisibleAppServices(Data.App app)
     {
-        List<(string Key, string Label, string Icon)> items = AppServiceItems(app);
+        List<PortalAppService> items = AppServiceItems(app);
         if (!HasFilter || Match(app.Name)) return items;
         return items.Where(i => Match(i.Label)).ToList();
     }

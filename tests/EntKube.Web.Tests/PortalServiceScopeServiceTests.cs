@@ -359,6 +359,69 @@ public class PortalServiceScopeServiceTests : IDisposable
         scope.Vhosts[0].Bindings.Should().HaveCount(2);
     }
 
+    // ── Storage ──
+
+    private StorageBinding BindStorage(AppDeployment deployment, string bucket, Guid? linkTenantId = null)
+    {
+        StorageLink link = new()
+        {
+            Id = Guid.NewGuid(), TenantId = linkTenantId ?? tenantId, EnvironmentId = environmentId,
+            Name = bucket, Provider = StorageProvider.MinIO, BucketName = bucket,
+            Endpoint = "http://minio.minio.svc.cluster.local:9000",
+        };
+        db.Set<StorageLink>().Add(link);
+        db.SaveChanges();
+
+        StorageBinding binding = new()
+        {
+            Id = Guid.NewGuid(), StorageLinkId = link.Id, AppDeploymentId = deployment.Id,
+            KubernetesSecretName = $"{bucket}-s3",
+        };
+        db.Set<StorageBinding>().Add(binding);
+        db.SaveChanges();
+        return binding;
+    }
+
+    /// <summary>
+    /// The portal's storage page shows the buckets this app's deployments in this environment
+    /// are connected to — not another app's, and not this app's in another environment.
+    /// </summary>
+    [Fact]
+    public async Task StorageScope_ContainsOnlyThisAppsBindingsInThisEnvironment()
+    {
+        StorageBinding mine = BindStorage(AddDeployment(appId, environmentId, "shop-api"), "shop");
+        BindStorage(AddDeployment(otherAppId, environmentId, "crm-api"), "crm");
+        BindStorage(AddDeployment(appId, otherEnvironmentId, "shop-test"), "shop-test");
+
+        PortalStorageScope scope = await sut.GetStorageScopeAsync(tenantId, appId, environmentId);
+
+        scope.Bindings.Should().ContainSingle().Which.Id.Should().Be(mine.Id);
+        scope.Bindings.Single().StorageLink.BucketName.Should().Be("shop");
+        scope.Deployments.Should().ContainSingle(d => d.Name == "shop-api");
+    }
+
+    [Fact]
+    public async Task StorageScope_IsEmpty_ForAnotherTenant()
+    {
+        BindStorage(AddDeployment(appId, environmentId, "shop-api"), "shop");
+
+        PortalStorageScope scope = await sut.GetStorageScopeAsync(otherTenantId, appId, environmentId);
+
+        scope.Bindings.Should().BeEmpty();
+        scope.Deployments.Should().BeEmpty();
+    }
+
+    /// <summary>A binding pointing at another tenant's bucket is not this tenant's to show.</summary>
+    [Fact]
+    public async Task StorageScope_ExcludesALinkBelongingToAnotherTenant()
+    {
+        BindStorage(AddDeployment(appId, environmentId, "shop-api"), "foreign", linkTenantId: otherTenantId);
+
+        PortalStorageScope scope = await sut.GetStorageScopeAsync(tenantId, appId, environmentId);
+
+        scope.Bindings.Should().BeEmpty();
+    }
+
     // ── Cache ──
 
     [Fact]

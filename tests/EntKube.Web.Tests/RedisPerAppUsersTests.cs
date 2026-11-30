@@ -835,6 +835,131 @@ public class RedisPerAppUsersTests : IDisposable
             .Should().BeNull("an expired lease is taken over, and a finished reconcile hands it back");
     }
 
+    // ── What the customer portal shows ───────────────────────────────────────
+    //
+    // A customer checking why their app cannot reach its cache needs to see what the app was
+    // handed. The portal shows it from the same vault reads and the same key builder the sync
+    // uses, so what it shows is what the app's Secret holds — and nothing it was not handed.
+
+    [Fact]
+    public async Task The_portal_shows_exactly_the_keys_the_app_was_handed()
+    {
+        (Guid tenantId, Guid k8sId, Guid envId) = await SeedTenantAsync("ours");
+        RedisCluster cluster = await CreateRedisAsync(tenantId, k8sId);
+        (Guid deploymentId, Guid appId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "ours");
+        CacheBinding binding = await sut.CreateCacheBindingAsync(tenantId, cluster.Id, deploymentId, "redis", "shop");
+
+        AppConnection? shown = await sut.ConnectionForAppAsync(tenantId, appId, binding.Id);
+
+        shown.Should().NotBeNull();
+        shown!.Keys.Should().BeEquivalentTo(secretWrites.Single().Keys);
+        shown.SecretName.Should().Be("redis");
+        shown.Namespace.Should().Be("ours-ns");
+        shown.Notice.Should().BeNull();
+    }
+
+    /// <summary>
+    /// A cache without per-app users hands every app its admin password, which opens every other
+    /// app's keys on the same cache. The app holds it already; the portal does not spread it to
+    /// every portal user as well.
+    /// </summary>
+    [Fact]
+    public async Task The_portal_never_shows_a_shared_admin_password()
+    {
+        (Guid tenantId, Guid k8sId, Guid envId) = await SeedTenantAsync("ours");
+        RedisCluster cluster = await CreateRedisAsync(tenantId, k8sId, "v6.2.14");
+        (Guid deploymentId, Guid appId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "ours");
+        CacheBinding binding = await sut.CreateCacheBindingAsync(tenantId, cluster.Id, deploymentId, "redis", null);
+        string admin = await AdminPasswordAsync(tenantId, cluster.Id);
+
+        AppConnection shown = (await sut.ConnectionForAppAsync(tenantId, appId, binding.Id))!;
+
+        shown.Keys["REDIS_PASSWORD"].Should().BeNull();
+        shown.Keys["REDIS_URL"].Should().BeNull();
+        shown.Keys.Values.Should().NotContain(admin);
+        shown.Keys["REDIS_HOST"].Should().Be(secretWrites.Single().Keys["REDIS_HOST"]);
+        shown.Notice.Should().Contain("shared");
+    }
+
+    [Fact]
+    public async Task A_binding_never_synced_says_so_instead_of_inventing_a_password()
+    {
+        (Guid tenantId, Guid k8sId, Guid envId) = await SeedTenantAsync("ours");
+        RedisCluster cluster = await CreateRedisAsync(tenantId, k8sId);
+        (Guid deploymentId, Guid appId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "ours");
+        CacheBinding binding = new()
+        {
+            Id = Guid.NewGuid(), RedisClusterId = cluster.Id, AppDeploymentId = deploymentId,
+            TenantId = tenantId, KubernetesSecretName = "redis", KeyPrefix = "shop",
+        };
+        db.CacheBindings.Add(binding);
+        await db.SaveChangesAsync();
+
+        AppConnection shown = (await sut.ConnectionForAppAsync(tenantId, appId, binding.Id))!;
+
+        shown.Keys["REDIS_PASSWORD"].Should().BeNull();
+        shown.Keys["REDIS_USERNAME"].Should().Be(RedisAcl.UsernameFor(binding.Id));
+        shown.Notice.Should().Contain("not been synced");
+        (await vault.GetRedisClusterSecretValueAsync(tenantId, cluster.Id, RedisAcl.PasswordSecretName(binding.Id)))
+            .Should().BeNull("looking must not create the password a sync would");
+    }
+
+    /// <summary>
+    /// A per-app user with no key prefix may read and overwrite every other app's keys on the
+    /// cache — the same reach as the shared admin password, so its password is withheld the same way.
+    /// </summary>
+    [Fact]
+    public async Task A_user_that_reaches_every_apps_keys_is_not_shown()
+    {
+        (Guid tenantId, Guid k8sId, Guid envId) = await SeedTenantAsync("ours");
+        RedisCluster cluster = await CreateRedisAsync(tenantId, k8sId);
+        (Guid deploymentId, Guid appId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "ours");
+        CacheBinding binding = await sut.CreateCacheBindingAsync(tenantId, cluster.Id, deploymentId, "redis", null);
+        string handed = secretWrites.Single().Keys["REDIS_PASSWORD"]!;
+
+        AppConnection shown = (await sut.ConnectionForAppAsync(tenantId, appId, binding.Id))!;
+
+        shown.Keys["REDIS_PASSWORD"].Should().BeNull();
+        shown.Keys["REDIS_URL"].Should().BeNull();
+        shown.Keys.Values.Should().NotContain(handed);
+        shown.Keys["REDIS_USERNAME"].Should().Be(RedisAcl.UsernameFor(binding.Id));
+        shown.Notice.Should().Contain("every app");
+    }
+
+    /// <summary>
+    /// A key prefix changed on the tenant page reaches the app only with the next sync. Until then
+    /// the app's Secret holds the old one, and the view says so rather than passing the new one off
+    /// as what the app has.
+    /// </summary>
+    [Fact]
+    public async Task A_prefix_change_that_has_not_reached_the_app_is_said_to_be_pending()
+    {
+        (Guid tenantId, Guid k8sId, Guid envId) = await SeedTenantAsync("ours");
+        RedisCluster cluster = await CreateRedisAsync(tenantId, k8sId);
+        (Guid deploymentId, Guid appId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "ours");
+        CacheBinding binding = await sut.CreateCacheBindingAsync(tenantId, cluster.Id, deploymentId, "redis", "shop");
+        await db.CacheBindings.Where(b => b.Id == binding.Id)
+            .ExecuteUpdateAsync(u => u.SetProperty(b => b.KeyPrefix, "store").SetProperty(b => b.SyncPending, true));
+
+        AppConnection shown = (await sut.ConnectionForAppAsync(tenantId, appId, binding.Id))!;
+
+        shown.Notice.Should().Contain("prefix").And.Contain("next sync");
+    }
+
+    [Fact]
+    public async Task Another_apps_or_another_tenants_binding_shows_nothing()
+    {
+        (Guid tenantId, Guid k8sId, Guid envId) = await SeedTenantAsync("ours");
+        RedisCluster cluster = await CreateRedisAsync(tenantId, k8sId);
+        (_, Guid ourAppId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "ours");
+        (Guid theirDeploymentId, Guid theirAppId) = await SeedDeploymentAsync(tenantId, k8sId, envId, "theirs");
+        CacheBinding theirs = await sut.CreateCacheBindingAsync(tenantId, cluster.Id, theirDeploymentId, "redis", "them");
+        (Guid otherTenantId, _, _) = await SeedTenantAsync("other");
+
+        (await sut.ConnectionForAppAsync(tenantId, ourAppId, theirs.Id)).Should().BeNull();
+        (await sut.ConnectionForAppAsync(otherTenantId, theirAppId, theirs.Id)).Should().BeNull();
+    }
+
     // ── Which pods are nodes to apply to ─────────────────────────────────────
 
     [Fact]
