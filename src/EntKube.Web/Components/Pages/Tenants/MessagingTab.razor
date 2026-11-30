@@ -73,7 +73,7 @@
         <h5 class="d-flex align-items-center gap-2 mb-3">
             <i class="bi bi-collection text-primary"></i>RabbitMQ Clusters
             <span class="badge bg-secondary rounded-pill">@clusters.Count</span>
-            <button class="btn btn-sm btn-outline-secondary ms-auto" @onclick="DiscoverClusters" disabled="@(discovering || showCreateForm)">
+            <button class="btn btn-sm btn-outline-secondary ms-auto" @onclick="DiscoverClusters" disabled="@(discovering || showCreateForm || !CanManage)">
                 @if (discovering) { <span class="spinner-border spinner-border-sm me-1"></span> }
                 else { <i class="bi bi-search me-1"></i> }
                 Discover existing
@@ -81,7 +81,7 @@
             @* Creating a broker applies a RabbitmqCluster CR, which goes nowhere without the
                operator to reconcile it — so don't offer the action when it cannot succeed. *@
             <button class="btn btn-sm btn-secondary" @onclick="ShowCreateForm"
-                    disabled="@(showCreateForm || !clusterOperatorAvailable)"
+                    disabled="@(showCreateForm || !clusterOperatorAvailable || !CanManage)"
                     title="@(clusterOperatorAvailable
                         ? "Provision a new RabbitMQ cluster"
                         : "Requires the RabbitMQ Cluster Operator. Install it from the cluster's Components tab, or use \"Discover existing\" to adopt a broker installed another way.")">
@@ -219,7 +219,7 @@
                                 <i class="bi bi-box-seam me-1"></i>External
                             </span>
                         }
-                        @if (cluster.IsOperatorManaged)
+                        @if (cluster.IsOperatorManaged && CanEdit)
                         {
                             <button class="btn btn-sm btn-link text-warning p-0 ms-auto" title="Edit cluster" aria-label="Edit cluster"
                                     @onclick="() => ShowClusterEdit(cluster)" @onclick:stopPropagation="true">
@@ -970,13 +970,13 @@
                                                         <span class="badge @BackupBadgeClass(backup.Status)">@backup.Status</span>
                                                     </td>
                                                     <td class="align-middle text-end">
-                                                        @if (backup.Status == RabbitMQBackupStatus.Ready)
+                                                        @if (backup.Status == RabbitMQBackupStatus.Ready && CanManage)
                                                         {
                                                             <button class="btn btn-sm btn-outline-warning me-1" @onclick="() => PrepareRestore(backup)">
                                                                 <i class="bi bi-cloud-arrow-down me-1"></i>Restore
                                                             </button>
                                                         }
-                                                        <button class="btn btn-sm btn-outline-danger" aria-label="Delete backup" @onclick="() => DeleteBackup(backup)">
+                                                        <button class="btn btn-sm btn-outline-danger" aria-label="Delete backup" @onclick="() => DeleteBackup(backup)" disabled="@(!CanManage)">
                                                             <i class="bi bi-trash"></i>
                                                         </button>
                                                     </td>
@@ -996,6 +996,13 @@
                                 </p>
 
                                 @if (loadingCredentials) { <div class="text-center py-3"><span class="spinner-border spinner-border-sm text-primary"></span></div> }
+                                else if (credentialsHidden)
+                                {
+                                    <div class="alert alert-secondary py-2 small" data-credentials-hidden>
+                                        <i class="bi bi-eye-slash me-1"></i>
+                                        The admin credentials are hidden — needs Secrets &amp; certificates: View.
+                                    </div>
+                                }
                                 else if (adminUsername is not null)
                                 {
                                     <div class="row g-2 mb-2">
@@ -1032,7 +1039,7 @@
                                 }
 
                                 <div class="mt-2 d-flex gap-2">
-                                    <button class="btn btn-sm btn-primary" @onclick="() => SyncCredentials(cluster)" disabled="@syncingCredentials">
+                                    <button class="btn btn-sm btn-primary" @onclick="() => SyncCredentials(cluster)" disabled="@(syncingCredentials || !CanEdit)">
                                         @if (syncingCredentials) { <span class="spinner-border spinner-border-sm me-1"></span> }
                                         <i class="bi bi-cloud-download me-1"></i>Sync from K8s
                                     </button>
@@ -1051,16 +1058,16 @@
                                     </button>
                                     @if (cluster.IsOperatorManaged)
                                     {
-                                        <button class="btn btn-sm btn-outline-warning" @onclick="() => ShowClusterEdit(cluster)">
+                                        <button class="btn btn-sm btn-outline-warning" @onclick="() => ShowClusterEdit(cluster)" disabled="@(!CanEdit)">
                                             <i class="bi bi-pencil me-1"></i>Edit Cluster
                                         </button>
-                                        <button class="btn btn-sm btn-outline-danger ms-auto" @onclick="() => ConfirmDeleteCluster(cluster)">
+                                        <button class="btn btn-sm btn-outline-danger ms-auto" @onclick="() => ConfirmDeleteCluster(cluster)" disabled="@(!CanManage)">
                                             <i class="bi bi-trash me-1"></i>Delete Cluster
                                         </button>
                                     }
                                     else
                                     {
-                                        <button class="btn btn-sm btn-outline-danger ms-auto" @onclick="() => ConfirmDeleteCluster(cluster)"
+                                        <button class="btn btn-sm btn-outline-danger ms-auto" @onclick="() => ConfirmDeleteCluster(cluster)" disabled="@(!CanManage)"
                                                 title="Removes the broker from EntKube. The broker itself keeps running.">
                                             <i class="bi bi-eye-slash me-1"></i>Stop Tracking
                                         </button>
@@ -1238,6 +1245,18 @@
     // view (show/allow everything) — behaviour must be unchanged.
     [Parameter] public Guid? EnvironmentId { get; set; }
 
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page. Every handler that
+    /// changes something asks it first; the buttons a role cannot use are hidden or disabled as a
+    /// courtesy.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this page asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Messaging, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Messaging, AccessLevel.Manage) ?? false;
+
     // ── State ──────────────────────────────────────────────────────────────────
 
     private bool loading = true;
@@ -1349,6 +1368,10 @@
     private bool syncingCredentials;
     private string? adminUsername;
     private string? adminPassword;
+
+    // Set when the person may run the broker but not see its secrets, so the tab says why the
+    // credentials are missing instead of claiming they were never synced.
+    private bool credentialsHidden;
     private bool showPassword;
     private string? credentialError;
 
@@ -1441,6 +1464,14 @@
 
     private async Task DiscoverClusters()
     {
+        // Discovery adopts every broker it finds on the tenant's clusters as a new tracked broker.
+        // Bringing top-level brokers into EntKube takes the permission's top level, even though nothing on
+        // the cluster changes.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         discovering = true;
         discoverMessage = null;
         discoverIsError = false;
@@ -1479,6 +1510,13 @@
 
     private async Task CreateCluster()
     {
+        // A broker is the top-level thing of the Messaging permission: provisioning one takes its top
+        // level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         createError = null;
         creating = true;
         try
@@ -1517,6 +1555,13 @@
 
     private async Task SaveClusterEdit(RabbitMQCluster cluster)
     {
+        // Changing the version, replicas or storage of an existing broker changes how it runs: day-to-day
+        // work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingEdit = true;
         editError = null;
         try
@@ -1546,6 +1591,12 @@
 
     private async Task SaveSchedule(RabbitMQCluster cluster)
     {
+        // A backup schedule is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingSchedule = true;
         scheduleError = null;
         try
@@ -1594,6 +1645,14 @@
 
     private async Task DeleteCluster()
     {
+        // Deleting an operator-managed broker destroys it and its queued messages; stopping tracking an
+        // adopted one takes it out of EntKube. Either takes a top-level broker away, so both take the
+        // permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (deleteTarget is null) return;
         deleting = true;
         try
@@ -1680,6 +1739,12 @@
 
     private async Task CreateVhost(RabbitMQCluster cluster)
     {
+        // A vhost is topology inside an existing broker: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         submitting = true; topologyError = null;
         try
         {
@@ -1696,6 +1761,12 @@
 
     private async Task CreateQueue(RabbitMQCluster cluster)
     {
+        // A queue is topology inside an existing broker: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         submitting = true; topologyError = null;
         try
         {
@@ -1713,6 +1784,12 @@
 
     private async Task CreateExchange(RabbitMQCluster cluster)
     {
+        // An exchange is topology inside an existing broker: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         submitting = true; topologyError = null;
         try
         {
@@ -1730,6 +1807,12 @@
 
     private async Task CreateRoutingBinding(RabbitMQCluster cluster)
     {
+        // A routing binding is topology inside an existing broker: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         submitting = true; topologyError = null;
         try
         {
@@ -1775,6 +1858,17 @@
     private async Task ConfirmCascadeDelete()
     {
         if (cascadeCluster is null || cascadeKind is null || cascadeK8sName is null) return;
+
+        // Deleting a vhost, queue or exchange takes its dependents and every message queued in them with
+        // it, and none of it comes back, so it takes the permission's top level. Deleting a routing
+        // binding removes only a route, which is day-to-day work.
+        if (cascadeKind == "binding"
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         cascadeDeleting = true;
         cascadeError = null;
         try
@@ -1805,6 +1899,12 @@
 
     private async Task CreateUser(RabbitMQCluster cluster)
     {
+        // A broker user lives inside an existing broker: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         submitting = true; topologyError = null;
         try
         {
@@ -1821,6 +1921,12 @@
 
     private async Task DeleteUser(RabbitMQCluster cluster, string k8sName)
     {
+        // Removing a broker user takes away a login, not messages, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         topologyError = null;
         try
         {
@@ -1854,6 +1960,13 @@
 
     private async Task SetPermission(RabbitMQCluster cluster)
     {
+        // What a user may configure, write and read on a vhost is day-to-day configuration of an existing
+        // broker.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (permissionTargetUser is null) return;
         submitting = true; topologyError = null;
         try
@@ -1895,6 +2008,13 @@
 
     private async Task CreateAppLink(RabbitMQCluster cluster)
     {
+        // Linking an app writes the broker's address and credentials into the app's namespace: day-to-day
+        // work inside an existing broker.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         submitting = true; topologyError = null;
         try
         {
@@ -1915,6 +2035,12 @@
 
     private async Task SyncAppLink(MessagingBinding mb)
     {
+        // Re-syncing an app link writes the credentials into the app's namespace again.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingLinkId = mb.Id; topologyError = null;
         try
         {
@@ -1927,6 +2053,12 @@
 
     private async Task DeleteAppLink(RabbitMQCluster cluster, MessagingBinding mb)
     {
+        // Unlinking an app removes its credentials, not the broker's messages, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         topologyError = null;
         try
         {
@@ -1948,6 +2080,12 @@
 
     private async Task TriggerBackup(RabbitMQCluster cluster)
     {
+        // Taking a backup is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         backupError = null; backingUp = cluster.Id;
         try
         {
@@ -1968,6 +2106,13 @@
 
     private async Task ExecuteRestore()
     {
+        // A restore imports definitions over the live broker and overwrites any topology that conflicts,
+        // which cannot be undone, so it takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (!restoreBackupId.HasValue) return;
         restoring = true; backupError = null;
         try
@@ -1981,6 +2126,13 @@
 
     private async Task DeleteBackup(RabbitMQBackup backup)
     {
+        // Deleting a backup destroys it for good, and there is no confirmation before it, so it takes the
+        // permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await RabbitMQService.DeleteBackupAsync(TenantId, backup.Id);
@@ -1995,6 +2147,19 @@
     private async Task LoadCredentials(RabbitMQCluster cluster)
     {
         loadingCredentials = true; adminUsername = null; adminPassword = null; credentialError = null; showPassword = false;
+        credentialsHidden = false;
+
+        // The admin password opens the whole broker, and it lands in the page (an input's value)
+        // even while it is masked. So it takes Secrets & certificates: View, asked before it is
+        // fetched. This runs whenever the tab opens and after every sync, so a refusal is not a
+        // toast: the tab itself says the credentials are hidden and why.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View))
+        {
+            credentialsHidden = true;
+            loadingCredentials = false;
+            return;
+        }
+
         try
         {
             (string Username, string Password)? creds = await RabbitMQService.GetVaultCredentialsAsync(TenantId, cluster.Id);
@@ -2006,6 +2171,13 @@
 
     private async Task SyncCredentials(RabbitMQCluster cluster)
     {
+        // Copying the operator's admin secret into the vault is the broker's own day-to-day work. Showing
+        // the password afterwards is a separate question, asked where the credentials are loaded.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingCredentials = true; credentialError = null;
         try
         {
