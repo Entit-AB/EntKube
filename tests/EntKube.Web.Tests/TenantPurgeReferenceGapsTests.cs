@@ -1,0 +1,388 @@
+using EntKube.Web.Data;
+using EntKube.Web.Services;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+
+namespace EntKube.Web.Tests;
+
+/// <summary>
+/// Removing a tenant failed on a running installation with
+/// <c>23503: update or delete on table "Apps" violates foreign key constraint
+/// "FK_Tickets_Apps_AppId" on table "Tickets"</c>.
+///
+/// <para>The purge deletes a tenant's apps before its customers, and it is the customers that
+/// take the tickets with them. A ticket that names an app therefore still pointed at it when the
+/// apps went, and the database refused. A mapping pass over the model found the same shape in a
+/// dozen more places: support records that name an app (time entries, work authorisations,
+/// contract contacts, ticket-bridge defaults), just-in-time grants nothing ever deleted, mail and
+/// on-call shifts that point at rows a later step removes, a storage link left pointing at a
+/// cluster component, and "diamonds" — a row reached by two cascade paths, one of which is
+/// Restrict, so the outcome depends on which path the database happens to follow first.</para>
+///
+/// <para>These tests seed one of each and remove the tenant on a database that enforces its
+/// foreign keys, the way Postgres does. A ticket of <b>another</b> tenant that names this
+/// tenant's app is kept: its app link is optional, so it is cleared rather than the ticket
+/// deleted.</para>
+/// </summary>
+public class TenantPurgeReferenceGapsTests : IDisposable
+{
+    private readonly InterceptingTestDb db;
+    private readonly TenantService tenants;
+
+    public TenantPurgeReferenceGapsTests()
+    {
+        db = new InterceptingTestDb(new byte[32]);
+        tenants = new TenantService(db.Factory, db.CreateVaultService(), new EntKube.Web.Modules.Api.CatalogApi(db.Factory));
+    }
+
+    public void Dispose()
+    {
+        db.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>The reported bug, alone: one ticket naming one app.</summary>
+    [Fact]
+    public async Task DeleteTenant_WhenATicketNamesOneOfItsApps_RemovesTheTenantAndTheTicket()
+    {
+        // A tenant with a customer, an app, and a support ticket filed against that app.
+        Guid tenantId = Guid.NewGuid();
+        Guid customerId = Guid.NewGuid();
+        Guid appId = Guid.NewGuid();
+        Guid ticketId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.Tenants.Add(new Tenant { Id = tenantId, Name = "Acme", Slug = "acme" });
+            ctx.Customers.Add(new Customer { Id = customerId, TenantId = tenantId, Name = "Cust" });
+            ctx.Apps.Add(new App { Id = appId, CustomerId = customerId, Name = "billing" });
+            ctx.Tickets.Add(new Ticket
+            {
+                Id = ticketId, TenantId = tenantId, CustomerId = customerId, AppId = appId,
+                Number = 1, Title = "Billing is down",
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        // Removing the tenant succeeds, and the ticket goes with its customer.
+        bool removed = await tenants.DeleteTenantAsync(tenantId);
+
+        removed.Should().BeTrue();
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.Tenants.AnyAsync(t => t.Id == tenantId)).Should().BeFalse();
+        (await check.Tickets.AnyAsync(t => t.Id == ticketId)).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// One of everything the mapping pass listed, in the tenant being removed — and a second
+    /// tenant whose ticket names the first tenant's app, which must survive with the link cleared.
+    /// </summary>
+    [Fact]
+    public async Task DeleteTenant_WithOneOfEveryReferenceTheMapFound_RemovesItAndLeavesTheOtherTenantsTicket()
+    {
+        Seeded ours = await SeedTenantWithEverythingAsync("Acme", "acme", ticketNumber: 1);
+        Seeded theirs = await SeedTenantWithEverythingAsync("Other", "other", ticketNumber: 2);
+
+        // The other tenant has a ticket that names OUR app. Ticket.AppId is optional, so the
+        // safe behaviour is to keep their ticket and clear the link, not to delete it.
+        Guid foreignTicketId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.Tickets.Add(new Ticket
+            {
+                Id = foreignTicketId, TenantId = theirs.TenantId, CustomerId = theirs.CustomerId,
+                AppId = ours.AppId, Number = 3, Title = "Their ticket about our app",
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        bool removed = await tenants.DeleteTenantAsync(ours.TenantId);
+
+        removed.Should().BeTrue();
+
+        await using ApplicationDbContext check = db.CreateContext();
+
+        // Our tenant is gone, and so is everything that hung off it.
+        (await check.Tenants.AnyAsync(t => t.Id == ours.TenantId)).Should().BeFalse();
+        (await check.Tickets.CountAsync(t => t.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.JitGrants.CountAsync(g => g.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.TimeEntries.CountAsync(t => t.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.WorkAuthorisations.CountAsync(w => w.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.ContractContacts.CountAsync(c => c.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.TicketBridgeConnections.CountAsync(c => c.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.ExternalTicketLinks.CountAsync(l => l.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.InboundMailMessages.CountAsync(m => m.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.OnCallSchedules.CountAsync(s => s.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.Subconsultants.CountAsync(s => s.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.StorageLinks.CountAsync(l => l.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.ElasticsearchClusters.CountAsync(e => e.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.StalwartComponentConfigs.CountAsync(s => s.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.OpenLdapComponentConfigs.CountAsync(o => o.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.ExternalGroupMappings.CountAsync(m => m.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.GitKnownHosts.CountAsync(h => h.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.ApplicationContracts.CountAsync(c => c.TenantId == ours.TenantId)).Should().Be(0);
+        (await check.KubernetesClusters.CountAsync(c => c.TenantId == ours.TenantId)).Should().Be(0);
+
+        // The other tenant is whole: its own copy of everything is still there.
+        (await check.Tenants.AnyAsync(t => t.Id == theirs.TenantId)).Should().BeTrue();
+        (await check.Apps.AnyAsync(a => a.Id == theirs.AppId)).Should().BeTrue();
+        (await check.Tickets.AnyAsync(t => t.Id == theirs.TicketId)).Should().BeTrue();
+        (await check.JitGrants.CountAsync(g => g.TenantId == theirs.TenantId)).Should().Be(1);
+        (await check.StorageLinks.CountAsync(l => l.TenantId == theirs.TenantId)).Should().Be(1);
+        (await check.KubernetesClusters.CountAsync(c => c.TenantId == theirs.TenantId)).Should().Be(1);
+
+        // And their ticket about our app survives, with the link to the vanished app cleared.
+        Ticket foreign = await check.Tickets.AsNoTracking().SingleAsync(t => t.Id == foreignTicketId);
+        foreign.AppId.Should().BeNull("the app it named was removed with its tenant, but the ticket is theirs");
+    }
+
+    private sealed record Seeded(Guid TenantId, Guid CustomerId, Guid AppId, Guid TicketId);
+
+    /// <summary>
+    /// A tenant with one row on every reference the mapping pass found — each one a constraint
+    /// that blocked, or could block depending on cascade order, the purge.
+    /// </summary>
+    private async Task<Seeded> SeedTenantWithEverythingAsync(string name, string slug, int ticketNumber)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+
+        // The tenant's skeleton: an environment, a customer with two apps, a cluster and a
+        // person, with a role that person could be given.
+        Tenant tenant = new() { Id = Guid.NewGuid(), Name = name, Slug = slug };
+        Data.Environment env = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = "prod" };
+        Customer customer = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = "Cust" };
+        App app = new() { Id = Guid.NewGuid(), CustomerId = customer.Id, Name = "billing" };
+        App childApp = new() { Id = Guid.NewGuid(), CustomerId = customer.Id, Name = "billing-worker" };
+        KubernetesCluster cluster = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, EnvironmentId = env.Id,
+            Name = $"{slug}-k1", ApiServerUrl = "https://k8s.example.invalid",
+        };
+        ClusterComponent storage = new() { Id = Guid.NewGuid(), ClusterId = cluster.Id, Name = "seaweedfs", ComponentType = "storage" };
+        ClusterComponent mail = new() { Id = Guid.NewGuid(), ClusterId = cluster.Id, Name = "stalwart", ComponentType = "mail" };
+        ClusterComponent ldap = new() { Id = Guid.NewGuid(), ClusterId = cluster.Id, Name = "openldap", ComponentType = "directory" };
+        TenantRole role = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = "Administrator" };
+        ApplicationUser user = new()
+        {
+            Id = Guid.NewGuid().ToString(),
+            UserName = $"ops@{slug}.com", NormalizedUserName = $"OPS@{slug.ToUpperInvariant()}.COM",
+            Email = $"ops@{slug}.com", NormalizedEmail = $"OPS@{slug.ToUpperInvariant()}.COM",
+            EmailConfirmed = true, SecurityStamp = Guid.NewGuid().ToString(),
+        };
+
+        ctx.Tenants.Add(tenant);
+        ctx.Environments.Add(env);
+        ctx.Customers.Add(customer);
+        ctx.Apps.AddRange(app, childApp);
+        ctx.KubernetesClusters.Add(cluster);
+        ctx.ClusterComponents.AddRange(storage, mail, ldap);
+        ctx.TenantRoles.Add(role);
+        ctx.Users.Add(user);
+        await ctx.SaveChangesAsync();
+
+        // Support: a ticket against the app, mail threaded to it, time logged and authorised on
+        // it, a contract contact for the app, and a ticket bridge that files into the app by
+        // default with one external link to the ticket.
+        Ticket ticket = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id, AppId = app.Id,
+            Number = ticketNumber, Title = "Billing is down",
+        };
+        TicketBridgeConnection bridge = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id,
+            Instance = $"https://{slug}.example.invalid", DefaultAppId = app.Id,
+        };
+
+        ctx.Tickets.Add(ticket);
+        ctx.TicketBridgeConnections.Add(bridge);
+        await ctx.SaveChangesAsync();
+
+        ctx.ExternalTicketLinks.Add(new ExternalTicketLink
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, TicketId = ticket.Id, ConnectionId = bridge.Id,
+            Instance = bridge.Instance, ExternalId = "INC-1",
+        });
+        ctx.InboundMailMessages.Add(new InboundMailMessage
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, MessageId = $"<{Guid.NewGuid():N}@{slug}>",
+            FromAddress = "customer@example.invalid", Subject = "Re: Billing is down",
+            SentAt = DateTime.UtcNow, TicketId = ticket.Id, CustomerId = customer.Id,
+        });
+        ctx.TimeEntries.Add(new TimeEntry
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id, AppId = app.Id, TicketId = ticket.Id,
+            StartedAt = DateTime.UtcNow.AddHours(-1), EndedAt = DateTime.UtcNow, Description = "Investigated",
+        });
+        ctx.WorkAuthorisations.Add(new WorkAuthorisation
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id, AppId = app.Id, TicketId = ticket.Id,
+            Month = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc), ApprovedBy = "customer",
+        });
+        ctx.ContractContacts.Add(new ContractContact
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id, AppId = app.Id, Name = "App owner",
+        });
+
+        // An application contract on the worker app whose parent is the billing app — a
+        // Restrict reference between two apps deleted in the same statement.
+        ctx.ApplicationContracts.Add(new ApplicationContract
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, AppId = childApp.Id, ParentAppId = app.Id,
+        });
+
+        // A just-in-time grant: Restrict to the app, customer, environment and cluster alike.
+        ctx.JitGrants.Add(new JitGrant
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id, AppId = app.Id,
+            EnvironmentId = env.Id, KubernetesClusterId = cluster.Id, Namespace = "billing",
+            UserId = user.Id, Reason = "Incident", RequestedBy = user.Email!,
+        });
+
+        // On-call: a shift covered by a subconsultant of the customer.
+        Subconsultant sub = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, CustomerId = customer.Id, Name = "Contractor" };
+        OnCallSchedule schedule = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = "Primary" };
+
+        ctx.Subconsultants.Add(sub);
+        ctx.OnCallSchedules.Add(schedule);
+        await ctx.SaveChangesAsync();
+
+        ctx.OnCallShifts.Add(new OnCallShift
+        {
+            Id = Guid.NewGuid(), ScheduleId = schedule.Id, AssigneeName = "Contractor", SubconsultantId = sub.Id,
+            StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddDays(7),
+        });
+
+        // Storage: a link provisioned from a component on the cluster, and a vaulted secret
+        // that belongs to that link.
+        StorageLink link = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, EnvironmentId = env.Id, Name = "backups",
+            ComponentId = storage.Id,
+        };
+        SecretVault vault = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, EncryptedDataKey = [1, 2, 3], Nonce = new byte[12] };
+
+        ctx.StorageLinks.Add(link);
+        ctx.SecretVaults.Add(vault);
+        await ctx.SaveChangesAsync();
+
+        ctx.VaultSecrets.Add(new VaultSecret
+        {
+            Id = Guid.NewGuid(), VaultId = vault.Id, Name = "s3-access-key", EncryptedValue = [4, 5, 6],
+            Nonce = new byte[12], StorageLinkId = link.Id,
+        });
+
+        // Deployments: a parent with a child, and resources with a parent resource.
+        AppDeployment deployment = new()
+        {
+            Id = Guid.NewGuid(), AppId = app.Id, Name = "billing-prod", EnvironmentId = env.Id,
+            ClusterId = cluster.Id, Namespace = "billing",
+        };
+
+        ctx.AppDeployments.Add(deployment);
+        await ctx.SaveChangesAsync();
+
+        ctx.AppDeployments.Add(new AppDeployment
+        {
+            Id = Guid.NewGuid(), AppId = app.Id, Name = "billing-prod-child", EnvironmentId = env.Id,
+            ClusterId = cluster.Id, Namespace = "billing", ParentDeploymentId = deployment.Id,
+        });
+
+        DeploymentResource parentResource = new()
+        {
+            Id = Guid.NewGuid(), DeploymentId = deployment.Id, Group = "apps", Version = "v1", Kind = "Deployment", Name = "billing",
+        };
+
+        ctx.DeploymentResources.Add(parentResource);
+        await ctx.SaveChangesAsync();
+
+        ctx.DeploymentResources.Add(new DeploymentResource
+        {
+            Id = Guid.NewGuid(), DeploymentId = deployment.Id, Group = "apps", Version = "v1", Kind = "ReplicaSet",
+            Name = "billing-abc", ParentResourceId = parentResource.Id,
+        });
+
+        // Elasticsearch on the cluster: a user bound to the deployment, and a second ES cluster
+        // on the same Kubernetes cluster that searches the first as a remote.
+        ElasticsearchCluster logs = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, KubernetesClusterId = cluster.Id, Name = "logs", Namespace = "elastic",
+        };
+        ElasticsearchCluster search = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, KubernetesClusterId = cluster.Id, Name = "search", Namespace = "elastic",
+        };
+        ElasticsearchUser esUser = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, ElasticsearchClusterId = logs.Id, Username = "billing", IndexPattern = "billing-*",
+        };
+
+        ctx.ElasticsearchClusters.AddRange(logs, search);
+        await ctx.SaveChangesAsync();
+
+        ctx.ElasticsearchUsers.Add(esUser);
+        await ctx.SaveChangesAsync();
+
+        ctx.ElasticsearchBindings.Add(new ElasticsearchBinding
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, ElasticsearchClusterId = logs.Id, AppDeploymentId = deployment.Id,
+            ElasticsearchUserId = esUser.Id, KubernetesSecretName = "billing-es",
+        });
+        ctx.ElasticsearchRemoteLinks.Add(new ElasticsearchRemoteLink
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, LocalClusterId = search.Id, RemoteClusterId = logs.Id, Alias = "logs",
+        });
+
+        // Mail on the cluster: a domain and an account in it.
+        StalwartComponentConfig stalwart = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, ClusterComponentId = mail.Id, Hostname = $"mail.{slug}.example.invalid",
+        };
+        StalwartMailDomain domain = new() { Id = Guid.NewGuid(), ConfigId = stalwart.Id, Name = $"{slug}.example.invalid" };
+
+        ctx.StalwartComponentConfigs.Add(stalwart);
+        ctx.StalwartMailDomains.Add(domain);
+        await ctx.SaveChangesAsync();
+
+        ctx.StalwartMailAccounts.Add(new StalwartMailAccount
+        {
+            Id = Guid.NewGuid(), ConfigId = stalwart.Id, DomainId = domain.Id, LocalPart = "support",
+        });
+
+        // A directory on the cluster: a user who is a member of a group.
+        OpenLdapComponentConfig directory = new()
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, ClusterComponentId = ldap.Id, BaseDn = $"dc={slug},dc=invalid",
+        };
+        OpenLdapUser ldapUser = new() { Id = Guid.NewGuid(), ConfigId = directory.Id, Uid = "jdoe", Cn = "Jane Doe" };
+        OpenLdapGroup ldapGroup = new() { Id = Guid.NewGuid(), ConfigId = directory.Id, Cn = "admins" };
+
+        ctx.OpenLdapComponentConfigs.Add(directory);
+        await ctx.SaveChangesAsync();
+
+        ctx.OpenLdapUsers.Add(ldapUser);
+        ctx.OpenLdapGroups.Add(ldapGroup);
+        await ctx.SaveChangesAsync();
+
+        ctx.OpenLdapGroupMembers.Add(new OpenLdapGroupMember { Id = Guid.NewGuid(), GroupId = ldapGroup.Id, UserId = ldapUser.Id });
+
+        // Identity and git: an external group mapped to the role, and a trusted host recorded
+        // against one of the tenant's repositories.
+        ctx.ExternalGroupMappings.Add(new ExternalGroupMapping
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, RoleId = role.Id, ExternalGroup = "ops",
+        });
+
+        GitRepository repo = new() { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = "infra", Url = "git@git.example.invalid:infra.git" };
+        repo.KnownHosts.Add(new GitKnownHost
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, Hostname = "git.example.invalid", Fingerprint = "SHA256:abc", KeyType = "ssh-ed25519",
+        });
+        ctx.GitRepositories.Add(repo);
+
+        await ctx.SaveChangesAsync();
+        return new Seeded(tenant.Id, customer.Id, app.Id, ticket.Id);
+    }
+}

@@ -126,6 +126,11 @@ public class TenantService(
             return false;
         }
 
+        // The tenant's cluster components, asked of Catalog — the module that owns them — before
+        // the transaction opens. A few rows of other modules point at them, and must let go of
+        // them before the clusters go (step 2).
+        List<Guid> tenantComponentIds = (await catalog.GetComponentsForTenantAsync(id, ct)).Select(c => c.Id).ToList();
+
         await using Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx =
             await db.Database.BeginTransactionAsync(ct);
 
@@ -164,6 +169,42 @@ public class TenantService(
         await db.KbCategories.Where(c => c.TenantId == id).ExecuteUpdateAsync(u => u.SetProperty(c => c.ParentId, (Guid?)null), ct);
         await db.KbCategories.Where(c => c.TenantId == id).ExecuteDeleteAsync(ct);
         await db.KnowledgeSectionMoves.Where(m => m.TenantId == id).ExecuteDeleteAsync(ct);
+        // Support records that NAME an app without belonging to it: tickets, time entries, work
+        // authorisations, contract contacts and a ticket bridge's default app. They go later, with
+        // their customer, so until then they still point at the apps — and the database refused
+        // to delete an app a ticket named ("FK_Tickets_Apps_AppId", reported from a running
+        // installation). The link is optional on every one of them, so we clear it. This tenant's
+        // own records still go with their customer a moment later; a record of ANOTHER tenant that
+        // names one of these apps is kept, without the link to an app that no longer exists.
+        await db.Tickets.Where(t => t.App!.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(t => t.AppId, (Guid?)null), ct);
+        await db.TimeEntries.Where(e => e.App!.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(e => e.AppId, (Guid?)null), ct);
+        await db.WorkAuthorisations.Where(w => w.App!.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(w => w.AppId, (Guid?)null), ct);
+        await db.ContractContacts.Where(c => c.App!.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.AppId, (Guid?)null), ct);
+        await db.TicketBridgeConnections.Where(c => c.DefaultApp!.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.DefaultAppId, (Guid?)null), ct);
+
+        // An application contract can name another app as its parent. Both apps go in the same
+        // statement below, and whether the database deletes the parent or the contract first is
+        // its own choice — so the parent link is cleared before it gets to choose.
+        await db.ApplicationContracts.Where(c => c.ParentApp!.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.ParentAppId, (Guid?)null), ct);
+
+        // Just-in-time grants hold their app, customer, environment and cluster all by Restrict,
+        // and nothing deleted them, so a single grant ever issued blocked the purge. They go now.
+        // As with all infrastructure in a purge, any access a grant still has on a cluster is left
+        // there; EntKube only forgets the record.
+        await db.JitGrants.Where(g => g.TenantId == id).ExecuteDeleteAsync(ct);
+
+        // A deployment's resource tree points child resources at their parent by Restrict. The
+        // whole tree goes with its deployment, but a database that checks row by row would trip
+        // on a parent deleted before its child, so the tree is flattened first.
+        await db.DeploymentResources.Where(r => r.Deployment.App.Customer.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(r => r.ParentResourceId, (Guid?)null), ct);
+
         // Apps → cascades deployments and every app-scoped child that Restrict-refs Env/Cluster.
         await db.Apps.Where(a => a.Customer.TenantId == id).ExecuteDeleteAsync(ct);
         // VPN tunnels → cascades local endpoints that Restrict-ref Cluster.
@@ -192,14 +233,47 @@ public class TenantService(
         await db.TicketHighlights.Where(h => h.TenantId == id).ExecuteDeleteAsync(ct);
         await db.TicketIssueLinks.Where(l => l.TenantId == id).ExecuteDeleteAsync(ct);
         await db.IssueTrackers.Where(t => t.TenantId == id).ExecuteDeleteAsync(ct);
+        // The customers take their tickets with them, but some things that point AT a ticket do
+        // not go in the same breath. An external ticket link belongs to the ticket AND to its
+        // bridge connection (Restrict), and both are about to cascade from the customer — so the
+        // links go first. Time entries, work authorisations and inbound mail name a ticket by an
+        // optional Restrict link; it is cleared, which also keeps another tenant's record that
+        // named one of these tickets. An on-call shift covered by one of the customer's
+        // subconsultants is in the same position.
+        await db.ExternalTicketLinks.Where(l => l.TenantId == id).ExecuteDeleteAsync(ct);
+        await db.TimeEntries.Where(e => e.Ticket!.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(e => e.TicketId, (Guid?)null), ct);
+        await db.WorkAuthorisations.Where(w => w.Ticket!.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(w => w.TicketId, (Guid?)null), ct);
+        await db.InboundMailMessages.Where(m => m.Ticket!.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.TicketId, (Guid?)null), ct);
+        await db.OnCallShifts.Where(s => s.Subconsultant!.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.SubconsultantId, (Guid?)null), ct);
+
         // Customers → cascades git creds/policies and environment memberships that
         // Restrict-ref Environment.
         await db.Customers.Where(c => c.TenantId == id).ExecuteDeleteAsync(ct);
+
         // Clusters → cascades components, routes, incidents, managed DB clusters, and the
-        // encrypted kubeconfig secrets. Nothing Restrict-refs Cluster any more at this point.
+        // encrypted kubeconfig secrets. Inside that cascade a few rows are reached by two paths,
+        // one of them Restrict, and the outcome would depend on which path the database follows
+        // first; those, and the storage links that point at a component, are cleared first by the
+        // same step a single cluster's unregister uses.
+        IQueryable<Guid> tenantClusterIds = db.KubernetesClusters.Where(c => c.TenantId == id).Select(c => c.Id);
+        await ClearClusterReferencesAsync(db, tenantClusterIds, tenantComponentIds, ct);
         await db.KubernetesClusters.Where(c => c.TenantId == id).ExecuteDeleteAsync(ct);
         // Memberships Restrict-ref Role; clear before the roles cascade with the tenant.
         await db.TenantMemberships.Where(m => m.TenantId == id).ExecuteDeleteAsync(ct);
+
+        // The last diamonds sit inside the tenant's own cascade: a group mapping holds its role
+        // by Restrict while both cascade from the tenant, a trusted git host points at a
+        // repository, and a storage link is pointed at by vaulted secrets and points at an
+        // OpenStack connection. Each goes, or lets go, before the tenant row.
+        await db.ExternalGroupMappings.Where(m => m.TenantId == id).ExecuteDeleteAsync(ct);
+        await db.GitKnownHosts.Where(h => h.TenantId == id).ExecuteDeleteAsync(ct);
+        await db.VaultSecrets.Where(v => v.StorageLink!.TenantId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(v => v.StorageLinkId, (Guid?)null), ct);
+        await db.StorageLinks.Where(l => l.TenantId == id).ExecuteDeleteAsync(ct);
 
         // 3. The tenant itself. Cascade now safely sweeps environments, roles, groups, the
         //    vault + remaining shared secrets, blueprints, git repos, notification/alert
@@ -762,27 +836,280 @@ public class TenantService(
         return cluster;
     }
 
+    // --- Unregistering a Kubernetes cluster ---
+
+    /// <summary>
+    /// Before anyone confirms an unregister, the page asks what it would mean: which deployment
+    /// records still target the cluster (and so would have to go with it), and whether anything
+    /// refuses it outright. Read-only. Null when the cluster is not this tenant's, or is gone.
+    /// </summary>
+    public async Task<ClusterUnregisterPlan?> GetClusterUnregisterPlanAsync(
+        Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    {
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        bool registered = await db.KubernetesClusters.AnyAsync(c => c.Id == clusterId && c.TenantId == tenantId, ct);
+
+        if (!registered)
+        {
+            return null;
+        }
+
+        return await PlanClusterUnregisterAsync(db, clusterId, ct);
+    }
+
+    /// <summary>
+    /// Somebody wants EntKube to forget a cluster. Unregistering removes EntKube's records of it —
+    /// its kubeconfig, components, routes — and never touches the cluster itself: no Helm
+    /// uninstall, no kubectl. The cluster keeps running and serving traffic.
+    ///
+    /// <para>The deployment records that target the cluster hold it by a Restrict key, so before
+    /// this the delete simply crashed on any cluster that had one. Now it is a decision: without
+    /// <paramref name="confirmedDeploymentRemovals"/> such a cluster is refused, with the
+    /// deployments named; with it, those records go too — but only the ones the person was shown,
+    /// so a deployment that appeared after the dialog opened refuses the unregister again rather
+    /// than being removed unseen. Removing deployment records needs Deployments: Manage as well
+    /// as Clusters: Manage; that is the page's question to ask before it passes the list.</para>
+    ///
+    /// <para>Some things refuse it whatever was confirmed: a just-in-time grant whose access is
+    /// still on the cluster, a VPN tunnel the cluster takes part in, and an Elasticsearch cluster
+    /// elsewhere that searches one here. Each would be left configured with nothing in EntKube
+    /// able to undo it, so the person is told to remove it first.</para>
+    /// </summary>
     /// <param name="tenantId">
     /// Whose cluster. ⚠️ This is the registration EntKube reaches the cluster through —
     /// removing the row does not touch the cluster itself, which is worse than it sounds: the
     /// cluster keeps running and serving traffic with nothing left that can manage it.
     /// </param>
-    public async Task<bool> DeleteClusterAsync(
-        Guid tenantId, Guid id, CancellationToken ct = default)
+    /// <param name="confirmedDeploymentRemovals">
+    /// The deployment records the person agreed to remove, exactly as the plan listed them. Null
+    /// means they did not opt in.
+    /// </param>
+    public async Task<ClusterUnregisterResult> UnregisterClusterAsync(
+        Guid tenantId, Guid id, IReadOnlyCollection<Guid>? confirmedDeploymentRemovals = null, CancellationToken ct = default)
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
-        KubernetesCluster? cluster = await db.KubernetesClusters
-            .FirstOrDefaultAsync(c => c.Id == id && c.TenantId == tenantId, ct);
+        // First, is this the tenant's cluster at all? A cluster of another tenant is answered
+        // exactly like one that does not exist.
+        bool registered = await db.KubernetesClusters.AnyAsync(c => c.Id == id && c.TenantId == tenantId, ct);
 
-        if (cluster is null)
+        if (!registered)
         {
-            return false;
+            return ClusterUnregisterResult.NotFound();
         }
 
-        db.KubernetesClusters.Remove(cluster);
-        await db.SaveChangesAsync(ct);
-        return true;
+        // The cluster's components, asked of Catalog — the module that owns them — before the
+        // transaction opens. A few rows of other modules point at them and must let go first.
+        List<Guid> componentIds = (await catalog.GetComponentsForClusterAsync(tenantId, id, ct)).Select(c => c.Id).ToList();
+
+        // Everything from here happens in one transaction, and the plan is read inside it, so what
+        // we decide on is what we delete.
+        await using Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx =
+            await db.Database.BeginTransactionAsync(ct);
+
+        ClusterUnregisterPlan plan = await PlanClusterUnregisterAsync(db, id, ct);
+
+        // Anything that refuses the unregister outright is reported, and nothing is touched.
+        if (plan.Blockers.Count > 0)
+        {
+            return ClusterUnregisterResult.Blocked(plan);
+        }
+
+        // Deployment records go only with the person's explicit say-so, and only the ones they
+        // saw. If any deployment is not on their list — they never opted in, or one arrived after
+        // the dialog opened — we refuse with the fresh list instead.
+        bool everyDeploymentConfirmed = plan.Deployments.All(
+            d => confirmedDeploymentRemovals is not null && confirmedDeploymentRemovals.Contains(d.Id));
+
+        if (!everyDeploymentConfirmed)
+        {
+            return ClusterUnregisterResult.DeploymentsTargetIt(plan);
+        }
+
+        try
+        {
+            // The confirmed deployment records go first. Their own records go with them by
+            // cascade: routes, bindings, manifests, rollouts, health snapshots — and their audit
+            // events. A deployment's resource tree is flattened first, because a database that
+            // checks row by row trips on a parent resource deleted before its child.
+            if (plan.Deployments.Count > 0)
+            {
+                List<Guid> deploymentIds = plan.Deployments.Select(d => d.Id).ToList();
+
+                await db.DeploymentResources.Where(r => deploymentIds.Contains(r.DeploymentId))
+                    .ExecuteUpdateAsync(u => u.SetProperty(r => r.ParentResourceId, (Guid?)null), ct);
+                await db.AppDeployments.Where(d => deploymentIds.Contains(d.Id)).ExecuteDeleteAsync(ct);
+            }
+
+            // The just-in-time grants left on the cluster are history — denied, lapsed, or expired
+            // and torn down (the live ones refused above). They hold the cluster by Restrict, so
+            // they go with it.
+            await db.JitGrants.Where(g => g.KubernetesClusterId == id).ExecuteDeleteAsync(ct);
+
+            // The references inside the cluster's own cascade that would trip it, then the
+            // cluster row itself, which takes its components, routes and kubeconfig with it.
+            IQueryable<Guid> thisCluster = db.KubernetesClusters.Where(c => c.Id == id).Select(c => c.Id);
+            await ClearClusterReferencesAsync(db, thisCluster, componentIds, ct);
+            await db.KubernetesClusters.Where(c => c.Id == id && c.TenantId == tenantId).ExecuteDeleteAsync(ct);
+
+            await tx.CommitAsync(ct);
+        }
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException)
+        {
+            // A reference nobody mapped yet. The transaction rolls back, nothing is half-deleted,
+            // and the person is told what the database said instead of seeing the page crash.
+            return ClusterUnregisterResult.Failed(plan, ex.InnerException?.Message ?? ex.Message);
+        }
+
+        return ClusterUnregisterResult.Unregistered(plan);
+    }
+
+    /// <summary>
+    /// Works out what unregistering one cluster would mean, inside whatever transaction the caller
+    /// holds: the deployment records it would take along, and what refuses it outright.
+    /// </summary>
+    private static async Task<ClusterUnregisterPlan> PlanClusterUnregisterAsync(
+        ApplicationDbContext db, Guid clusterId, CancellationToken ct)
+    {
+        // The deployments that target the cluster, and then their descendants: an app-of-apps
+        // child is a Cascade of its parent, so the database would take it along even when it
+        // targets another cluster. Listing it is the difference between knowing and finding out.
+        List<Guid> frontier = await db.AppDeployments.Where(d => d.ClusterId == clusterId).Select(d => d.Id).ToListAsync(ct);
+        HashSet<Guid> affected = [.. frontier];
+
+        while (frontier.Count > 0)
+        {
+            // One generation down: the children of the deployments found so far. A child already
+            // seen is not followed again, so a tangled tree cannot loop.
+            List<Guid> parents = frontier;
+            List<Guid> children = await db.AppDeployments
+                .Where(d => d.ParentDeploymentId != null && parents.Contains(d.ParentDeploymentId.Value))
+                .Select(d => d.Id)
+                .ToListAsync(ct);
+
+            frontier = [];
+
+            foreach (Guid childId in children)
+            {
+                if (affected.Add(childId))
+                {
+                    frontier.Add(childId);
+                }
+            }
+        }
+
+        List<Guid> affectedIds = [.. affected];
+        List<DeploymentOnCluster> deployments = await db.AppDeployments
+            .Where(d => affectedIds.Contains(d.Id))
+            .OrderBy(d => d.App.Name).ThenBy(d => d.Environment.Name).ThenBy(d => d.Name)
+            .Select(d => new DeploymentOnCluster(
+                d.Id, d.App.Name, d.Environment.Name, d.Name,
+                d.ClusterId == clusterId ? null : d.Cluster.Name))
+            .ToListAsync(ct);
+
+        List<string> blockers = [];
+
+        // A just-in-time grant that is waiting for a decision, or was approved and has not been
+        // torn down, may have a Role and RoleBinding live on the cluster. Once EntKube forgets
+        // the cluster nothing can revoke them. Status is derived from timestamps, so we ask each
+        // grant rather than the database.
+        DateTime now = DateTime.UtcNow;
+        List<JitGrant> grants = await db.JitGrants.AsNoTracking()
+            .Include(g => g.App)
+            .Where(g => g.KubernetesClusterId == clusterId && g.RevokedAt == null && g.DeniedAt == null && g.TornDownAt == null)
+            .ToListAsync(ct);
+
+        foreach (JitGrant grant in grants)
+        {
+            JitGrantStatus status = grant.StatusAt(now);
+            bool mayHaveAccessOnTheCluster = status == JitGrantStatus.Pending || grant.ApprovedAt is not null;
+
+            if (mayHaveAccessOnTheCluster)
+            {
+                blockers.Add(
+                    $"Just-in-time access for {grant.RequestedBy} to {grant.App.Name} ({grant.Namespace}) is {status.ToString().ToLowerInvariant()}. " +
+                    "Revoke it first, so its access is removed from the cluster while EntKube can still reach it.");
+            }
+        }
+
+        // A VPN tunnel the cluster takes part in — as a gateway, or a mesh member or broker. The
+        // tunnel's configuration would be left pointing at a cluster EntKube no longer manages.
+        List<string> tunnels = await db.VpnLocalEndpoints
+            .Where(e => e.ClusterId == clusterId)
+            .Select(e => e.Tunnel.Name)
+            .Distinct()
+            .ToListAsync(ct);
+
+        foreach (string tunnel in tunnels)
+        {
+            blockers.Add($"This cluster is part of the VPN tunnel \"{tunnel}\". Remove it from that tunnel first.");
+        }
+
+        // An Elasticsearch cluster on ANOTHER Kubernetes cluster that searches one here as a
+        // remote. That configuration lives on the other cluster, so it is removed there first.
+        // Links between two Elasticsearch clusters both on this cluster simply go with it.
+        List<SearchedFromElsewhere> remoteLinks = await db.ElasticsearchRemoteLinks
+            .Where(l => l.RemoteCluster.KubernetesClusterId == clusterId && l.LocalCluster.KubernetesClusterId != clusterId)
+            .Select(l => new SearchedFromElsewhere(l.Alias, l.LocalCluster.Name, l.RemoteCluster.Name))
+            .ToListAsync(ct);
+
+        foreach (SearchedFromElsewhere link in remoteLinks)
+        {
+            blockers.Add(
+                $"Elasticsearch \"{link.Local}\" on another cluster searches \"{link.Remote}\" here as the remote \"{link.Alias}\". " +
+                "Remove that remote link first.");
+        }
+
+        return new ClusterUnregisterPlan(deployments, blockers);
+    }
+
+    /// <summary>An Elasticsearch cluster elsewhere (<c>Local</c>) searching one here (<c>Remote</c>) as <c>Alias</c>.</summary>
+    private sealed record SearchedFromElsewhere(string Alias, string Local, string Remote);
+
+    /// <summary>
+    /// Clears what would trip a cluster's own cascade, for a single unregister and for a tenant
+    /// purge alike.
+    ///
+    /// <para>Deleting a cluster cascades through its components and the services on them, and a
+    /// few rows are reached by two of those paths at once, one of them Restrict: an Elasticsearch
+    /// binding (via its ES cluster, and via the ES user it holds by Restrict), a remote link
+    /// between two ES clusters, a mail account (via its config, and via its domain), a directory
+    /// group member (via its group, and via its user). Which path the database follows first is
+    /// its own choice, and Postgres's choice can be the one that refuses — so they go first,
+    /// leaf-first. These are EntKube's rows only; nothing on the mail server, directory or
+    /// Elasticsearch is touched.</para>
+    ///
+    /// <para>The components come from Catalog's contract rather than a query on its table, because
+    /// Catalog owns them (see <c>CatalogContractAdoptionTests</c>).</para>
+    ///
+    /// <para>A storage link provisioned from one of the cluster's components belongs to its
+    /// environment and lives on; only its "provisioned from" pointer is cleared. It is NOT
+    /// deleted, because vaulted secrets point at it.</para>
+    /// </summary>
+    private static async Task ClearClusterReferencesAsync(
+        ApplicationDbContext db, IQueryable<Guid> clusterIds, IReadOnlyCollection<Guid> clusterComponentIds, CancellationToken ct)
+    {
+        IQueryable<Guid> searchClusterIds = db.ElasticsearchClusters
+            .Where(e => clusterIds.Contains(e.KubernetesClusterId))
+            .Select(e => e.Id);
+        List<Guid?> componentIds = clusterComponentIds.Select(c => (Guid?)c).ToList();
+
+        await db.ElasticsearchBindings
+            .Where(b => searchClusterIds.Contains(b.ElasticsearchClusterId) || searchClusterIds.Contains(b.ElasticsearchUser.ElasticsearchClusterId))
+            .ExecuteDeleteAsync(ct);
+        await db.ElasticsearchRemoteLinks
+            .Where(l => searchClusterIds.Contains(l.LocalClusterId) || searchClusterIds.Contains(l.RemoteClusterId))
+            .ExecuteDeleteAsync(ct);
+        await db.StalwartMailAccounts
+            .Where(a => componentIds.Contains(a.Config.ClusterComponentId))
+            .ExecuteDeleteAsync(ct);
+        await db.OpenLdapGroupMembers
+            .Where(m => componentIds.Contains(m.Group.Config.ClusterComponentId) || componentIds.Contains(m.User.Config.ClusterComponentId))
+            .ExecuteDeleteAsync(ct);
+        await db.StorageLinks
+            .Where(l => componentIds.Contains(l.ComponentId))
+            .ExecuteUpdateAsync(u => u.SetProperty(l => l.ComponentId, (Guid?)null), ct);
     }
 
     // --- User lookup ---
@@ -815,4 +1142,70 @@ public record TenantPurgePreview(
 {
     public int Total => Environments + Customers + Apps + Deployments
         + Clusters + Components + Secrets + Dashboards;
+}
+
+/// <summary>
+/// A deployment record that unregistering a cluster would remove: named the way the person knows
+/// it — app, environment, deployment. <paramref name="OnOtherCluster"/> names the cluster it
+/// actually targets when that is not the one being unregistered: an app-of-apps child that goes
+/// only because its parent does.
+/// </summary>
+public sealed record DeploymentOnCluster(
+    Guid Id, string AppName, string EnvironmentName, string DeploymentName, string? OnOtherCluster);
+
+/// <summary>What unregistering a cluster would mean: the deployment records it takes along, and what refuses it.</summary>
+public sealed record ClusterUnregisterPlan(IReadOnlyList<DeploymentOnCluster> Deployments, IReadOnlyList<string> Blockers)
+{
+    public static ClusterUnregisterPlan Empty { get; } = new([], []);
+}
+
+/// <summary>How an unregister ended.</summary>
+public enum ClusterUnregisterOutcome
+{
+    /// <summary>EntKube has forgotten the cluster. The cluster itself was not touched.</summary>
+    Unregistered,
+
+    /// <summary>Not this tenant's cluster, or already gone.</summary>
+    NotFound,
+
+    /// <summary>Deployment records still target it and their removal was not confirmed. Nothing was deleted.</summary>
+    DeploymentsTargetIt,
+
+    /// <summary>Something has to be removed first (see the plan's blockers). Nothing was deleted.</summary>
+    Blocked,
+
+    /// <summary>The database refused. The transaction rolled back; nothing was deleted.</summary>
+    Failed,
+}
+
+/// <summary>
+/// The answer to an unregister, in words the page can show as they are, and with the plan it was
+/// decided on so the page can list what stands in the way.
+/// </summary>
+public sealed record ClusterUnregisterResult(ClusterUnregisterOutcome Outcome, string Message, ClusterUnregisterPlan Plan)
+{
+    public bool Succeeded => Outcome == ClusterUnregisterOutcome.Unregistered;
+
+    public static ClusterUnregisterResult Unregistered(ClusterUnregisterPlan plan) =>
+        new(ClusterUnregisterOutcome.Unregistered, "The cluster was unregistered. It and everything running on it were left untouched.", plan);
+
+    public static ClusterUnregisterResult NotFound() =>
+        new(ClusterUnregisterOutcome.NotFound, "This cluster is not registered in this tenant any more.", ClusterUnregisterPlan.Empty);
+
+    public static ClusterUnregisterResult DeploymentsTargetIt(ClusterUnregisterPlan plan) =>
+        new(ClusterUnregisterOutcome.DeploymentsTargetIt,
+            $"{DeploymentRecords(plan.Deployments.Count)} {(plan.Deployments.Count == 1 ? "still targets" : "still target")} this cluster. " +
+            "Unregistering it removes those records too, " +
+            "so it needs you to confirm that — or move the deployments first. Nothing was changed.",
+            plan);
+
+    public static ClusterUnregisterResult Blocked(ClusterUnregisterPlan plan) =>
+        new(ClusterUnregisterOutcome.Blocked, string.Join(" ", plan.Blockers), plan);
+
+    public static ClusterUnregisterResult Failed(ClusterUnregisterPlan plan, string reason) =>
+        new(ClusterUnregisterOutcome.Failed, $"Unregistering the cluster failed and nothing was changed: {reason}", plan);
+
+    /// <summary>"1 deployment record", "3 deployment records".</summary>
+    public static string DeploymentRecords(int count) =>
+        count == 1 ? "1 deployment record" : $"{count} deployment records";
 }
