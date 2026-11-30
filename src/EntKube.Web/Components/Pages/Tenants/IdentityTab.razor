@@ -1153,7 +1153,7 @@
                                             }
                                             <button class="btn btn-sm btn-warning"
                                                     @onclick='() => pendingConfirm = new PendingConfirm("Regenerate the client secret? The current secret stops working immediately and every integration using it must be updated. This cannot be undone.", "Regenerate", RegenerateSecret)'
-                                                    disabled="@savingClient">
+                                                    disabled="@(savingClient || !MayEdit)">
                                                 @if (savingClient) { <span class="spinner-border spinner-border-sm me-1"></span> }
                                                 <i class="bi bi-arrow-clockwise me-1"></i>Regenerate Secret
                                             </button>
@@ -2577,12 +2577,16 @@ else
 
     // What the page offers. Only a courtesy, so the refusal is rare: every handler below asks again,
     // because an event reaches it whatever the page showed.
+    private bool MayEdit => Permissions?.Allows(TenantFeature.Keycloak, AccessLevel.Edit) ?? false;
+
     private bool MayManage => Permissions?.Allows(TenantFeature.Keycloak, AccessLevel.Manage) ?? false;
 
     private bool MaySeeSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.View) ?? false;
 
     // What Keycloak itself sends in place of a stored password. Saved back, the service puts the
-    // password the realm holds in its place, so the mask never overwrites it.
+    // password the realm holds in its place, so the mask never overwrites it — but only for the
+    // mail server and user it was stored with; a save that changes either and keeps the mask is
+    // refused, and the settings say why.
     private const string KeycloakSecretMask = EntKube.Web.Services.KeycloakService.SecretMask;
 
     /// <summary>
@@ -3347,7 +3351,9 @@ else
                     // The realm's settings carry its mail server's password, which an older or
                     // external Keycloak returns as it is stored. Whoever may not see secrets is shown
                     // Keycloak's own mask in its place; saved back, the mask is swapped for the
-                    // password the realm holds by the service, so it never reaches this page.
+                    // password the realm holds by the service, so it never reaches this page. The
+                    // service does that only for the same server and user, so the password is
+                    // never handed to a server somebody else names.
                     bool maySeeTheMailPassword = !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
                     KeycloakRealmSettings loaded = await KeycloakService.GetRealmSettingsAsync(TenantId, selectedRealm.Id);
 

@@ -348,7 +348,8 @@ public sealed class IdentityGuardRenderTests : BunitContext, IDisposable
 
         string shown = await OpenTheStaffRealmSettingsAsync();
 
-        shown.Should().Be("**********", "Keycloak takes its own mask back as 'keep the password you have'");
+        shown.Should().Be("**********",
+            "the page never holds the password; on a save the service puts the stored one back only for the same server and user");
     }
 
     [Fact]
@@ -414,6 +415,22 @@ public sealed class IdentityGuardRenderTests : BunitContext, IDisposable
 
         tab.WaitForAssertion(() => tab.Markup.Should().Contain(KeycloakAdminApi.CurrentClientSecret));
         tab.Markup.Should().NotContain("The current secret is hidden");
+    }
+
+    /// <summary>
+    /// Opening the Credentials tab to anybody who may open the client brought the Regenerate
+    /// Secret button to those who may only look, enabled, although regenerating changes the realm.
+    /// The handler refuses them; the button now says so first.
+    /// </summary>
+    [Fact]
+    public async Task Whoever_may_only_look_at_the_realm_is_offered_no_way_to_regenerate_the_secret()
+    {
+        permissions = Holding((TenantFeature.Keycloak, AccessLevel.View));
+
+        IRenderedComponent<IdentityTab> tab = await OpenThePortalClientsCredentialsAsync();
+
+        Button(tab, "Regenerate Secret").HasAttribute("disabled").Should().BeTrue(
+            "regenerating the secret changes the realm, which takes Keycloak: Edit");
     }
 
     // ───────────────────────────── The mail server's domains ─────────────────────────────

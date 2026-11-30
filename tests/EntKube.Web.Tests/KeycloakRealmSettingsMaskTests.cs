@@ -19,6 +19,10 @@ namespace EntKube.Web.Tests;
 /// given: the real password would be overwritten with ten asterisks, and the realm's mail would
 /// stop. So the service, not the page, puts the stored password back in the mask's place: the
 /// secret never has to enter the page to survive a save.</para>
+///
+/// <para>It does so only for the mail server and user the password was stored with. Anybody else's
+/// server would be handed the real password the next time the realm sends mail, so a save that
+/// changes either and keeps the mask is refused.</para>
 /// </summary>
 public sealed class KeycloakRealmSettingsMaskTests : IDisposable
 {
@@ -105,6 +109,69 @@ public sealed class KeycloakRealmSettingsMaskTests : IDisposable
 
         // Assert — Keycloak is handed the password it already stores, not ten asterisks.
         SentSmtpPassword().Should().Be(KeycloakAdminApi.StoredSmtpPassword);
+    }
+
+    /// <summary>
+    /// The same mail server, written the way a person retypes it — another case, a stray space —
+    /// is still the same server, and still gets the password it already has.
+    /// </summary>
+    [Fact]
+    public async Task UpdateRealmSettingsAsync_WithTheMaskAndTheSameServerAndUser_SendsTheStoredPassword()
+    {
+        // Arrange — the host and user as the realm holds them, give or take case and spaces.
+        KeycloakRealmSettings settings = await service.GetRealmSettingsAsync(tenantId, realmId);
+        settings.SmtpHost = " SMTP.Entit.se ";
+        settings.SmtpUser = "noreply ";
+        settings.SmtpPassword = KeycloakService.SecretMask;
+
+        // Act
+        await service.UpdateRealmSettingsAsync(tenantId, realmId, settings);
+
+        // Assert
+        SentSmtpPassword().Should().Be(KeycloakAdminApi.StoredSmtpPassword);
+    }
+
+    /// <summary>
+    /// ⭐ Somebody who may change the realm but not see secrets pointed its mail server at a host
+    /// of their own and left the mask. Putting the stored password back would have handed it to
+    /// that host on the realm's next mail, when Keycloak signs in there. Nothing is sent.
+    /// </summary>
+    [Fact]
+    public async Task UpdateRealmSettingsAsync_WithTheMaskAndAnotherServer_IsRefusedAndSendsNothing()
+    {
+        // Arrange
+        KeycloakRealmSettings settings = await service.GetRealmSettingsAsync(tenantId, realmId);
+        settings.SmtpHost = "smtp.somebody-else.example";
+        settings.SmtpPassword = KeycloakService.SecretMask;
+
+        // Act
+        Func<Task> save = () => service.UpdateRealmSettingsAsync(tenantId, realmId, settings);
+
+        // Assert
+        await save.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("Changing the mail server or its user needs its password entered again.");
+        keycloak.PutBodies.Should().BeEmpty("the realm is not updated at all");
+    }
+
+    /// <summary>
+    /// The same refusal for the same server signed in to as another user: the password is the
+    /// stored user's, and is not handed over under a name somebody else chose.
+    /// </summary>
+    [Fact]
+    public async Task UpdateRealmSettingsAsync_WithTheMaskAndAnotherUser_IsRefusedAndSendsNothing()
+    {
+        // Arrange
+        KeycloakRealmSettings settings = await service.GetRealmSettingsAsync(tenantId, realmId);
+        settings.SmtpUser = "someone-else";
+        settings.SmtpPassword = KeycloakService.SecretMask;
+
+        // Act
+        Func<Task> save = () => service.UpdateRealmSettingsAsync(tenantId, realmId, settings);
+
+        // Assert
+        await save.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("Changing the mail server or its user needs its password entered again.");
+        keycloak.PutBodies.Should().BeEmpty("the realm is not updated at all");
     }
 
     /// <summary>

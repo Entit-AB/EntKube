@@ -4469,7 +4469,24 @@ public class KeycloakService(
 
         if (settings.SmtpAuth && smtpPassword == SecretMask)
         {
-            smtpPassword = await StoredSmtpPasswordAsync(http, realm, token, ct);
+            // The stored password belongs to one mail server and one account on it. Whoever may
+            // change the realm but not see secrets could otherwise point the realm at a server of
+            // their own, leave the mask, and Keycloak would sign in there with the real password
+            // on the very next mail — a current Keycloak too, since it keeps the password it has.
+            // So the password is kept only for the server and user it was stored with, retyped
+            // in another case or with a stray space counting as the same. Moving it anywhere else
+            // takes somebody who knows the password and types it in again.
+            StoredSmtpServer stored = await StoredSmtpServerAsync(http, realm, token, ct);
+
+            bool sameServer = string.Equals(settings.SmtpHost.Trim(), stored.Host.Trim(), StringComparison.OrdinalIgnoreCase);
+            bool sameUser = string.Equals(settings.SmtpUser.Trim(), stored.User.Trim(), StringComparison.Ordinal);
+
+            if (!sameServer || !sameUser)
+            {
+                throw new InvalidOperationException("Changing the mail server or its user needs its password entered again.");
+            }
+
+            smtpPassword = stored.Password;
         }
 
         object smtpServer = string.IsNullOrWhiteSpace(settings.SmtpHost)
@@ -4529,11 +4546,18 @@ public class KeycloakService(
     }
 
     /// <summary>
-    /// The mail server password the realm holds now, as Keycloak returns it: the password itself
-    /// from an older or external Keycloak, the mask from a current one (which takes it back as
-    /// "keep"), or empty when the realm has none.
+    /// The mail server a realm holds now: its host, the user Keycloak signs in as, and the
+    /// password as Keycloak returns it — the password itself from an older or external Keycloak,
+    /// the mask from a current one (which takes it back as "keep"). Each is empty when the realm
+    /// has none.
     /// </summary>
-    private static async Task<string> StoredSmtpPasswordAsync(
+    private sealed record StoredSmtpServer(string Host, string User, string Password);
+
+    /// <summary>
+    /// Reads the mail server the realm holds now, so a save can tell whether the password it
+    /// stands in for still belongs to the server and user the form names.
+    /// </summary>
+    private static async Task<StoredSmtpServer> StoredSmtpServerAsync(
         HttpClient http, KeycloakRealm realm, string token, CancellationToken ct)
     {
         HttpResponseMessage resp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get,
@@ -4546,12 +4570,17 @@ public class KeycloakService(
 
         using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
 
+        // A realm that never had a mail server has no smtpServer at all, or an empty one: then
+        // nothing is stored, and any server the form names is a new one.
         if (doc.RootElement.TryGetProperty("smtpServer", out JsonElement smtp) && smtp.ValueKind == JsonValueKind.Object)
         {
-            return smtp.GetStringOrDefault("password") ?? "";
+            return new StoredSmtpServer(
+                smtp.GetStringOrDefault("host") ?? "",
+                smtp.GetStringOrDefault("user") ?? "",
+                smtp.GetStringOrDefault("password") ?? "");
         }
 
-        return "";
+        return new StoredSmtpServer("", "", "");
     }
 }
 
