@@ -1435,8 +1435,10 @@ else if (section == "components")
                                                     }
                                                     else if (field.Type == FormFieldType.Password)
                                                     {
+                                                        @* A stored password opens empty so its default cannot overwrite it;
+                                                           say that leaving it blank keeps it. *@
                                                         <input type="password" @attributes="FormAutofill.Password" class="form-control form-control-sm"
-                                                               placeholder="@field.Placeholder"
+                                                               placeholder="@(storedPasswordsBlanked.Contains(field.Key) ? "Stored — leave blank to keep" : field.Placeholder)"
                                                                value="@GetEditFormFieldValue(field.Key)"
                                                                @onchange="@(e => OnEditFieldChanged(field.Key, e))" />
                                                     }
@@ -2069,6 +2071,11 @@ else if (section == "components")
     // save (SecretFormFields) — otherwise a save would put the catalog defaults over the real secrets.
     private IReadOnlySet<string> secretFieldsNotLoaded = new HashSet<string>();
 
+    // The edit form's vault-backed passwords that open empty because the vault already holds them
+    // (SecretFormFields.StoredPasswords). An empty box would read as "no password", so the form
+    // tells the person the stored one is kept when they leave it blank.
+    private IReadOnlySet<string> storedPasswordsBlanked = new HashSet<string>();
+
     /// <summary>
     /// True while a component's detail panel is still fetching what its form needs — the vault
     /// values and, above all, the contents of its pickers (Redis endpoints, Keycloak realms, OIDC
@@ -2695,7 +2702,15 @@ else if (section == "components")
             // default over the real password. For a password the vault already holds, the field
             // is emptied instead: an empty secret field means "keep what is stored". A password
             // nothing was stored for keeps its default, so the first save still creates it.
+            //
+            // The question to the vault reads only the names of what it holds: nothing is decrypted,
+            // and all the page keeps is which of its fields to empty, so it is harmless for someone
+            // without Secrets: View.
+            //
+            // Each component starts with no emptied passwords, so the form never carries the
+            // previous component's "stored" hints over to one that has none.
             CatalogEntry? secretCatalog = ResolveCatalog(comp);
+            storedPasswordsBlanked = new HashSet<string>();
 
             if (secretCatalog is not null
                 && secretCatalog.FormFields.Any(f => f.StoreAsSecret && f.Type == FormFieldType.Password))
@@ -2704,7 +2719,9 @@ else if (section == "components")
                     .Select(s => s.Name)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-                foreach (string storedPasswordKey in SecretFormFields.StoredPasswords(secretCatalog.FormFields, storedSecretNames))
+                storedPasswordsBlanked = SecretFormFields.StoredPasswords(secretCatalog.FormFields, storedSecretNames);
+
+                foreach (string storedPasswordKey in storedPasswordsBlanked)
                 {
                     editFormFieldValues[storedPasswordKey] = "";
                 }

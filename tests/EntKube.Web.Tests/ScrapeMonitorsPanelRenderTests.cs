@@ -500,6 +500,10 @@ public sealed class ClusterMonitoringMonitorsPanelTests : BunitContext, IDisposa
             new PromQueryCache(),
             NullLogger<PrometheusService>.Instance));
         Services.AddSingleton(monitors.Object);
+
+        // This is about what the page shows someone who may act on it, so they may do everything.
+        Services.AddSingleton(new ToastService());
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
     }
 
     public new void Dispose()

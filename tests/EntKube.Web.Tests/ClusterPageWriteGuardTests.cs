@@ -335,8 +335,25 @@ public class ClusterPageWriteGuardTests
         string load = MethodOf(Detail, "LoadComponentDetailAsync").Body;
 
         load.Should().MatchRegex(
-            @"InitEditFormFields\(\s*comp\s*\)\s*;[\s\S]*?GetComponentSecretsAsync\([\s\S]*?foreach\s*\(\s*string\s+\w+\s+in\s+SecretFormFields\.StoredPasswords\([^)]*\)\s*\)\s*\{\s*editFormFieldValues\[\w+\]\s*=\s*""""",
+            @"InitEditFormFields\(\s*comp\s*\)\s*;[\s\S]*?GetComponentSecretsAsync\([\s\S]*?storedPasswordsBlanked\s*=\s*SecretFormFields\.StoredPasswords\([\s\S]*?foreach\s*\(\s*string\s+\w+\s+in\s+storedPasswordsBlanked\s*\)\s*\{\s*editFormFieldValues\[\w+\]\s*=\s*""""",
             "every stored password is emptied before the form is shown or saved");
+    }
+
+    [Fact]
+    public void A_stored_password_that_opens_empty_says_it_is_kept()
+    {
+        // Emptying a stored password keeps it safe from its default, but an empty box with no hint
+        // reads as "there is no password". The page remembers which passwords it emptied, starting
+        // afresh for every component it opens, and the edit form's password box says the stored
+        // one is kept when it is left blank.
+        string load = MethodOf(Detail, "LoadComponentDetailAsync").Body;
+
+        load.Should().MatchRegex(@"storedPasswordsBlanked\s*=\s*new\s+HashSet<string>\(\s*\)\s*;[\s\S]*?GetComponentSecretsAsync\(",
+            "a component with no stored password must not inherit the previous component's hints");
+
+        WriteGuardSource.Read(Detail).Should().MatchRegex(
+            @"placeholder=""@\(\s*storedPasswordsBlanked\.Contains\(\s*field\.Key\s*\)\s*\?\s*""Stored — leave blank to keep""\s*:\s*field\.Placeholder\s*\)""\s*value=""@GetEditFormFieldValue\(field\.Key\)""",
+            "the edit form's password box names the stored password it keeps");
     }
 
     [Theory]
