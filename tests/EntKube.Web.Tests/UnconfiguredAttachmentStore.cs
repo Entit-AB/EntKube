@@ -18,4 +18,7 @@ internal sealed class UnconfiguredAttachmentStore : IAttachmentObjectStore
 
     public Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default) =>
         Task.FromResult<Stream?>(null);
+
+    public Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyCollection<Guid>>([]);
 }

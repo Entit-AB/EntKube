@@ -158,7 +158,7 @@
     }
 
     @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0
-         && (plan.ClusterSettings.Count > 0 || plan.OtherTenantsClusterSettings > 0))
+         && (plan.ClusterSettings.Count > 0 || plan.OtherTenantsInWords.Length > 0))
     {
         @* The settings filed against the cluster go with it: left behind, they would point at
            nothing, or apply to every cluster. This tenant's are named; another tenant's are
@@ -170,13 +170,15 @@
         </div>
     }
 
-    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0 && plan.VaultSecretsThatStopSyncing > 0)
+    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0
+         && (plan.VaultSecretsThatStopSyncing > 0 || plan.OtherTenantsVaultSecretsThatStopSyncing > 0))
     {
         @* A vault secret that synced to the cluster would be left syncing to no cluster, which the
-           deployment importer reads as every cluster. Its sync is turned off; the secret stays. *@
+           deployment importer reads as every cluster. Its sync is turned off, whichever tenant's
+           it is; the secret stays. Another tenant's are counted, never named. *@
         <div class="text-muted mt-2" data-test="unregister-vault-secrets">
             <i class="bi bi-info-circle me-1"></i>
-            @VaultSecretsInWords to Kubernetes. They synced to this cluster; the secrets are kept, and can be set to
+            @VaultSecretsInWords. They synced to this cluster; the secrets are kept, and can be set to
             sync to another cluster.
         </div>
     }
@@ -209,18 +211,18 @@
     private EffectivePermissions Held => Permissions ?? EffectivePermissions.Nothing;
 
     /// <summary>
-    /// This tenant's settings by name, and how many another tenant filed: "maintenance window
-    /// "Patch night", and 1 of another tenant".
+    /// This tenant's settings by name, and what happens to another tenant's: "maintenance window
+    /// "Patch night", and 1 of another tenant removed; 1 of their RUM sites stays, unlinked".
     /// </summary>
     private string SettingsInWords
     {
         get
         {
             List<string> parts = [.. plan!.ClusterSettings];
+            string others = plan.OtherTenantsInWords;
 
-            if (plan.OtherTenantsClusterSettings > 0)
+            if (others.Length > 0)
             {
-                string others = $"{plan.OtherTenantsClusterSettings} of another tenant";
                 parts.Add(parts.Count == 0 ? others : $"and {others}");
             }
 
@@ -228,10 +230,32 @@
         }
     }
 
-    /// <summary>"1 vault secret stops syncing", "3 vault secrets stop syncing".</summary>
-    private string VaultSecretsInWords => plan!.VaultSecretsThatStopSyncing == 1
-        ? "1 vault secret stops syncing"
-        : $"{plan.VaultSecretsThatStopSyncing} vault secrets stop syncing";
+    /// <summary>
+    /// "1 vault secret stops syncing to Kubernetes", "3 vault secrets stop syncing to Kubernetes,
+    /// and 2 of another tenant" — or, when none of this tenant's do, "2 vault secrets of another
+    /// tenant stop syncing to Kubernetes".
+    /// </summary>
+    private string VaultSecretsInWords
+    {
+        get
+        {
+            int ours = plan!.VaultSecretsThatStopSyncing;
+            int others = plan.OtherTenantsVaultSecretsThatStopSyncing;
+
+            if (ours == 0)
+            {
+                return others == 1
+                    ? "1 vault secret of another tenant stops syncing to Kubernetes"
+                    : $"{others} vault secrets of another tenant stop syncing to Kubernetes";
+            }
+
+            string words = ours == 1
+                ? "1 vault secret stops syncing to Kubernetes"
+                : $"{ours} vault secrets stop syncing to Kubernetes";
+
+            return others > 0 ? $"{words}, and {others} of another tenant" : words;
+        }
+    }
 
     /// <summary>Making EntKube forget a cluster — its kubeconfig and components — is the cluster's Manage.</summary>
     private bool MayUnregister => Held.Allows(TenantFeature.Clusters, AccessLevel.Manage);

@@ -783,6 +783,64 @@ public class TicketMoveTests : IDisposable
         (await attachments.ForTicketAsync(ours, ticket.Id)).Should().BeEmpty();
     }
 
+    /// <summary>
+    /// The portal's download admits a file by whose ticket it is, as the agents' does: after a
+    /// move, the ticket's new customer is admitted to the screenshot they mailed in, and the
+    /// customer it left is not — though the file's row still carries the tenant it arrived at.
+    ///
+    /// <para>This pins the service's rule only. The store here hands out bytes to whoever it is
+    /// asked for; the real one resolves the storage link through the asking tenant, and the bytes
+    /// stay behind the source tenant's link — so in production the destination is admitted and
+    /// still gets nothing. What matters here is that the tenant it left gets nothing either.</para>
+    /// </summary>
+    [Fact]
+    public async Task OpenForCustomerAsync_AfterAMoveToAnotherTenant_AdmitsTheNewCustomerAndRefusesTheOld()
+    {
+        Ticket ticket = await Reported();
+        InboundMailMessage reported = new()
+        {
+            Id = Guid.NewGuid(), TenantId = ours, MessageId = Guid.NewGuid().ToString("N"),
+            FromAddress = Reporter, Subject = "Remissen svarar inte", TicketId = ticket.Id,
+        };
+        db.InboundMailMessages.Add(reported);
+        Guid mailAttachmentId = Guid.NewGuid();
+        db.TicketAttachments.Add(new TicketAttachment
+        {
+            Id = mailAttachmentId, TenantId = ours, InboundMailMessageId = reported.Id, FileName = "screenshot.png",
+            Source = AttachmentSource.Mail, CustomerVisible = true, Stored = true,
+            StorageLinkId = Guid.NewGuid(), ObjectKey = $"support-attachments/{ours:N}/screenshot",
+        });
+        await db.SaveChangesAsync();
+
+        TicketAttachmentService attachments = new(new TestDbContextFactory(connection), new AnyoneMayReadStore());
+
+        // Before the move it is our customer's, as a control for the refusal below.
+        (await attachments.OpenForCustomerAsync(ours, ourCustomer, mailAttachmentId)).Should().NotBeNull();
+
+        await tickets.MoveAsync(ours, ticket.Id, theirCustomer, theirApp, "nils", "Deras applikation.", Tue(11));
+
+        (await attachments.OpenForCustomerAsync(theirs, theirCustomer, mailAttachmentId)).Should().NotBeNull();
+        (await attachments.OpenForCustomerAsync(ours, ourCustomer, mailAttachmentId)).Should().BeNull();
+    }
+
+    /// <summary>
+    /// A store that hands out a few bytes for any key, to whichever tenant asks — so a refusal is
+    /// the service's own, never the store's.
+    /// </summary>
+    private sealed class AnyoneMayReadStore : IAttachmentObjectStore
+    {
+        public Task<string?> WhyUnavailableAsync(Guid tenantId, CancellationToken ct = default) => Task.FromResult<string?>(null);
+
+        public Task<Guid> PutAsync(Guid tenantId, string key, Stream content, string contentType, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Nothing is stored in this test.");
+
+        public Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default) =>
+            Task.FromResult<Stream?>(new MemoryStream([1, 2, 3]));
+
+        public Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyCollection<Guid>>([]);
+    }
+
     /// <summary>The queue reads describe what was worked and when it is due.</summary>
     [Fact]
     public async Task Another_tenants_queue_is_not_readable()

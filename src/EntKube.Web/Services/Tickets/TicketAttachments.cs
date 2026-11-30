@@ -20,6 +20,12 @@ public interface IAttachmentObjectStore
 
     /// <summary>The bytes, or null when the object is gone.</summary>
     Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default);
+
+    /// <summary>
+    /// The storage links this tenant's reads can reach: its own. A file kept behind any other
+    /// link opens to nothing for this tenant.
+    /// </summary>
+    Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -95,6 +101,13 @@ public sealed class S3AttachmentObjectStore(
         }
     }
 
+    public async Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        // The same lookup OpenAsync makes: the tenant's own links, and only those.
+        List<StorageLink> links = await storage.GetStorageLinksAsync(tenantId, ct: ct);
+        return [.. links.Select(l => l.Id)];
+    }
+
     /// <summary>
     /// The link to use: the one an attachment was stored with, or the tenant's current setting.
     /// Always one of the tenant's own links — looked up through the tenant, never by id alone.
@@ -137,7 +150,15 @@ public sealed record IncomingAttachment(string FileName, string? ContentType, Fu
 /// <summary>An attachment as a ticket shows it.</summary>
 public readonly record struct AttachmentView(
     Guid Id, string FileName, string ContentType, long Size, bool Stored, string? Problem,
-    AttachmentSource Source, bool CustomerVisible, DateTime CreatedAt, string? CreatedBy, Guid? TicketEventId);
+    AttachmentSource Source, bool CustomerVisible, DateTime CreatedAt, string? CreatedBy, Guid? TicketEventId)
+{
+    /// <summary>
+    /// The file was kept, but behind a storage link the asking tenant cannot reach — a ticket
+    /// moved here from another tenant leaves its bytes with the tenant it came from. Listed, so
+    /// nobody believes it is missing; never offered to open or to attach.
+    /// </summary>
+    public bool KeptElsewhere { get; init; }
+}
 
 /// <summary>
 /// Attachments on tickets: kept in the tenant's bucket, recorded even when they could not be,
@@ -410,6 +431,11 @@ public class TicketAttachmentService(IDbContextFactory<SupportDbContext> dbFacto
     /// reporter's screenshot from the tenant the ticket now lives in. The caller's tenant must own
     /// the ticket: a tenant that does not lists nothing, whichever tenant each file carries, and
     /// that includes the tenant a ticket moved away from.</para>
+    ///
+    /// <para>Admitting a file is not reaching its bytes. A moved ticket's files stay behind the
+    /// storage link of the tenant they came from, which this tenant's reads cannot reach; each
+    /// such file comes back marked <see cref="AttachmentView.KeptElsewhere"/>, so the ticket screen
+    /// lists it without offering to open or attach it.</para>
     /// </summary>
     public async Task<List<AttachmentView>> ForTicketAsync(Guid tenantId, Guid ticketId, CancellationToken ct = default)
     {
@@ -438,7 +464,16 @@ public class TicketAttachmentService(IDbContextFactory<SupportDbContext> dbFacto
             .OrderBy(a => a.CreatedAt)
             .ToListAsync(ct);
 
-        return [.. rows.Select(View)];
+        // Which of the kept files this tenant can actually open: those behind one of its own
+        // storage links. The store is asked only when there is a kept file to ask about.
+        IReadOnlyCollection<Guid> reachable = rows.Any(r => r.Stored)
+            ? await store.ReachableLinksAsync(tenantId, ct)
+            : [];
+
+        return [.. rows.Select(r => View(r) with
+        {
+            KeptElsewhere = r.Stored && r.StorageLinkId is Guid link && !reachable.Contains(link),
+        })];
     }
 
     /// <summary>
@@ -448,8 +483,8 @@ public class TicketAttachmentService(IDbContextFactory<SupportDbContext> dbFacto
     ///
     /// <para>The bytes are fetched through the ASKING tenant's storage: the store resolves a link
     /// only through the tenant that asks. A file whose ticket moved here from another tenant was
-    /// stored behind that tenant's link, so it is listed here and opens to nothing — the bytes
-    /// never cross tenants.</para>
+    /// stored behind that tenant's link, so it is listed here as kept elsewhere and opens to
+    /// nothing — the bytes never cross tenants.</para>
     /// </summary>
     public async Task<(AttachmentView Meta, Stream Content)?> OpenAsync(Guid tenantId, Guid attachmentId, CancellationToken ct = default)
     {

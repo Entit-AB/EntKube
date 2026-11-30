@@ -740,6 +740,39 @@ public class ClusterUnregisterTests : IDisposable
         plan.OtherTenantsClusterSettings.Should().Be(2);
     }
 
+    /// <summary>
+    /// Another tenant's RUM site linked to this cluster is not removed: like ours, it stays and
+    /// only loses its link. So it is not counted with another tenant's settings that go — the
+    /// plan counts it on its own, and the audit text says which is which.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithAnotherTenantsRumSiteForIt_CountsItAsUnlinkedNotRemoved()
+    {
+        await SeedAnotherTenantsWindowAndRumSiteAsync();
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.OtherTenantsClusterSettings.Should().Be(1, "only their maintenance window goes");
+        plan.OtherTenantsRumSitesUnlinked.Should().Be(1);
+        plan.OtherTenantsInWords.Should().Be("1 of another tenant removed; 1 of their RUM sites stays, unlinked");
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WithAnotherTenantsRumSiteForIt_KeepsItUnlinkedAndSaysSoInTheAuditText()
+    {
+        Guid theirSite = await SeedAnotherTenantsWindowAndRumSiteAsync();
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.RumSites.AsNoTracking().SingleAsync(s => s.Id == theirSite)).ClusterId.Should().BeNull();
+
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain("(and 1 of another tenant removed; 1 of their RUM sites stays, unlinked)");
+    }
+
     // ── Settings filed against the cluster by id alone ────────────────────────
 
     /// <summary>
@@ -893,6 +926,122 @@ public class ClusterUnregisterTests : IDisposable
 
         AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
         unregistered.Details.Should().Contain("Vault secrets that stop syncing to Kubernetes: 1");
+    }
+
+    /// <summary>
+    /// The sync is turned off for whichever tenant's secret synced to the cluster, so another
+    /// tenant's secret stops syncing too. That is said, as a count — as every other effect on
+    /// another tenant is — in the plan and in the audit text.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WithAnotherTenantsVaultSecretsSyncingToIt_CountsThemSeparately()
+    {
+        await SeedSyncingVaultSecretAsync(clusterId, "journal-db");
+        Guid theirTenant = await SeedBareTenantAsync();
+        await SeedSyncingVaultSecretAsync(clusterId, "their-db", theirTenant);
+        await SeedSyncingVaultSecretAsync(clusterId, "their-smtp", theirTenant);
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.VaultSecretsThatStopSyncing.Should().Be(1);
+        plan.OtherTenantsVaultSecretsThatStopSyncing.Should().Be(2);
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.Details.Should().Contain("Vault secrets that stop syncing to Kubernetes: 1 (and 2 of another tenant)");
+    }
+
+    // ── Blueprint rollouts that were still to reach it ────────────────────────
+
+    /// <summary>
+    /// A blueprint rollout updates its clusters one at a time, and a target names its cluster by
+    /// id alone. A target still waiting its turn on this cluster would, once the cluster is gone,
+    /// fail to start — and a failed start fails the whole rollout, for no reason anybody could see.
+    /// So the unregister skips it, the way cancelling a rollout skips what it had not reached, and
+    /// the plan says so. A target that already ran is history and stays as it was.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_WithAPendingRolloutTargetOnIt_SaysItIsSkipped()
+    {
+        await SeedRolloutAsync(
+            (otherClusterId, RolloutTargetStatus.Succeeded),
+            (clusterId, RolloutTargetStatus.Pending));
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan!.ClusterSettings.Should().Contain("rollout of blueprint \"Platform\" (its pending step for this cluster is skipped)");
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WithAPendingRolloutTargetOnIt_SkipsItAndTheRolloutAdvancesToTheNextCluster()
+    {
+        Guid thirdClusterId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.KubernetesClusters.Add(new KubernetesCluster
+            {
+                Id = thirdClusterId, TenantId = tenantId, EnvironmentId = envId, Name = "prod-c", ApiServerUrl = "https://c.example.invalid",
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        // The first cluster is done and the rollout waits for someone to promote it; this cluster
+        // is next, and a third after it.
+        (Guid rolloutId, List<Guid> targetIds) = await SeedRolloutAsync(
+            (otherClusterId, RolloutTargetStatus.Succeeded),
+            (clusterId, RolloutTargetStatus.Pending),
+            (thirdClusterId, RolloutTargetStatus.Pending));
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using (ApplicationDbContext check = db.CreateContext())
+        {
+            BlueprintRolloutTarget skipped = await check.BlueprintRolloutTargets.AsNoTracking().SingleAsync(t => t.Id == targetIds[1]);
+            skipped.Status.Should().Be(RolloutTargetStatus.Skipped);
+            skipped.FinishedAt.Should().NotBeNull();
+            (await check.BlueprintRolloutTargets.AsNoTracking().SingleAsync(t => t.Id == targetIds[0]))
+                .Status.Should().Be(RolloutTargetStatus.Succeeded, "a target that ran is history");
+        }
+
+        // Promoting it now starts the third cluster, rather than failing on the one that is gone.
+        Func<Task> promote = () => new ClusterBlueprintService(db.Factory).StartNextTargetAsync(tenantId, rolloutId);
+
+        await promote.Should().NotThrowAsync();
+
+        await using ApplicationDbContext after = db.CreateContext();
+        (await after.BlueprintRollouts.AsNoTracking().SingleAsync(r => r.Id == rolloutId)).Status.Should().Be(RolloutStatus.InProgress);
+        (await after.BlueprintRolloutTargets.AsNoTracking().SingleAsync(t => t.Id == targetIds[2])).Status.Should().Be(RolloutTargetStatus.Running);
+    }
+
+    /// <summary>
+    /// When the skipped target was the last one left, nothing would ever promote the rollout
+    /// again — it would stay "in progress" and refuse every new rollout of the blueprint. It is
+    /// finished instead: completed, with the skipped target saying what happened to that cluster.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenTheRolloutsLastPendingTargetIsOnIt_FinishesTheRollout()
+    {
+        (Guid rolloutId, _) = await SeedRolloutAsync(
+            (otherClusterId, RolloutTargetStatus.Succeeded),
+            (clusterId, RolloutTargetStatus.Pending));
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await new ClusterBlueprintService(db.Factory).StartNextTargetAsync(tenantId, rolloutId);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        BlueprintRollout rollout = await check.BlueprintRollouts.AsNoTracking().SingleAsync(r => r.Id == rolloutId);
+        rollout.Status.Should().Be(RolloutStatus.Completed);
+        rollout.FinishedAt.Should().NotBeNull();
     }
 
     // ── Components elsewhere that use a database here ─────────────────────────
@@ -1254,15 +1403,19 @@ public class ClusterUnregisterTests : IDisposable
         return new ClusterScopedSettings(probe.Id, objective.Id, rule.Id, checkRule.Id, site.Id, mesh.Id, bundle.Id, distribution.Id);
     }
 
-    /// <summary>A vault secret of this tenant's that syncs to a cluster as a Kubernetes Secret.</summary>
-    private async Task<Guid> SeedSyncingVaultSecretAsync(Guid toCluster, string secretName)
+    /// <summary>
+    /// A vault secret that syncs to a cluster as a Kubernetes Secret: this tenant's, unless
+    /// <paramref name="owner"/> names another.
+    /// </summary>
+    private async Task<Guid> SeedSyncingVaultSecretAsync(Guid toCluster, string secretName, Guid? owner = null)
     {
+        Guid whose = owner ?? tenantId;
         await using ApplicationDbContext ctx = db.CreateContext();
-        SecretVault? vault = await ctx.SecretVaults.FirstOrDefaultAsync(v => v.TenantId == tenantId);
+        SecretVault? vault = await ctx.SecretVaults.FirstOrDefaultAsync(v => v.TenantId == whose);
 
         if (vault is null)
         {
-            vault = new SecretVault { Id = Guid.NewGuid(), TenantId = tenantId, EncryptedDataKey = [1, 2, 3], Nonce = new byte[12] };
+            vault = new SecretVault { Id = Guid.NewGuid(), TenantId = whose, EncryptedDataKey = [1, 2, 3], Nonce = new byte[12] };
             ctx.SecretVaults.Add(vault);
             await ctx.SaveChangesAsync();
         }
@@ -1275,6 +1428,67 @@ public class ClusterUnregisterTests : IDisposable
         ctx.VaultSecrets.Add(secret);
         await ctx.SaveChangesAsync();
         return secret.Id;
+    }
+
+    /// <summary>
+    /// Another tenant with a maintenance window for this cluster — which goes with it — and a RUM
+    /// site linked to it, which stays. Returns the RUM site.
+    /// </summary>
+    private async Task<Guid> SeedAnotherTenantsWindowAndRumSiteAsync()
+    {
+        Guid theirTenant = await SeedBareTenantAsync();
+        Guid siteId = Guid.NewGuid();
+
+        await using ApplicationDbContext ctx = db.CreateContext();
+        ctx.MaintenanceWindows.Add(new MaintenanceWindow
+        {
+            Id = Guid.NewGuid(), TenantId = theirTenant, ClusterId = clusterId, Title = "Their patch night",
+            StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "them",
+        });
+        ctx.RumSites.Add(new RumSite { Id = siteId, TenantId = theirTenant, ClusterId = clusterId, Name = "Their shop", PublicKey = Guid.NewGuid().ToString("N") });
+        await ctx.SaveChangesAsync();
+        return siteId;
+    }
+
+    /// <summary>
+    /// A rollout of this tenant's blueprint "Platform" (one step) that is under way and waits to
+    /// be promoted, with one target per cluster given, in that order and in the given state.
+    /// </summary>
+    private async Task<(Guid RolloutId, List<Guid> TargetIds)> SeedRolloutAsync(params (Guid Cluster, RolloutTargetStatus Status)[] targets)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        ClusterBlueprint blueprint = new() { Id = Guid.NewGuid(), TenantId = tenantId, Name = "Platform" };
+        ctx.ClusterBlueprints.Add(blueprint);
+        ctx.BlueprintSteps.Add(new BlueprintStep
+        {
+            Id = Guid.NewGuid(), BlueprintId = blueprint.Id, Order = 0,
+            StepType = BlueprintStepType.Component, Key = "cert-manager", Name = "cert-manager",
+        });
+
+        BlueprintRollout rollout = new()
+        {
+            Id = Guid.NewGuid(), BlueprintId = blueprint.Id, BlueprintName = blueprint.Name,
+            Status = RolloutStatus.InProgress, AutoAdvance = false, TriggeredBy = "ops@entit.se",
+        };
+        ctx.BlueprintRollouts.Add(rollout);
+
+        List<Guid> targetIds = [];
+        int order = 0;
+
+        foreach ((Guid cluster, RolloutTargetStatus status) in targets)
+        {
+            BlueprintRolloutTarget target = new()
+            {
+                Id = Guid.NewGuid(), RolloutId = rollout.Id, ClusterId = cluster, ClusterName = cluster.ToString(),
+                Order = order++, Status = status,
+                FinishedAt = status == RolloutTargetStatus.Succeeded ? DateTime.UtcNow.AddHours(-1) : null,
+            };
+            ctx.BlueprintRolloutTargets.Add(target);
+            targetIds.Add(target.Id);
+        }
+
+        await ctx.SaveChangesAsync();
+        return (rollout.Id, targetIds);
     }
 
     /// <summary>A CloudNativePG cluster on a Kubernetes cluster, with one database in it.</summary>

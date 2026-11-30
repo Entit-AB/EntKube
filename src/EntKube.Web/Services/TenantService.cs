@@ -1120,9 +1120,17 @@ public class TenantService(
         // This tenant's settings by name, another tenant's as a count — the same rule as the dialog.
         string settings = plan.ClusterSettings.Count == 0 ? "none" : string.Join("; ", plan.ClusterSettings);
 
-        if (plan.OtherTenantsClusterSettings > 0)
+        if (plan.OtherTenantsInWords.Length > 0)
         {
-            settings += $" (and {plan.OtherTenantsClusterSettings} of another tenant)";
+            settings += $" (and {plan.OtherTenantsInWords})";
+        }
+
+        // The vault secrets that stop syncing: this tenant's, and another tenant's as a count.
+        string vaultSecrets = plan.VaultSecretsThatStopSyncing.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        if (plan.OtherTenantsVaultSecretsThatStopSyncing > 0)
+        {
+            vaultSecrets += $" (and {plan.OtherTenantsVaultSecretsThatStopSyncing} of another tenant)";
         }
 
         // The column holds a thousand characters; a cluster with many deployments says less
@@ -1131,7 +1139,7 @@ public class TenantService(
             $"Cluster {clusterId} of tenant {tenantId} unregistered; nothing on the cluster was touched. " +
             $"Deployment records removed: {deployments}. Links of apps removed: {links}. " +
             $"Settings for the cluster removed: {settings}. " +
-            $"Vault secrets that stop syncing to Kubernetes: {plan.VaultSecretsThatStopSyncing}.",
+            $"Vault secrets that stop syncing to Kubernetes: {vaultSecrets}.",
             AuditDetailsLength);
     }
 
@@ -1308,22 +1316,27 @@ public class TenantService(
         }
 
         // The settings filed against this cluster, which go with it rather than outliving it.
-        // This tenant's are named; another tenant's are only counted.
-        (List<string> settings, int othersSettings) = await FindClusterSettingsAsync(db, tenantId, clusterId, ct);
+        // This tenant's are named; another tenant's are only counted — those that go apart from
+        // their RUM sites, which stay and only lose the link.
+        ClusterSettingsFound settings = await FindClusterSettingsAsync(db, tenantId, clusterId, ct);
 
-        // The vault secrets of this tenant that sync to the cluster. Their sync is turned off
-        // rather than left without a target, and the person is told how many.
-        int vaultSecretsThatStopSyncing = await db.VaultSecrets
-            .CountAsync(s => s.Vault.TenantId == tenantId
-                             && s.SyncToKubernetes
-                             && s.KubernetesClusterId == clusterId
-                             && s.OwnerClusterId != clusterId, ct);
+        // The vault secrets that sync to the cluster. Their sync is turned off rather than left
+        // without a target, whichever tenant's they are, and the person is told how many: this
+        // tenant's, and another tenant's as a separate count.
+        List<Guid> syncingOwners = await db.VaultSecrets
+            .Where(s => s.SyncToKubernetes
+                        && s.KubernetesClusterId == clusterId
+                        && s.OwnerClusterId != clusterId)
+            .Select(s => s.Vault.TenantId)
+            .ToListAsync(ct);
 
         ClusterUnregisterPlan plan = new(deployments, blockers, links)
         {
-            ClusterSettings = settings,
-            OtherTenantsClusterSettings = othersSettings,
-            VaultSecretsThatStopSyncing = vaultSecretsThatStopSyncing,
+            ClusterSettings = settings.Ours,
+            OtherTenantsClusterSettings = settings.OthersRemoved,
+            OtherTenantsRumSitesUnlinked = settings.OthersRumSitesUnlinked,
+            VaultSecretsThatStopSyncing = syncingOwners.Count(owner => owner == tenantId),
+            OtherTenantsVaultSecretsThatStopSyncing = syncingOwners.Count(owner => owner != tenantId),
         };
         return new PlanReading(plan, historicalGrantIds);
     }
@@ -1348,8 +1361,12 @@ public class TenantService(
     ///
     /// <para>A rule that a check or an objective keeps for itself goes with its owner and is not
     /// listed twice.</para>
+    ///
+    /// <para>And a blueprint rollout of this tenant's that has yet to reach the cluster: its
+    /// pending step for it is skipped, so the rollout carries on with the clusters that remain
+    /// rather than failing on one that is gone.</para>
     /// </summary>
-    private static async Task<(List<string> Ours, int Others)> FindClusterSettingsAsync(
+    private static async Task<ClusterSettingsFound> FindClusterSettingsAsync(
         ApplicationDbContext db, Guid tenantId, Guid clusterId, CancellationToken ct)
     {
         List<NamedFor> found = [];
@@ -1379,11 +1396,6 @@ public class TenantService(
             .OrderBy(r => r.Name)
             .Select(r => new NamedFor(r.TenantId, "telemetry alert rule \"" + r.Name + "\""))
             .ToListAsync(ct));
-        found.AddRange(await db.RumSites
-            .Where(s => s.ClusterId == clusterId)
-            .OrderBy(s => s.Name)
-            .Select(s => new NamedFor(s.TenantId, "RUM site \"" + s.Name + "\" (kept, without its link to this cluster)"))
-            .ToListAsync(ct));
         found.AddRange(await db.MeshMtlsPolicies
             .Where(p => p.ClusterId == clusterId)
             .OrderBy(p => p.Namespace)
@@ -1401,10 +1413,38 @@ public class TenantService(
             .ToListAsync(ct));
 
         List<string> ours = [.. found.Where(f => f.TenantId == tenantId).Select(f => f.Name)];
-        int others = found.Count(f => f.TenantId != tenantId);
+        int othersRemoved = found.Count(f => f.TenantId != tenantId);
 
-        return (ours, others);
+        // RUM sites stay and only lose their link, so another tenant's are counted apart from
+        // what of theirs is removed. This tenant's are named with what happens to them.
+        List<NamedFor> rumSites = await db.RumSites
+            .Where(s => s.ClusterId == clusterId)
+            .OrderBy(s => s.Name)
+            .Select(s => new NamedFor(s.TenantId, "RUM site \"" + s.Name + "\" (kept, without its link to this cluster)"))
+            .ToListAsync(ct);
+        ours.AddRange(rumSites.Where(r => r.TenantId == tenantId).Select(r => r.Name));
+        int othersRumSites = rumSites.Count(r => r.TenantId != tenantId);
+
+        // The rollouts still to reach the cluster. A rollout only ever targets its own tenant's
+        // clusters, so these are this tenant's; they are named, not removed — their step for this
+        // cluster is skipped.
+        ours.AddRange(await db.BlueprintRolloutTargets
+            .Where(t => t.ClusterId == clusterId
+                        && t.Status == RolloutTargetStatus.Pending
+                        && t.Rollout.Status == RolloutStatus.InProgress
+                        && t.Rollout.Blueprint.TenantId == tenantId)
+            .OrderBy(t => t.Rollout.CreatedAt)
+            .Select(t => "rollout of blueprint \"" + t.Rollout.BlueprintName + "\" (its pending step for this cluster is skipped)")
+            .ToListAsync(ct));
+
+        return new ClusterSettingsFound(ours, othersRemoved, othersRumSites);
     }
+
+    /// <summary>
+    /// The settings filed against a cluster: this tenant's in words, how many of another tenant's
+    /// go with it, and how many of another tenant's RUM sites stay and lose their link.
+    /// </summary>
+    private sealed record ClusterSettingsFound(List<string> Ours, int OthersRemoved, int OthersRumSitesUnlinked);
 
     /// <summary>A Keycloak or Harbor whose data lives in a database on the cluster, and whose it is.</summary>
     private sealed record DatabaseUseElsewhere(string Kind, Guid OwnerTenantId, Guid? ComponentId, string? DisplayName, string DatabaseName);
@@ -1650,7 +1690,8 @@ public class TenantService(
     ///
     /// <para>And the settings filed against the cluster go with it, whichever tenant wrote them
     /// (see <see cref="FindClusterSettingsAsync"/> for each kind and why); a RUM site only loses
-    /// its link, and a vault secret that synced to the cluster stops syncing.</para>
+    /// its link, a vault secret that synced to the cluster stops syncing, and a blueprint
+    /// rollout's step still waiting for the cluster is skipped.</para>
     /// </summary>
     private static async Task ClearClusterReferencesAsync(
         ApplicationDbContext db, IQueryable<Guid> clusterIds, IReadOnlyCollection<Guid> clusterComponentIds, CancellationToken ct)
@@ -1733,6 +1774,35 @@ public class TenantService(
             .Where(d => d.ClusterId != null && clusterIds.Contains(d.ClusterId.Value))
             .ExecuteDeleteAsync(ct);
 
+        // The blueprint rollouts still to reach the cluster. A target names its cluster by id
+        // alone; left pending, it would fail to start once its turn came, and a failed start
+        // fails the whole rollout. So its step for this cluster is skipped — as cancelling a
+        // rollout skips what it had not reached — and a target that already ran stays as it was,
+        // as history.
+        DateTime now = DateTime.UtcNow;
+        List<Guid> rolloutIds = await db.BlueprintRolloutTargets
+            .Where(t => clusterIds.Contains(t.ClusterId) && t.Status == RolloutTargetStatus.Pending)
+            .Select(t => t.RolloutId)
+            .Distinct()
+            .ToListAsync(ct);
+
+        await db.BlueprintRolloutTargets
+            .Where(t => clusterIds.Contains(t.ClusterId) && t.Status == RolloutTargetStatus.Pending)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(t => t.Status, RolloutTargetStatus.Skipped)
+                .SetProperty(t => t.FinishedAt, (DateTime?)now), ct);
+
+        // A rollout whose skipped target was the last one left would never be promoted again,
+        // and an unfinished rollout refuses every new one of its blueprint. With nothing pending
+        // and nothing running, it is finished: completed, its skipped target saying why.
+        await db.BlueprintRollouts
+            .Where(r => rolloutIds.Contains(r.Id)
+                        && r.Status == RolloutStatus.InProgress
+                        && !r.Targets.Any(t => t.Status == RolloutTargetStatus.Pending || t.Status == RolloutTargetStatus.Running))
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(r => r.Status, RolloutStatus.Completed)
+                .SetProperty(r => r.FinishedAt, (DateTime?)now), ct);
+
         // The vault secrets that sync to the cluster as a Kubernetes Secret. The database would
         // clear their cluster and leave them syncing, and to the deployment importer a syncing
         // secret with no cluster is one synced to every cluster — it would take a live Secret of
@@ -1808,19 +1878,58 @@ public sealed record ClusterUnregisterPlan(
     /// This tenant's settings filed against the cluster that go with it, in words: maintenance
     /// windows, alert routing rules, synthetic checks, objectives, telemetry alert rules, mesh
     /// mTLS postures, trust bundles, certificate distributions — and RUM sites, which stay but
-    /// lose their link. Not confirmed one by one: they are the cluster's own, and left behind
-    /// they would point at nothing, or apply to every cluster.
+    /// lose their link, and blueprint rollouts whose step for the cluster is skipped. Not
+    /// confirmed one by one: they are the cluster's own, and left behind they would point at
+    /// nothing, or apply to every cluster.
     /// </summary>
     public IReadOnlyList<string> ClusterSettings { get; init; } = [];
 
     /// <summary>
-    /// How many such settings another tenant filed against this cluster. They go too; their
-    /// names are that tenant's business, so they are only counted.
+    /// How many such settings another tenant filed against this cluster, apart from RUM sites.
+    /// They go too; their names are that tenant's business, so they are only counted.
     /// </summary>
     public int OtherTenantsClusterSettings { get; init; }
 
     /// <summary>How many of this tenant's vault secrets sync to the cluster, and stop syncing when it goes.</summary>
     public int VaultSecretsThatStopSyncing { get; init; }
+
+    /// <summary>How many of another tenant's RUM sites are linked to the cluster; they stay, and lose the link.</summary>
+    public int OtherTenantsRumSitesUnlinked { get; init; }
+
+    /// <summary>How many of another tenant's vault secrets sync to the cluster, and stop syncing when it goes.</summary>
+    public int OtherTenantsVaultSecretsThatStopSyncing { get; init; }
+
+    /// <summary>
+    /// What happens to another tenant's settings, in words, or empty when there are none: "2 of
+    /// another tenant removed; 1 of their RUM sites stays, unlinked". The dialog and the audit
+    /// text both say it this way.
+    /// </summary>
+    public string OtherTenantsInWords
+    {
+        get
+        {
+            int removed = OtherTenantsClusterSettings;
+            int unlinked = OtherTenantsRumSitesUnlinked;
+            string stays = unlinked == 1 ? "stays" : "stay";
+
+            if (removed > 0 && unlinked > 0)
+            {
+                return $"{removed} of another tenant removed; {unlinked} of their RUM sites {stays}, unlinked";
+            }
+
+            if (removed > 0)
+            {
+                return $"{removed} of another tenant removed";
+            }
+
+            if (unlinked > 0)
+            {
+                return $"{unlinked} RUM {(unlinked == 1 ? "site" : "sites")} of another tenant {stays}, unlinked";
+            }
+
+            return "";
+        }
+    }
 }
 
 /// <summary>

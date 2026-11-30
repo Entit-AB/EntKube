@@ -427,6 +427,46 @@ public class ClusterUnregisterConfirmRenderTests : BunitContext, IDisposable
         cut.Find("[data-test=unregister-vault-secrets]").TextContent.Should().Contain("1 vault secret stops syncing to Kubernetes");
     }
 
+    /// <summary>
+    /// Another tenant's RUM site is not removed, so it is not counted with what is: the dialog
+    /// says how many of theirs go and how many of their RUM sites stay, unlinked. And another
+    /// tenant's vault secret that synced to the cluster stops syncing too, which the vault note
+    /// counts — even when none of this tenant's do.
+    /// </summary>
+    [Fact]
+    public void ClusterUnregisterConfirm_WithAnotherTenantsRumSiteAndVaultSecret_CountsWhatHappensToThem()
+    {
+        using (ApplicationDbContext ctx = testDb.CreateContext())
+        {
+            Guid theirTenant = Guid.NewGuid();
+            ctx.Tenants.Add(new Tenant { Id = theirTenant, Name = "Annan", Slug = $"annan-{theirTenant:N}" });
+            ctx.MaintenanceWindows.Add(new MaintenanceWindow
+            {
+                Id = Guid.NewGuid(), TenantId = theirTenant, ClusterId = clusterId, Title = "Their patch night",
+                StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(2), CreatedBy = "them",
+            });
+            ctx.RumSites.Add(new RumSite { Id = Guid.NewGuid(), TenantId = theirTenant, ClusterId = clusterId, Name = "Their shop", PublicKey = Guid.NewGuid().ToString("N") });
+            SecretVault vault = new() { Id = Guid.NewGuid(), TenantId = theirTenant, EncryptedDataKey = [1, 2, 3], Nonce = new byte[12] };
+            ctx.SecretVaults.Add(vault);
+            ctx.SaveChanges();
+
+            ctx.VaultSecrets.Add(new VaultSecret
+            {
+                Id = Guid.NewGuid(), VaultId = vault.Id, Name = "their-db", EncryptedValue = [4, 5, 6], Nonce = new byte[12],
+                SyncToKubernetes = true, KubernetesClusterId = clusterId, KubernetesSecretName = "their-db", KubernetesNamespace = "theirs",
+            });
+            ctx.SaveChanges();
+        }
+
+        IRenderedComponent<ClusterUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => { });
+
+        IElement settings = cut.WaitForElement("[data-test=unregister-cluster-settings]");
+        settings.TextContent.Should().Contain("1 of another tenant removed; 1 of their RUM sites stays, unlinked")
+            .And.NotContain("Their shop");
+        cut.Find("[data-test=unregister-vault-secrets]").TextContent
+            .Should().Contain("1 vault secret of another tenant stops syncing to Kubernetes");
+    }
+
     private sealed class SignedInAs(string name) : AuthenticationStateProvider
     {
         public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
