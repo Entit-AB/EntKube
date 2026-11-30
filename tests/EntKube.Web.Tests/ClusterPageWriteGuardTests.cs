@@ -214,11 +214,16 @@ public class ClusterPageWriteGuardTests
         // Revealing the headscale API key or a pre-auth key shows a credential.
         new(Headscale, "ToggleReveal", TenantFeature.Secrets, AccessLevel.View),
 
+        // The pre-auth key list is loaded for everyone with VPN: View, and each key is a credential
+        // that lets a machine join the mesh. Without Secrets: View the keys are blanked before the
+        // list reaches the component, so the page holds who, when and whether, but never the key.
+        new(Headscale, "LoadPreAuthKeysAsync", TenantFeature.Secrets, AccessLevel.View),
+
         // A component's secrets sub-tab lists its vault secrets: the vault's to show.
         new(Detail, "ShowSecrets", TenantFeature.Secrets, AccessLevel.View),
 
         // The config form fills its secret-backed fields from the vault; without Secrets: View they
-        // stay empty (and an empty field is never written back).
+        // are not loaded, are shown as hidden, and are never written back on save.
         new(Detail, "LoadComponentDetailAsync", TenantFeature.Secrets, AccessLevel.View),
 
         // The add-from-catalog form mints a telemetry ingest token into its fields. It exists only
@@ -294,6 +299,68 @@ public class ClusterPageWriteGuardTests
         MethodOf(Headscale, "ApiKeyAsync").Body.TrimStart().Should().StartWith("=>",
             "the helper is a single expression that returns the vault's answer and stores nothing");
     }
+
+    [Fact]
+    public void A_save_never_writes_a_secret_field_the_form_did_not_load()
+    {
+        // Without Secrets: View the config form's vault-backed fields are not loaded, but they used
+        // to keep the catalog default InitEditFormFields gave them, and the save wrote every
+        // non-empty one to the vault — replacing the stored secrets with defaults. The form now
+        // remembers which it did not load (SecretFormFieldsTests holds the rule itself); these pin
+        // that the page asks it: the load fills the set, blanks those fields, the vault write
+        // consults it, and the per-component save steps are handed the form without them.
+        string load = MethodOf(Detail, "LoadComponentDetailAsync").Body;
+        load.Should().MatchRegex(@"secretFieldsNotLoaded\s*=\s*SecretFormFields\.NotLoaded\(");
+        load.Should().MatchRegex(@"foreach\s*\(\s*string\s+\w+\s+in\s+secretFieldsNotLoaded\s*\)[\s\S]*editFormFieldValues\[\w+\]\s*=\s*""""");
+
+        MethodOf(Detail, "SaveSecretFieldsToVault").Body.Should().MatchRegex(
+            @"SecretFormFields\.ShouldWrite\([^;]*secretFieldsNotLoaded\s*\)[\s\S]*SetComponentSecretAsync");
+
+        string save = MethodOf(Detail, "SaveConfiguration").Body;
+        save.Should().MatchRegex(@"SecretFormFields\.Savable\(\s*editFormFieldValues\s*,\s*secretFieldsNotLoaded\s*\)");
+        save.Should().NotMatchRegex(@"Save\w+ConfigIfNeeded\(\s*componentId\s*,\s*editFormFieldValues\b",
+            "every per-component save step is handed the form without the secrets it did not load");
+    }
+
+    [Theory]
+    [InlineData("SaveRouteTimeout")]
+    [InlineData("SaveRouteAffinityMode")]
+    [InlineData("SaveRouteAffinityKey")]
+    [InlineData("SaveRouteAffinityTtl")]
+    public void A_route_setting_that_saves_as_it_changes_is_disabled_below_its_level(string handler)
+    {
+        // These controls show the stored value one way and save on change. When the handler
+        // refuses, nothing re-renders, so the browser would keep showing the value that was typed
+        // as if it had been saved. Below Clusters: Edit the control is disabled instead.
+        string source = WriteGuardSource.Read(Detail);
+
+        source.Should().MatchRegex(
+            $@"<(?:input|select)[^<]*disabled=""@\(!Can\(TenantFeature\.Clusters,\s*AccessLevel\.Edit\)\)""[^<]*{handler}\(",
+            $"the control that calls {handler} is disabled for someone who cannot change the route");
+    }
+
+    [Fact]
+    public void The_expose_button_is_disabled_below_its_level()
+    {
+        WriteGuardSource.Read(Detail).Should().MatchRegex(
+            @"AddRoute\(comp\.Id\)""[^<]*disabled=""@\([^""]*!Can\(TenantFeature\.Clusters,\s*AccessLevel\.Edit\)\)""");
+    }
+
+    [Fact]
+    public void Expiring_a_pre_auth_key_fetches_the_key_by_id_when_it_acts()
+    {
+        // The list the page holds has its keys blanked for anyone without Secrets: View, and
+        // headscale expires a key by its value. So the expire handler must not trust the value it
+        // remembered from the list: it lists the user's keys again, finds the one by its id, and
+        // hands that value straight to headscale.
+        string body = MethodOf(Headscale, "ConfirmExpireKeyAsync").Body;
+
+        body.Should().NotContain("pendingExpireKey.Key",
+            "the remembered entry's key is blank for someone who may run the VPN but not see its secrets");
+        body.Should().MatchRegex(@"ListPreAuthKeysAsync[\s\S]*ExpirePreAuthKeyAsync",
+            "the key is fetched by id at the moment it is expired");
+    }
+
     // ───────────────────────────── Which applies take the top level ─────────────────────────────
 
     [Theory]

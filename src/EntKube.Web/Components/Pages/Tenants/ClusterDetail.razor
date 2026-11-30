@@ -1272,7 +1272,15 @@ else if (section == "components")
                                                 {
                                                 <div class="col-md-6">
                                                     <label class="form-label small mb-0 fw-semibold">@field.Label</label>
-                                                    @if (field.Type == FormFieldType.Toggle)
+                                                    @* A vault-backed field this person may not see was never loaded, and a
+                                                       save leaves it alone. Say so, rather than show an empty box that
+                                                       looks like there is nothing stored. *@
+                                                    @if (secretFieldsNotLoaded.Contains(field.Key))
+                                                    {
+                                                        <input type="text" class="form-control form-control-sm" disabled
+                                                               placeholder="Hidden — needs Secrets: View" />
+                                                    }
+                                                    else if (field.Type == FormFieldType.Toggle)
                                                     {
                                                         <div class="form-check form-switch mt-1">
                                                             <input type="checkbox" class="form-check-input"
@@ -1732,8 +1740,10 @@ else if (section == "components")
                                                         </div>
                                                     </div>
                                                 }
+                                                @* The handlers ask for Clusters: Edit; below it the route controls are
+                                                   disabled, so a refused change never stays typed into the page. *@
                                                 <button class="btn btn-sm btn-success" @onclick="() => AddRoute(comp.Id)"
-                                                        disabled="@(string.IsNullOrWhiteSpace(routeHostname))">
+                                                        disabled="@(string.IsNullOrWhiteSpace(routeHostname) || !Can(TenantFeature.Clusters, AccessLevel.Edit))">
                                                     <i class="bi bi-plus-lg me-1"></i>Expose
                                                 </button>
                                             </div>
@@ -1814,6 +1824,7 @@ else if (section == "components")
                                                                                style="max-width: 5rem;"
                                                                                aria-label="@($"Request timeout in seconds for {route.Hostname}")"
                                                                                value="@(route.RequestTimeoutSeconds ?? ExternalRouteService.DefaultRequestTimeoutSeconds)"
+                                                                               disabled="@(!Can(TenantFeature.Clusters, AccessLevel.Edit))"
                                                                                @onchange="e => SaveRouteTimeout(route, comp.Id, e.Value?.ToString())" />
                                                                         <span class="input-group-text px-1 small">s</span>
                                                                     </div>
@@ -1838,6 +1849,7 @@ else if (section == "components")
                                                                     <select class="form-select form-select-sm"
                                                                             aria-label="@($"Session affinity for {route.Hostname}")"
                                                                             value="@routeAffinity"
+                                                                            disabled="@(!Can(TenantFeature.Clusters, AccessLevel.Edit))"
                                                                             @onchange="e => SaveRouteAffinityMode(route, comp.Id, e.Value?.ToString())">
                                                                         <option value="@nameof(SessionAffinityMode.None)">off</option>
                                                                         <option value="@nameof(SessionAffinityMode.Cookie)">cookie</option>
@@ -1854,6 +1866,7 @@ else if (section == "components")
                                                                                    placeholder="@AffinityKeyPlaceholder(routeAffinity)"
                                                                                    aria-label="@($"Session affinity key for {route.Hostname}")"
                                                                                    value="@route.SessionAffinityKey"
+                                                                                   disabled="@(!Can(TenantFeature.Clusters, AccessLevel.Edit))"
                                                                                    @onchange="e => SaveRouteAffinityKey(route, comp.Id, e.Value?.ToString())" />
                                                                             @if (routeAffinity == SessionAffinityMode.Cookie)
                                                                             {
@@ -1864,6 +1877,7 @@ else if (section == "components")
                                                                                        title="Affinity cookie lifetime in seconds. Empty issues a session cookie."
                                                                                        aria-label="@($"Session affinity cookie lifetime for {route.Hostname}")"
                                                                                        value="@route.SessionAffinityTtlSeconds"
+                                                                                       disabled="@(!Can(TenantFeature.Clusters, AccessLevel.Edit))"
                                                                                        @onchange="e => SaveRouteAffinityTtl(route, comp.Id, e.Value?.ToString())" />
                                                                             }
                                                                         </div>
@@ -2049,6 +2063,11 @@ else if (section == "components")
     private bool showHelmDetails;
     private Dictionary<string, string> regFormFieldValues = new();
     private Dictionary<string, string> editFormFieldValues = new();
+
+    // The edit form's vault-backed fields that were NOT loaded from the vault, because the person
+    // may not see secrets. They are blanked in the form, shown as hidden, and never written back on
+    // save (SecretFormFields) — otherwise a save would put the catalog defaults over the real secrets.
+    private IReadOnlySet<string> secretFieldsNotLoaded = new HashSet<string>();
 
     /// <summary>
     /// True while a component's detail panel is still fetching what its form needs — the vault
@@ -2676,11 +2695,29 @@ else if (section == "components")
             // Password fields are left blank — we never echo secrets back into the UI.
             //
             // They are vault values, so they are loaded only for someone who may see the vault
-            // (Secrets: View). For anyone else the fields stay empty, and an empty secret field is
-            // never written back on save, so nothing is lost by not showing it.
+            // (Secrets: View). For anyone else they are not loaded at all — but InitEditFormFields
+            // has already put the catalog's default in each of them, and a save writes every filled
+            // secret field to the vault. So we remember which ones were not loaded, empty them here
+            // (the form shows them as hidden), and the save leaves exactly those alone: the person
+            // may change the component without ever overwriting a secret they were not shown.
             CatalogEntry? secretCatalog = ResolveCatalog(comp);
-            if (secretCatalog is not null
-                && !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View))
+            bool maySeeSecrets = !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
+
+            if (secretCatalog is not null)
+            {
+                secretFieldsNotLoaded = SecretFormFields.NotLoaded(secretCatalog.FormFields, maySeeSecrets);
+            }
+            else
+            {
+                secretFieldsNotLoaded = new HashSet<string>();
+            }
+
+            foreach (string hiddenKey in secretFieldsNotLoaded)
+            {
+                editFormFieldValues[hiddenKey] = "";
+            }
+
+            if (secretCatalog is not null && maySeeSecrets)
             {
                 foreach (ComponentFormField field in secretCatalog.FormFields)
                 {
@@ -2916,32 +2953,37 @@ else if (section == "components")
 
             await SaveSecretFieldsToVault(componentId);
 
+            // The per-component save steps below read secrets from the form too (admin and Redis
+            // passwords, TLS keys). They are handed the form without the vault-backed fields it
+            // never loaded, so they see no opinion about a secret this person was not shown.
+            Dictionary<string, string> savableFields = SecretFormFields.Savable(editFormFieldValues, secretFieldsNotLoaded);
+
             // Configure Keycloak (or other components with CnpgDatabase fields) if credentials were provided.
 
-            await SaveKeycloakConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveKeycloakConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
             // Configure Harbor if this is a Harbor component.
 
-            await SaveHarborConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveHarborConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
             // Configure OpenLDAP if this is an OpenLDAP component.
 
-            await SaveOpenLdapConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveOpenLdapConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
             // Configure Loki S3 chunk storage if a storage link was selected.
 
-            await SaveLokiConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveLokiConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
             // Configure Mimir / Tempo S3 storage if a storage link was selected.
 
-            await SaveMimirConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveMimirConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
-            await SaveTempoConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
-            await SaveVeleroConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveTempoConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
+            await SaveVeleroConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
             // Re-render the mail manifests from what was just edited, for the same reason as on the
             // register path: for these components the manifest IS the configuration.
-            await SaveMailConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
+            await SaveMailConfigIfNeeded(componentId, savableFields, GetCatalogMatchForSelected());
 
             await LoadComponents();
             return true;
@@ -3715,11 +3757,15 @@ else if (section == "components")
                 continue;
             }
 
-            if (editFormFieldValues.TryGetValue(field.Key, out string? val) && !string.IsNullOrEmpty(val))
+            // A field left empty keeps the stored value; a field the form never loaded (no
+            // Secrets: View) is not this person's to write, whatever it holds.
+            editFormFieldValues.TryGetValue(field.Key, out string? val);
+
+            if (SecretFormFields.ShouldWrite(field.Key, val, secretFieldsNotLoaded))
             {
                 string secretName = field.SecretName ?? field.Key;
                 string? k8sNs = field.KubernetesSecretNamespace ?? comp?.Namespace;
-                await VaultService.SetComponentSecretAsync(TenantId, componentId, secretName, val,
+                await VaultService.SetComponentSecretAsync(TenantId, componentId, secretName, val!,
                     k8sSecretName: field.KubernetesSecretName, k8sNamespace: k8sNs);
             }
         }

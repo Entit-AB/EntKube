@@ -129,11 +129,16 @@ public class PlatformWriteGuardTests
         new("Tenants/BlueprintsTab.razor", "StartEditStep", TenantFeature.Lifecycle, AccessLevel.Edit),
         new("Tenants/BlueprintsTab.razor", "StartEditStep", TenantFeature.Secrets, AccessLevel.View),
 
-        // Pushing a blueprint to the clusters built from it upgrades components in place, one
-        // cluster at a time, and never scales a workload down: running, promoting and cancelling a
-        // rollout are day-to-day operation.
-        new("Tenants/BlueprintRolloutPanel.razor", "StartRollout", TenantFeature.Lifecycle, AccessLevel.Edit),
-        new("Tenants/BlueprintRolloutPanel.razor", "PromoteNext", TenantFeature.Lifecycle, AccessLevel.Edit),
+        // Pushing a blueprint to the clusters built from it runs a full bootstrap update on each
+        // one: it installs every component the cluster is missing and provisions every CNPG, Redis
+        // and RabbitMQ cluster the blueprint names that is not there yet. It brings things into
+        // being on clusters, so starting a rollout, and promoting (or retrying) the next cluster,
+        // take the clusters' top level (what starting a bootstrap asks) and the blueprint's
+        // (Lifecycle) too. Cancelling only stops it before the next cluster.
+        new("Tenants/BlueprintRolloutPanel.razor", "StartRollout", TenantFeature.Lifecycle, AccessLevel.Manage),
+        new("Tenants/BlueprintRolloutPanel.razor", "StartRollout", TenantFeature.Clusters, AccessLevel.Manage),
+        new("Tenants/BlueprintRolloutPanel.razor", "PromoteNext", TenantFeature.Lifecycle, AccessLevel.Manage),
+        new("Tenants/BlueprintRolloutPanel.razor", "PromoteNext", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/BlueprintRolloutPanel.razor", "Cancel", TenantFeature.Lifecycle, AccessLevel.Edit),
 
         // ── Upgrades ──

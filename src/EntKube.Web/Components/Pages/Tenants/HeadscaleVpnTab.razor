@@ -1338,14 +1338,40 @@ else
 
     // ── Pre-auth keys ─────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Lists the chosen user's pre-auth keys. Anyone who may look at the VPN sees which keys
+    /// exist, whose they are, whether they are reusable or ephemeral, when they expire and whether
+    /// they were used. The key itself is a credential — whoever holds it can join a machine to the
+    /// mesh — so it is kept only for someone who may also see secrets.
+    /// </summary>
     private async Task LoadPreAuthKeysAsync()
     {
-        if (!IsApiReady || string.IsNullOrEmpty(keyUser)) return;
+        if (!IsApiReady || string.IsNullOrEmpty(keyUser))
+        {
+            return;
+        }
+
         try
         {
-            preAuthKeys = await HeadscaleService.ListPreAuthKeysAsync(serverUrl!, await ApiKeyAsync(), keyUser!);
+            List<HeadscalePreAuthKey> listed = await HeadscaleService.ListPreAuthKeysAsync(serverUrl!, await ApiKeyAsync(), keyUser!);
+
+            // Headscale hands back every key in full. Without Secrets: View the values are blanked
+            // here, before the list reaches the page: what is in a component's state can be
+            // rendered, so masking in the markup alone is not enough. This runs on load and when the
+            // user is changed, not on a click, so it says nothing — the key column simply stays
+            // hidden.
+            if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View))
+            {
+                listed = [.. listed.Select(k => k with { Key = "" })];
+            }
+
+            preAuthKeys = listed;
         }
-        catch (Exception ex) { tabError = ex.Message; }
+        catch (Exception ex)
+        {
+            tabError = ex.Message;
+        }
+
         StateHasChanged();
     }
 
@@ -1393,7 +1419,25 @@ else
         tabError = null;
         try
         {
-            await HeadscaleService.ExpirePreAuthKeyAsync(serverUrl!, await ApiKeyAsync(), keyUser!, pendingExpireKey.Key);
+            // Headscale expires a key by its value, and the list on the page may hold the key
+            // blanked (its viewer may run the VPN without seeing its secrets). So we ask headscale
+            // for the user's keys again, find this one by its id, and hand its value straight on —
+            // it is used for this call and kept nowhere.
+            string expireId = pendingExpireKey.Id;
+            string apiKey = await ApiKeyAsync();
+            List<HeadscalePreAuthKey> current = await HeadscaleService.ListPreAuthKeysAsync(serverUrl!, apiKey, keyUser!);
+            HeadscalePreAuthKey? target = current.FirstOrDefault(k => k.Id == expireId);
+
+            if (target is null)
+            {
+                // The key is gone already (someone else removed it): there is nothing left to expire.
+                confirmExpireKey = null;
+                pendingExpireKey = null;
+                await LoadPreAuthKeysAsync();
+                return;
+            }
+
+            await HeadscaleService.ExpirePreAuthKeyAsync(serverUrl!, apiKey, keyUser!, target.Key);
             confirmExpireKey = null;
             pendingExpireKey = null;
             await LoadPreAuthKeysAsync();
@@ -1518,6 +1562,12 @@ else
 
     private static string MaskKey(string key)
     {
+        // A key that was not loaded (no Secrets: View) shows as hidden rather than as nothing.
+        if (key.Length == 0)
+        {
+            return HiddenKey;
+        }
+
         if (key.Length <= 8) return new string('*', key.Length);
         return key[..4] + new string('*', key.Length - 8) + key[^4..];
     }

@@ -28,9 +28,10 @@
     {
         bool activeRollout = rollouts.Any(r => r.Status == RolloutStatus.InProgress);
 
-        @* Starting, promoting and cancelling a rollout is Lifecycle: Edit; below it the panel only
-           reports. Each handler asks again. *@
-        @if (!activeRollout && CanEdit)
+        @* Starting a rollout, and promoting the next cluster, installs what the clusters are missing:
+           Lifecycle: Manage and Clusters: Manage. Cancelling one is Lifecycle: Edit. Below those
+           the panel only reports. Each handler asks again. *@
+        @if (!activeRollout && CanRollOut)
         {
             <div class="mb-2">
                 @foreach ((Guid id, string name) in clusters)
@@ -69,13 +70,13 @@
                             @if (r.AutoAdvance) { <span class="badge bg-light text-dark ms-1">auto-advance</span> }
                         </div>
                         <div class="btn-group btn-group-sm">
-                            @if (r.Status == RolloutStatus.InProgress && AwaitingPromotion(r) && CanEdit)
+                            @if (r.Status == RolloutStatus.InProgress && AwaitingPromotion(r) && CanRollOut)
                             {
                                 <button class="btn btn-outline-success" @onclick="() => PromoteNext(r.Id)">
                                     <i class="bi bi-arrow-right-circle me-1"></i>Promote next
                                 </button>
                             }
-                            @if (r.Status == RolloutStatus.Failed && AwaitingPromotion(r) && CanEdit)
+                            @if (r.Status == RolloutStatus.Failed && AwaitingPromotion(r) && CanRollOut)
                             {
                                 <button class="btn btn-outline-warning" @onclick="() => PromoteNext(r.Id)" title="Retry the next pending cluster">
                                     <i class="bi bi-arrow-clockwise me-1"></i>Retry next
@@ -115,6 +116,12 @@
 
     private bool CanEdit => Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Edit) ?? false;
 
+    // Pushing the blueprint onto clusters installs what they are missing, so the buttons that do it
+    // are offered only to someone holding the top level of both the blueprint and the clusters.
+    private bool CanRollOut =>
+        (Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Manage) ?? false)
+        && (Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Manage) ?? false);
+
     private List<(Guid Id, string Name)> clusters = [];
     private List<BlueprintRollout> rollouts = [];
     private readonly HashSet<Guid> selected = [];
@@ -153,10 +160,18 @@
 
     private async Task StartRollout()
     {
-        // A rollout re-applies the blueprint to clusters already built from it, upgrading
-        // components in place one cluster at a time; it never scales a workload down. That is
-        // operating what exists: Lifecycle: Edit.
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        // A rollout re-applies the blueprint to clusters already built from it, one cluster at a
+        // time, by running a full bootstrap update on each. That update does not only upgrade what
+        // is there: it installs every component the cluster is missing and provisions every CNPG,
+        // Redis and RabbitMQ cluster the blueprint names that does not exist yet. It brings things
+        // into being, so it takes the top level of the clusters' permission — what starting a
+        // bootstrap by hand asks — and, as it pushes the blueprint, the top level of Lifecycle too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
         {
             return;
         }
@@ -174,8 +189,15 @@
 
     private async Task PromoteNext(Guid rolloutId)
     {
-        // Promoting (or retrying) the next cluster moves a running rollout on: Edit.
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        // Promoting (or retrying) the next cluster runs that cluster's bootstrap update, which
+        // installs and provisions whatever it is missing — the same act as starting the rollout,
+        // so the same two top levels.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
         {
             return;
         }
