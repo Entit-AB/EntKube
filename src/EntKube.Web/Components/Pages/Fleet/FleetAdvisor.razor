@@ -419,8 +419,29 @@
         StateHasChanged();
     }
 
-    private async Task Acknowledge(Row r) { await State.AcknowledgeAsync(r.Tenant.Id, r.Finding.Id, currentUser); await Reload(); }
-    private async Task Dismiss(Row r) { await State.DismissAsync(r.Tenant.Id, r.Finding.Id, currentUser); await Reload(); }
+    // Acknowledging or dismissing a finding changes what the tenant's advisor shows everybody, so
+    // it asks the finding's own tenant — this page spans them — for Monitoring: Edit.
+    private async Task Acknowledge(Row r)
+    {
+        if (await PermissionGuard.RefusesAsync(Roles, r.Tenant.Id, userId, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await State.AcknowledgeAsync(r.Tenant.Id, r.Finding.Id, currentUser);
+        await Reload();
+    }
+
+    private async Task Dismiss(Row r)
+    {
+        if (await PermissionGuard.RefusesAsync(Roles, r.Tenant.Id, userId, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await State.DismissAsync(r.Tenant.Id, r.Finding.Id, currentUser);
+        await Reload();
+    }
 
     private async Task Open(Row r)
     {

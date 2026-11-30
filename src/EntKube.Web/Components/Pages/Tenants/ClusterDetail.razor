@@ -89,59 +89,99 @@
 
 @* --- Cluster sub-sections (tabs for future expansion) --- *@
 <ul class="nav nav-pills mb-3 gap-1" role="tablist" aria-label="Cluster sections">
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "monitoring" ? "active" : "")" @onclick='() => section = "monitoring"' role="tab" aria-selected="@(section == "monitoring")" tabindex="@(section == "monitoring" ? 0 : -1)">
-            <i class="bi bi-heart-pulse me-1"></i>Monitoring
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "nodes" ? "active" : "")" @onclick='() => section = "nodes"' role="tab" aria-selected="@(section == "nodes")" tabindex="@(section == "nodes" ? 0 : -1)">
-            <i class="bi bi-hdd-stack me-1"></i>Nodes
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "workloads" ? "active" : "")" @onclick='() => section = "workloads"' role="tab" aria-selected="@(section == "workloads")" tabindex="@(section == "workloads" ? 0 : -1)">
-            <i class="bi bi-boxes me-1"></i>Workloads
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "components" ? "active" : "")" @onclick='() => section = "components"' role="tab" aria-selected="@(section == "components")" tabindex="@(section == "components" ? 0 : -1)">
-            <i class="bi bi-puzzle me-1"></i>Components
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "bootstrap" ? "active" : "")" @onclick='() => section = "bootstrap"' role="tab" aria-selected="@(section == "bootstrap")" tabindex="@(section == "bootstrap" ? 0 : -1)">
-            <i class="bi bi-diagram-3 me-1"></i>Bootstrap
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "logs" ? "active" : "")" @onclick='() => section = "logs"' role="tab" aria-selected="@(section == "logs")" tabindex="@(section == "logs" ? 0 : -1)">
-            <i class="bi bi-journal-text me-1"></i>Logs
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "vpn" ? "active" : "")" @onclick='() => section = "vpn"' role="tab" aria-selected="@(section == "vpn")" tabindex="@(section == "vpn" ? 0 : -1)">
-            <i class="bi bi-shield-lock-fill me-1"></i>VPN
-        </button>
-    </li>
-    <li class="nav-item">
-        <button class="nav-link @(section == "policies" ? "active" : "")" @onclick='() => section = "policies"'>
-            <i class="bi bi-shield-check me-1"></i>Policies
-        </button>
-    </li>
-    <li class="nav-item">
-        <button class="nav-link @(section == "networking" ? "active" : "")" @onclick='() => section = "networking"'>
-            <i class="bi bi-diagram-2 me-1"></i>Networking
-        </button>
-    </li>
-    <li class="nav-item">
-        <button class="nav-link @(section == "catrust" ? "active" : "")" @onclick='() => section = "catrust"'>
-            <i class="bi bi-patch-check me-1"></i>CA &amp; Trust
-        </button>
-    </li>
+    @if (TabOpens("monitoring"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "monitoring" ? "active" : "")" @onclick='() => section = "monitoring"' role="tab" aria-selected="@(section == "monitoring")" tabindex="@(section == "monitoring" ? 0 : -1)">
+                <i class="bi bi-heart-pulse me-1"></i>Monitoring
+            </button>
+        </li>
+    }
+    @if (TabOpens("nodes"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "nodes" ? "active" : "")" @onclick='() => section = "nodes"' role="tab" aria-selected="@(section == "nodes")" tabindex="@(section == "nodes" ? 0 : -1)">
+                <i class="bi bi-hdd-stack me-1"></i>Nodes
+            </button>
+        </li>
+    }
+    @if (TabOpens("workloads"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "workloads" ? "active" : "")" @onclick='() => section = "workloads"' role="tab" aria-selected="@(section == "workloads")" tabindex="@(section == "workloads" ? 0 : -1)">
+                <i class="bi bi-boxes me-1"></i>Workloads
+            </button>
+        </li>
+    }
+    @if (TabOpens("components"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "components" ? "active" : "")" @onclick='() => section = "components"' role="tab" aria-selected="@(section == "components")" tabindex="@(section == "components" ? 0 : -1)">
+                <i class="bi bi-puzzle me-1"></i>Components
+            </button>
+        </li>
+    }
+    @if (TabOpens("bootstrap"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "bootstrap" ? "active" : "")" @onclick='() => section = "bootstrap"' role="tab" aria-selected="@(section == "bootstrap")" tabindex="@(section == "bootstrap" ? 0 : -1)">
+                <i class="bi bi-diagram-3 me-1"></i>Bootstrap
+            </button>
+        </li>
+    }
+    @if (TabOpens("logs"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "logs" ? "active" : "")" @onclick='() => section = "logs"' role="tab" aria-selected="@(section == "logs")" tabindex="@(section == "logs" ? 0 : -1)">
+                <i class="bi bi-journal-text me-1"></i>Logs
+            </button>
+        </li>
+    }
+    @if (TabOpens("vpn"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "vpn" ? "active" : "")" @onclick='() => section = "vpn"' role="tab" aria-selected="@(section == "vpn")" tabindex="@(section == "vpn" ? 0 : -1)">
+                <i class="bi bi-shield-lock-fill me-1"></i>VPN
+            </button>
+        </li>
+    }
+    @if (TabOpens("policies"))
+    {
+        <li class="nav-item">
+            <button class="nav-link @(section == "policies" ? "active" : "")" @onclick='() => section = "policies"'>
+                <i class="bi bi-shield-check me-1"></i>Policies
+            </button>
+        </li>
+    }
+    @if (TabOpens("networking"))
+    {
+        <li class="nav-item">
+            <button class="nav-link @(section == "networking" ? "active" : "")" @onclick='() => section = "networking"'>
+                <i class="bi bi-diagram-2 me-1"></i>Networking
+            </button>
+        </li>
+    }
+    @if (TabOpens("catrust"))
+    {
+        <li class="nav-item">
+            <button class="nav-link @(section == "catrust" ? "active" : "")" @onclick='() => section = "catrust"'>
+                <i class="bi bi-patch-check me-1"></i>CA &amp; Trust
+            </button>
+        </li>
+    }
 </ul>
 
-@if (section == "monitoring")
+@* A tab this person's role does not open is refused, here and not only in the tab row: the tab
+   can be named in the address (?cluster=…&tab=…). *@
+@if (!TenantSections.TabOpens(TenantSections.ClusterTabs, section, Permissions))
+{
+    <div class="alert alert-warning" data-test="cluster-tab-refused">
+        <i class="bi bi-lock me-1"></i>This tab needs
+        <strong>@(TenantSections.ClusterTabs.TryGetValue(section, out TenantFeature tabFeature) ? PermissionCatalog.Describe(tabFeature).Label : "a permission"): View</strong>,
+        which your role in this tenant does not grant.
+    </div>
+}
+else if (section == "monitoring")
 {
     <ClusterMonitoring TenantId="TenantId" ClusterId="Cluster.Id" />
 }
@@ -1922,6 +1962,12 @@ else if (section == "components")
 
 @code {
     [Parameter] public required KubernetesCluster Cluster { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. The page is opened by
+    // Clusters: View; each tab asks for its own subject's permission (TenantSections.ClusterTabs).
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool TabOpens(string tab) => TenantSections.TabOpens(TenantSections.ClusterTabs, tab, Permissions);
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public EventCallback OnBack { get; set; }
 
@@ -2067,6 +2113,11 @@ else if (section == "components")
         if (!string.IsNullOrWhiteSpace(InitialTab))
         {
             section = InitialTab;
+        }
+        else if (!TabOpens(section))
+        {
+            // Opened without a tab named: the first one this person's role opens, not a refusal.
+            section = TenantSections.ClusterTabs.Keys.FirstOrDefault(TabOpens) ?? section;
         }
         await LoadComponents();
     }

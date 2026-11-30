@@ -74,4 +74,32 @@ public enum TenantFeature
     /// deployments and, at Operator, restart them.
     /// </summary>
     CustomerPortalAccess,
+
+    // ── The rest of the platform ───────────────────────────────────────────────────────────────
+    // Added when the tenant page's own sections began to be checked: the sections no existing
+    // feature fitted. Appended, for the reason given on JitAccess; numbers pinned by a test.
+
+    /// <summary>The vault — secrets, OAuth clients, kubeconfigs — and certificates and their expiry.</summary>
+    Secrets,
+
+    /// <summary>Alerts, alert rules and routing, notification channels and providers, maintenance windows.</summary>
+    Alerting,
+
+    /// <summary>Cost and chargeback: what each customer's use costs, and the rates behind it.</summary>
+    Cost,
+
+    /// <summary>Backup schedules and restoring from them, tenant-wide.</summary>
+    Backups,
+
+    /// <summary>Blueprints, component upgrades, drift, rollouts and the supply-chain scan: changing what runs over time.</summary>
+    Lifecycle,
+
+    /// <summary>Namespaces, quotas, RBAC, network policies, Kyverno policies, mesh connectivity and mTLS.</summary>
+    Governance,
+
+    /// <summary>KubeVirt virtual machines, their power actions and their console.</summary>
+    VirtualMachines,
+
+    /// <summary>The tenant's API tokens — each acts for whoever minted it.</summary>
+    ApiTokens,
 }

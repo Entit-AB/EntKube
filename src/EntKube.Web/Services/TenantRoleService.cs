@@ -117,6 +117,10 @@ public class TenantRoleService(IDbContextFactory<IdentityDbContext> dbFactory)
     ///   <item>Schema 1 → 2: categories and deleting answers moved from "Knowledge base: Edit" to
     ///     Manage. Under schema 1, Edit allowed both, so a role holding Edit then is raised to
     ///     Manage — exactly what its members could already do.</item>
+    ///   <item>Schema 2 → 3: the tenant page's platform sections are checked. Until then any member
+    ///     could open and change all of them, so every platform permission is granted at its most
+    ///     (<see cref="PermissionCatalog.PlatformFromSchema3"/>) — including over a level that was
+    ///     stored but never checked, such as a seeded Viewer's "View".</item>
     /// </list>
     /// </summary>
     public static async Task<IReadOnlyList<RolePermissionUpgrade>> CarryRolesAcrossAsync(DbContext db, CancellationToken ct = default)
@@ -157,6 +161,21 @@ public class TenantRoleService(IDbContextFactory<IdentityDbContext> dbFactory)
                 if (role.PermissionSchema < 2 && GetPermission(grants, TenantFeature.KnowledgeBase) == AccessLevel.Edit)
                 {
                     grants[TenantFeature.KnowledgeBase] = AccessLevel.Manage;
+                }
+
+                if (role.PermissionSchema < 3)
+                {
+                    foreach (TenantFeature platform in PermissionCatalog.PlatformFromSchema3)
+                    {
+                        grants[platform] = PermissionCatalog.Describe(platform).Highest;
+                    }
+
+                    // Seeing the JIT queue was open to every member; approving (Manage) was always
+                    // checked and is not handed out. So at least View, and nothing above what was held.
+                    if (GetPermission(grants, TenantFeature.JitAccess) < AccessLevel.View)
+                    {
+                        grants[TenantFeature.JitAccess] = AccessLevel.View;
+                    }
                 }
 
                 string json = EncodePermissions(grants);

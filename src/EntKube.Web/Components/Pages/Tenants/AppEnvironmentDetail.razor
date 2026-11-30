@@ -56,191 +56,251 @@
 
 @* --- Per-environment tabs --- *@
 <ul class="nav nav-pills mb-3 gap-1" role="tablist" aria-label="Environment sections">
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "deployments" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "deployments")"
-                tabindex="@(section == "deployments" ? 0 : -1)"
-                @onclick="SwitchToDeployments">
-            <i class="bi bi-rocket-takeoff me-1"></i>Deployments
-            @if (deployments is not null && deployments.Count > 0)
-            {
-                <span class="badge bg-primary ms-1">@deployments.Count</span>
-            }
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "resources" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "resources")"
-                tabindex="@(section == "resources" ? 0 : -1)"
-                @onclick='() => section = "resources"'>
-            <i class="bi bi-diagram-3 me-1"></i>Resources
-        </button>
-    </li>
-    @if (!IsPortalView)
+    @if (TabOpens("deployments"))
     {
         <li class="nav-item" role="presentation">
-            <button class="nav-link @(section == "governance" ? "active" : "")"
+            <button class="nav-link @(section == "deployments" ? "active" : "")"
                     role="tab"
-                    aria-selected="@(section == "governance")"
-                    tabindex="@(section == "governance" ? 0 : -1)"
-                    @onclick='() => section = "governance"'>
-                <i class="bi bi-shield-check me-1"></i>Governance
+                    aria-selected="@(section == "deployments")"
+                    tabindex="@(section == "deployments" ? 0 : -1)"
+                    @onclick="SwitchToDeployments">
+                <i class="bi bi-rocket-takeoff me-1"></i>Deployments
+                @if (deployments is not null && deployments.Count > 0)
+                {
+                    <span class="badge bg-primary ms-1">@deployments.Count</span>
+                }
             </button>
         </li>
     }
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "connectivity" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "connectivity")"
-                tabindex="@(section == "connectivity" ? 0 : -1)"
-                @onclick='() => section = "connectivity"'>
-            <i class="bi bi-diagram-3 me-1"></i>Connectivity
-        </button>
-    </li>
-    @if (!IsPortalView)
+    @if (TabOpens("resources"))
     {
         <li class="nav-item" role="presentation">
-            <button class="nav-link @(section == "autoscaling" ? "active" : "")"
+            <button class="nav-link @(section == "resources" ? "active" : "")"
                     role="tab"
-                    aria-selected="@(section == "autoscaling")"
-                    tabindex="@(section == "autoscaling" ? 0 : -1)"
-                    @onclick='() => section = "autoscaling"'>
-                <i class="bi bi-arrows-angle-expand me-1"></i>Autoscaling
+                    aria-selected="@(section == "resources")"
+                    tabindex="@(section == "resources" ? 0 : -1)"
+                    @onclick='() => section = "resources"'>
+                <i class="bi bi-diagram-3 me-1"></i>Resources
             </button>
         </li>
     }
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "metrics" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "metrics")"
-                tabindex="@(section == "metrics" ? 0 : -1)"
-                @onclick="OpenMetricsSection">
-            <i class="bi bi-bar-chart-line me-1"></i>Metrics
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "external-access" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "external-access")"
-                tabindex="@(section == "external-access" ? 0 : -1)"
-                @onclick='() => section = "external-access"'>
-            <i class="bi bi-globe me-1"></i>External Access
-        </button>
-    </li>
     @if (!IsPortalView)
     {
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "git-access" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "git-access")"
-                tabindex="@(section == "git-access" ? 0 : -1)"
-                @onclick="SwitchToGitAccess">
-            <i class="bi bi-git me-1"></i>Git Access
-        </button>
-    </li>
+        @if (TabOpens("governance"))
+        {
+            <li class="nav-item" role="presentation">
+                <button class="nav-link @(section == "governance" ? "active" : "")"
+                        role="tab"
+                        aria-selected="@(section == "governance")"
+                        tabindex="@(section == "governance" ? 0 : -1)"
+                        @onclick='() => section = "governance"'>
+                    <i class="bi bi-shield-check me-1"></i>Governance
+                </button>
+            </li>
+        }
+    }
+    @if (TabOpens("connectivity"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "connectivity" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "connectivity")"
+                    tabindex="@(section == "connectivity" ? 0 : -1)"
+                    @onclick='() => section = "connectivity"'>
+                <i class="bi bi-diagram-3 me-1"></i>Connectivity
+            </button>
+        </li>
+    }
+    @if (!IsPortalView)
+    {
+        @if (TabOpens("autoscaling"))
+        {
+            <li class="nav-item" role="presentation">
+                <button class="nav-link @(section == "autoscaling" ? "active" : "")"
+                        role="tab"
+                        aria-selected="@(section == "autoscaling")"
+                        tabindex="@(section == "autoscaling" ? 0 : -1)"
+                        @onclick='() => section = "autoscaling"'>
+                    <i class="bi bi-arrows-angle-expand me-1"></i>Autoscaling
+                </button>
+            </li>
+        }
+    }
+    @if (TabOpens("metrics"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "metrics" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "metrics")"
+                    tabindex="@(section == "metrics" ? 0 : -1)"
+                    @onclick="OpenMetricsSection">
+                <i class="bi bi-bar-chart-line me-1"></i>Metrics
+            </button>
+        </li>
+    }
+    @if (TabOpens("external-access"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "external-access" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "external-access")"
+                    tabindex="@(section == "external-access" ? 0 : -1)"
+                    @onclick='() => section = "external-access"'>
+                <i class="bi bi-globe me-1"></i>External Access
+            </button>
+        </li>
+    }
+    @if (!IsPortalView)
+    {
+    @if (TabOpens("git-access"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "git-access" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "git-access")"
+                    tabindex="@(section == "git-access" ? 0 : -1)"
+                    @onclick="SwitchToGitAccess">
+                <i class="bi bi-git me-1"></i>Git Access
+            </button>
+        </li>
+    }
     }
     @* In the customer portal, Databases/Messaging/Cache are reached from the app's
        Services menu (per-app leaf → pick environment), so they are not shown as tabs
        here — keeping the portal app page uncluttered. The internal view keeps them. *@
     @if (!IsPortalView)
     {
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "databases" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "databases")"
-                tabindex="@(section == "databases" ? 0 : -1)"
-                @onclick="OpenDatabasesSection">
-            <i class="bi bi-database me-1"></i>Databases
-            @if (dbBindingsByDeployment.Values.Any(b => b.Count > 0))
-            {
-                <span class="badge bg-primary ms-1">@dbBindingsByDeployment.Values.Sum(b => b.Count)</span>
-            }
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "messaging" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "messaging")"
-                tabindex="@(section == "messaging" ? 0 : -1)"
-                @onclick="OpenMessagingSection">
-            <i class="bi bi-send me-1"></i>Messaging
-            @if (msgBindingsByDeployment.Values.Any(b => b.Count > 0))
-            {
-                <span class="badge bg-primary ms-1">@msgBindingsByDeployment.Values.Sum(b => b.Count)</span>
-            }
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "cache" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "cache")"
-                tabindex="@(section == "cache" ? 0 : -1)"
-                @onclick="OpenCacheSection">
-            <i class="bi bi-lightning me-1"></i>Cache
-            @if (cacheBindingsByDeployment.Values.Any(b => b.Count > 0))
-            {
-                <span class="badge bg-warning text-dark ms-1">@cacheBindingsByDeployment.Values.Sum(b => b.Count)</span>
-            }
-        </button>
-    </li>
+    @if (TabOpens("databases"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "databases" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "databases")"
+                    tabindex="@(section == "databases" ? 0 : -1)"
+                    @onclick="OpenDatabasesSection">
+                <i class="bi bi-database me-1"></i>Databases
+                @if (dbBindingsByDeployment.Values.Any(b => b.Count > 0))
+                {
+                    <span class="badge bg-primary ms-1">@dbBindingsByDeployment.Values.Sum(b => b.Count)</span>
+                }
+            </button>
+        </li>
     }
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "storage" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "storage")"
-                tabindex="@(section == "storage" ? 0 : -1)"
-                @onclick="OpenStorageSection">
-            <i class="bi bi-bucket me-1"></i>Storage
-            @if (storageBindingsByDeployment.Values.Any(b => b.Count > 0))
-            {
-                <span class="badge bg-info ms-1">@storageBindingsByDeployment.Values.Sum(b => b.Count)</span>
-            }
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "identity" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "identity")"
-                tabindex="@(section == "identity" ? 0 : -1)"
-                @onclick="OpenIdentitySection">
-            <i class="bi bi-shield-lock me-1"></i>Identity
-            @if (identityBindingsByDeployment.Values.Any(b => b.Count > 0))
-            {
-                <span class="badge bg-purple ms-1">@identityBindingsByDeployment.Values.Sum(b => b.Count)</span>
-            }
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "vault" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "vault")"
-                tabindex="@(section == "vault" ? 0 : -1)"
-                @onclick='() => section = "vault"'>
-            <i class="bi bi-key me-1"></i>Vault
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "registries" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "registries")"
-                tabindex="@(section == "registries" ? 0 : -1)"
-                @onclick='() => section = "registries"'>
-            <i class="bi bi-box-seam me-1"></i>Registries
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link @(section == "vpn" ? "active" : "")"
-                role="tab"
-                aria-selected="@(section == "vpn")"
-                tabindex="@(section == "vpn" ? 0 : -1)"
-                @onclick='() => section = "vpn"'>
-            <i class="bi bi-shield-lock me-1"></i>VPN
-        </button>
-    </li>
+    @if (TabOpens("messaging"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "messaging" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "messaging")"
+                    tabindex="@(section == "messaging" ? 0 : -1)"
+                    @onclick="OpenMessagingSection">
+                <i class="bi bi-send me-1"></i>Messaging
+                @if (msgBindingsByDeployment.Values.Any(b => b.Count > 0))
+                {
+                    <span class="badge bg-primary ms-1">@msgBindingsByDeployment.Values.Sum(b => b.Count)</span>
+                }
+            </button>
+        </li>
+    }
+    @if (TabOpens("cache"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "cache" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "cache")"
+                    tabindex="@(section == "cache" ? 0 : -1)"
+                    @onclick="OpenCacheSection">
+                <i class="bi bi-lightning me-1"></i>Cache
+                @if (cacheBindingsByDeployment.Values.Any(b => b.Count > 0))
+                {
+                    <span class="badge bg-warning text-dark ms-1">@cacheBindingsByDeployment.Values.Sum(b => b.Count)</span>
+                }
+            </button>
+        </li>
+    }
+    }
+    @if (TabOpens("storage"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "storage" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "storage")"
+                    tabindex="@(section == "storage" ? 0 : -1)"
+                    @onclick="OpenStorageSection">
+                <i class="bi bi-bucket me-1"></i>Storage
+                @if (storageBindingsByDeployment.Values.Any(b => b.Count > 0))
+                {
+                    <span class="badge bg-info ms-1">@storageBindingsByDeployment.Values.Sum(b => b.Count)</span>
+                }
+            </button>
+        </li>
+    }
+    @if (TabOpens("identity"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "identity" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "identity")"
+                    tabindex="@(section == "identity" ? 0 : -1)"
+                    @onclick="OpenIdentitySection">
+                <i class="bi bi-shield-lock me-1"></i>Identity
+                @if (identityBindingsByDeployment.Values.Any(b => b.Count > 0))
+                {
+                    <span class="badge bg-purple ms-1">@identityBindingsByDeployment.Values.Sum(b => b.Count)</span>
+                }
+            </button>
+        </li>
+    }
+    @if (TabOpens("vault"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "vault" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "vault")"
+                    tabindex="@(section == "vault" ? 0 : -1)"
+                    @onclick='() => section = "vault"'>
+                <i class="bi bi-key me-1"></i>Vault
+            </button>
+        </li>
+    }
+    @if (TabOpens("registries"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "registries" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "registries")"
+                    tabindex="@(section == "registries" ? 0 : -1)"
+                    @onclick='() => section = "registries"'>
+                <i class="bi bi-box-seam me-1"></i>Registries
+            </button>
+        </li>
+    }
+    @if (TabOpens("vpn"))
+    {
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(section == "vpn" ? "active" : "")"
+                    role="tab"
+                    aria-selected="@(section == "vpn")"
+                    tabindex="@(section == "vpn" ? 0 : -1)"
+                    @onclick='() => section = "vpn"'>
+                <i class="bi bi-shield-lock me-1"></i>VPN
+            </button>
+        </li>
+    }
 </ul>
 
+@* A tab this person's role does not open is refused here, not only in the tab row. In the
+   customer portal the portal's own roles decide, as they always have (TabOpens). *@
+@if (!TabOpens(section))
+{
+    <div class="alert alert-warning" data-test="app-tab-refused">
+        <i class="bi bi-lock me-1"></i>This tab needs
+        <strong>@(TenantSections.AppTabs.TryGetValue(section, out TenantFeature tabFeature) ? PermissionCatalog.Describe(tabFeature).Label : "a permission"): View</strong>,
+        which your role in this tenant does not grant.
+    </div>
+}
+else
+{
 @* ══════════════════════════════════════════════════════
    Deployments tab
    ══════════════════════════════════════════════════════ *@
@@ -2444,7 +2504,19 @@
     <TailscaleVpnTab TenantId="TenantId" AppId="App.Id" EnvironmentId="Environment.Id" />
 }
 
+}
+
 @code {
+    // What this person may do in the tenant, handed down by the tenant page. In the customer
+    // portal (IsPortalView) there is none to hand down — portal users are not tenant members — and
+    // the portal's own CustomerAccessRole rules decide, as before.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool TabOpens(string tab) => IsPortalView || TenantSections.TabOpens(TenantSections.AppTabs, tab, Permissions);
+
+    // Database passwords are secrets; revealing one on the tenant page asks what the vault asks.
+    private bool MayRevealSecrets => IsPortalView || (Permissions ?? EffectivePermissions.Nothing).Allows(TenantFeature.Secrets, AccessLevel.View);
+
     [Parameter] public required Data.App App { get; set; }
     [Parameter] public required Data.Environment Environment { get; set; }
     [Parameter] public Guid TenantId { get; set; }
@@ -2663,6 +2735,13 @@
 
     protected override async Task OnInitializedAsync()
     {
+        // Opened on deployments unless this person's role does not open that tab; then on the
+        // first one it does.
+        if (!TabOpens(section))
+        {
+            section = TenantSections.AppTabs.Keys.FirstOrDefault(TabOpens) ?? section;
+        }
+
         StatusNotifier.OnStatusChanged += HandleDeploymentStatusChanged;
         await LoadDeployments();
 
@@ -3284,6 +3363,12 @@
 
     private async Task ToggleDbCredentials(DatabaseBinding binding)
     {
+        if (!MayRevealSecrets)
+        {
+            Toasts.Error("Showing a password needs Secrets & certificates: View on your role.");
+            return;
+        }
+
         if (revealedDbBindingId == binding.Id)
         {
             revealedDbBindingId = null; dbCredSecrets = null; dbCredValues.Clear(); revealedDbPasswordSecretId = null; return;
@@ -3306,6 +3391,12 @@
 
     private async Task RevealDbPassword(VaultSecret secret)
     {
+        if (!MayRevealSecrets)
+        {
+            Toasts.Error("Showing a password needs Secrets & certificates: View on your role.");
+            return;
+        }
+
         dbPasswordRevealing = true; revealedDbPasswordSecretId = secret.Id;
         try { dbCredValues[secret.Id] = await VaultService.GetSecretValueByIdAsync(TenantId, secret.Id); }
         finally { dbPasswordRevealing = false; }

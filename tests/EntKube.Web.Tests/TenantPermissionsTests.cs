@@ -323,7 +323,89 @@ public class TenantPermissionsTests : IDisposable
         made.Should().OnlyContain(r => r.TenantId == ours && r.PermissionSchema == TenantRole.CurrentPermissionSchema);
     }
 
-    // ───────────────────────────── The catalog ─────────────────────────────
+    // ───────────────────────────── The platform (schema 3) ─────────────────────────────
+
+    /// <summary>
+    /// The platform permissions are enforced from schema 3. Until then membership allowed all of
+    /// it, so every older role — one from before #497 with no platform grants, a seeded Viewer with
+    /// "View", one an administrator set by hand — is carried across with the most on every
+    /// platform permission. Nobody can do less than before; administrators tighten afterwards.
+    /// </summary>
+    [Fact]
+    public async Task Every_older_role_keeps_the_whole_platform()
+    {
+        Guid preEnforcement = Role(ours, "Old member", Grants((TenantFeature.SupportTickets, AccessLevel.Edit)), schema: 2);
+        Guid seededViewer = Role(ours, "Viewer", Grants((TenantFeature.Clusters, AccessLevel.View), (TenantFeature.Apps, AccessLevel.View)), schema: 2);
+
+        await roles.CarryRolesAcrossAsync();
+
+        foreach (Guid role in new[] { preEnforcement, seededViewer })
+        {
+            Dictionary<TenantFeature, AccessLevel> stored = Stored(role);
+
+            foreach (FeaturePermission f in PermissionCatalog.Features.Where(f => f.Area == PermissionArea.Platform && f.Feature != TenantFeature.JitAccess))
+            {
+                stored.Should().Contain(f.Feature, f.Highest, $"{f.Label} was open to every member before");
+            }
+        }
+
+        Stored(preEnforcement).Should().Contain(TenantFeature.SupportTickets, AccessLevel.Edit, "nothing outside the platform is touched");
+        // JIT approval (Manage) was always checked and is not handed out; seeing the queue was
+        // open to every member, so that much is kept.
+        Stored(preEnforcement).Should().Contain(TenantFeature.JitAccess, AccessLevel.View);
+    }
+
+    [Fact]
+    public async Task A_role_made_since_platform_enforcement_is_left_as_it_is()
+    {
+        TenantRole made = await roles.CreateRoleAsync(ours, "Contractors");
+
+        await roles.CarryRolesAcrossAsync();
+
+        Stored(made.Id).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_new_tenants_member_works_the_platform_but_mints_no_tokens()
+    {
+        Dictionary<string, Dictionary<TenantFeature, AccessLevel>> byName = PermissionCatalog.DefaultRolesFor(ours)
+            .ToDictionary(r => r.Name, r => TenantRoleService.DecodePermissions(r.PermissionsJson));
+
+        byName["Member"].Should().Contain(TenantFeature.Clusters, AccessLevel.Edit);
+        byName["Member"].Should().Contain(TenantFeature.Cost, AccessLevel.View);
+        byName["Member"].Should().NotContainKey(TenantFeature.ApiTokens);
+        byName["Member"].Should().Contain(TenantFeature.JitAccess, AccessLevel.View, "the queue is seen, approving is Manage");
+        byName["Viewer"].Should().Contain(TenantFeature.Databases, AccessLevel.View);
+        byName["Viewer"].Should().NotContainKey(TenantFeature.Secrets, "a viewer is not shown the vault");
+        byName["Viewer"].Should().NotContainKey(TenantFeature.ApiTokens);
+        byName["Administrator"].Should().Contain(TenantFeature.ApiTokens, PermissionCatalog.Describe(TenantFeature.ApiTokens).Highest);
+    }
+
+    [Fact]
+    public void The_platform_features_keep_their_stored_numbers()
+    {
+        ((int)TenantFeature.Secrets).Should().Be(27);
+        ((int)TenantFeature.Alerting).Should().Be(28);
+        ((int)TenantFeature.Cost).Should().Be(29);
+        ((int)TenantFeature.Backups).Should().Be(30);
+        ((int)TenantFeature.Lifecycle).Should().Be(31);
+        ((int)TenantFeature.Governance).Should().Be(32);
+        ((int)TenantFeature.VirtualMachines).Should().Be(33);
+        ((int)TenantFeature.ApiTokens).Should().Be(34);
+    }
+
+    [Fact]
+    public void The_roles_page_says_how_far_each_permission_is_checked()
+    {
+        // Support and customers are checked on every page and write; the platform's pages are
+        // checked from this release, and its writes area by area after it.
+        PermissionCatalog.Features.Where(f => f.Area != PermissionArea.Platform)
+            .Should().OnlyContain(f => f.Enforcement == PermissionEnforcement.Full);
+        PermissionCatalog.Describe(TenantFeature.JitAccess).Enforcement.Should().Be(PermissionEnforcement.Full);
+        PermissionCatalog.Describe(TenantFeature.Clusters).Enforcement.Should().Be(PermissionEnforcement.Sections);
+    }
+
+    // ───────────────────────────── The catalog ─────────────────────────────    // ───────────────────────────── The catalog ─────────────────────────────
 
     [Fact]
     public void Every_feature_is_on_the_roles_page()

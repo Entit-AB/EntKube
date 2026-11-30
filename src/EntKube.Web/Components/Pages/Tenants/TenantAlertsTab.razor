@@ -525,6 +525,13 @@ else
     private async Task ExecuteRemediation(AlertRow row)
     {
         if (row.Remediation is null) return;
+
+        // A remediation acts on the cluster — restarts, scales — so it asks what changing a cluster does.
+        if (await PermissionGuard.RefusesAsync(Roles, TenantId, userId, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         executingKey = row.Key;
         StateHasChanged();
 
@@ -626,6 +633,12 @@ else
 
     private async Task SubmitBulkSilence()
     {
+        // Silencing decides what nobody will be told about: the alerting permission's.
+        if (await PermissionGuard.RefusesAsync(Roles, TenantId, userId, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         bulkSilenceError = null;
         bulkSilenceResult = null;
         isBulkSilencing = true;
@@ -676,6 +689,13 @@ else
     private async Task SubmitSilence()
     {
         if (silenceTarget is null) return;
+
+        // Silencing decides what nobody will be told about: the alerting permission's.
+        if (await PermissionGuard.RefusesAsync(Roles, TenantId, userId, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         silenceError = null;
 
         string[] parts = silenceForm.Matcher.Split('=', 2);

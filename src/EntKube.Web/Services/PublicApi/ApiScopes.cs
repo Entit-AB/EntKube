@@ -170,16 +170,29 @@ public static class ApiScopes
     /// <c>tickets:read</c> reads what "Tickets: View" reads, and <c>tickets:write</c> can merge
     /// tickets, which the support desk keeps at "Tickets: Manage".
     /// </summary>
-    public static (EntKube.Web.Data.TenantFeature Feature, EntKube.Web.Data.AccessLevel Level)? RoleNeededFor(string scope) => scope switch
+    public static IReadOnlyList<(EntKube.Web.Data.TenantFeature Feature, EntKube.Web.Data.AccessLevel Level)> RolesNeededFor(string scope) => scope switch
     {
-        TicketsRead => (EntKube.Web.Data.TenantFeature.SupportTickets, EntKube.Web.Data.AccessLevel.View),
-        TicketsWrite => (EntKube.Web.Data.TenantFeature.SupportTickets, EntKube.Web.Data.AccessLevel.Manage),
-        _ => null,
+        TicketsRead => [(EntKube.Web.Data.TenantFeature.SupportTickets, EntKube.Web.Data.AccessLevel.View)],
+        TicketsWrite => [(EntKube.Web.Data.TenantFeature.SupportTickets, EntKube.Web.Data.AccessLevel.Manage)],
+
+        // The platform's: each scope needs what the role would need to see or do the same on the
+        // page — every part of it. fleet:read also lists virtual machines.
+        FleetRead => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.View)],
+        AppsRead => [(EntKube.Web.Data.TenantFeature.Apps, EntKube.Web.Data.AccessLevel.View)],
+        AppsWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
+        VmsWrite => [(EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit)],
+        OpsRead or LogsRead => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.View)],
+        OpsWrite => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.Edit)],
+        ConfigRead => [(EntKube.Web.Data.TenantFeature.Cost, EntKube.Web.Data.AccessLevel.View)],
+        ConfigWrite => [(EntKube.Web.Data.TenantFeature.Cost, EntKube.Web.Data.AccessLevel.Manage)],
+
+        // SCIM provisions accounts installation-wide; a tenant role says nothing about it.
+        _ => [],
     };
 
     /// <summary>The scopes, of those asked for, that this person's role does not let them hand out.</summary>
     public static IReadOnlyList<string> NotGrantableBy(EffectivePermissions permissions, IEnumerable<string> scopes) =>
-        [.. scopes.Where(s => RoleNeededFor(s) is { } needed && !permissions.Allows(needed.Feature, needed.Level))];
+        [.. scopes.Where(s => RolesNeededFor(s).Any(needed => !permissions.Allows(needed.Feature, needed.Level)))];
 
     /// <summary>Every scope, in the order they should be presented.</summary>
     // Declared before All: static field initializers run in declaration order, so

@@ -40,9 +40,10 @@ public class TenantRole
 
     /// <summary>
     /// The version of the permission rules this build enforces. 1: role permissions enforced.
-    /// 2: knowledge-base categories and deleting answers moved from Edit to Manage.
+    /// 2: knowledge-base categories and deleting answers moved from Edit to Manage. 3: the
+    /// tenant page's platform sections enforced.
     /// </summary>
-    public const int CurrentPermissionSchema = 2;
+    public const int CurrentPermissionSchema = 3;
 
     // Navigation
     public Tenant Tenant { get; set; } = null!;

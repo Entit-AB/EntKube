@@ -37,7 +37,7 @@ public static class VirtualMachineConsoleEndpoint
     public static IEndpointConventionBuilder MapVirtualMachineConsole(this IEndpointRouteBuilder app) =>
         app.Map(RoutePrefix + "/{tenantId:guid}/{clusterId:guid}/{ns}/{name}/{kind}", async (
                 HttpContext http, Guid tenantId, Guid clusterId, string ns, string name, string kind,
-                UserAccessService access, VirtualMachineService vms) =>
+                UserAccessService access, TenantRoleService roles, VirtualMachineService vms) =>
             {
                 string? refusal = ConsoleRequest.Refusal(
                     http.WebSockets.IsWebSocketRequest, http.Request.Headers.Origin.ToString(),
@@ -57,6 +57,16 @@ public static class VirtualMachineConsoleEndpoint
                 {
                     // 404, not 403: whether a tenant id exists is not something to confirm to a stranger.
                     http.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                // A console is a keyboard on the machine: working virtual machines, not only being
+                // a member. Refused, rather than not found: a member may know the tenant exists.
+                if (!(await roles.PermissionsForAsync(tenantId, userId, http.RequestAborted))
+                        .Allows(EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit))
+                {
+                    http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await http.Response.WriteAsync("Your role does not let you work virtual machines here.", http.RequestAborted);
                     return;
                 }
 
