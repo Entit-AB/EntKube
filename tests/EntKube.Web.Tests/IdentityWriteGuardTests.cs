@@ -125,10 +125,12 @@ public class IdentityWriteGuardTests
 
         // Linking an unlinked realm to an app lets that customer's portal manage it: Edit. Linking
         // a realm that another app holds takes it away from that customer, so that branch asks for
-        // the top level. Unlinking only removes the binding.
+        // the top level. Unlinking takes the realm away from its customer just the same — were it
+        // only Edit, anybody refused the relink could unlink and link in two steps — so it asks
+        // for the top level too.
         new("Tenants/IdentityTab.razor", "LinkApp", TenantFeature.Keycloak, AccessLevel.Edit),
         new("Tenants/IdentityTab.razor", "LinkApp", TenantFeature.Keycloak, AccessLevel.Manage),
-        new("Tenants/IdentityTab.razor", "UnlinkApp", TenantFeature.Keycloak, AccessLevel.Edit),
+        new("Tenants/IdentityTab.razor", "UnlinkApp", TenantFeature.Keycloak, AccessLevel.Manage),
 
         // ── The theme editor ──
 
@@ -196,7 +198,9 @@ public class IdentityWriteGuardTests
     /// </summary>
     private static readonly GuardedWrite[] Reveals =
     [
-        // A confidential client's secret, on the client's Credentials tab.
+        // A confidential client's secret, on the client's Credentials tab. The tab opens for
+        // anybody, since regenerating the secret lives there; only the fetch of the current one
+        // asks, silently, and the tab says it is hidden.
         new("Tenants/IdentityTab.razor", "SwitchClientTab", TenantFeature.Secrets, AccessLevel.View),
 
         // The realm's stored SMTP password, which an older or external Keycloak returns in plain

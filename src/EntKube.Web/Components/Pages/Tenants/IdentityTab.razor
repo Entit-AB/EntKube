@@ -1046,7 +1046,7 @@
                                     }
                                     <ul class="nav nav-tabs mb-3 nav-sm" role="tablist" aria-label="Client settings">
                                         @foreach (string ct2 in new[] { "settings", "secret", "mappers" }
-                                            .Where(t => !(t == "secret" && (clientDetail.PublicClient || !MaySeeSecrets))))
+                                            .Where(t => !(t == "secret" && clientDetail.PublicClient)))
                                         {
                                             <li class="nav-item" role="presentation">
                                                 <button class="nav-link py-1 px-2 small @(clientEditTab == ct2 ? "active" : "")"
@@ -1143,6 +1143,13 @@
                                                         <i class="bi bi-@(showClientSecret ? "eye-slash" : "eye")"></i>
                                                     </button>
                                                 </div>
+                                            }
+                                            else if (!MaySeeSecrets)
+                                            {
+                                                <p class="text-muted small mb-2">
+                                                    <i class="bi bi-eye-slash me-1"></i>The current secret is hidden: seeing it takes
+                                                    @PermissionCatalog.Describe(TenantFeature.Secrets).Label: View. A secret you regenerate is shown to you.
+                                                </p>
                                             }
                                             <button class="btn btn-sm btn-warning"
                                                     @onclick='() => pendingConfirm = new PendingConfirm("Regenerate the client secret? The current secret stops working immediately and every integration using it must be updated. This cannot be undone.", "Regenerate", RegenerateSecret)'
@@ -1714,7 +1721,7 @@
             <div class="alert alert-success d-flex align-items-center gap-2 py-2 mb-3">
                 <i class="bi bi-link-45deg"></i>
                 <span>Linked to <strong>@selectedRealm.LinkedApp.Customer.Name / @selectedRealm.LinkedApp.Name</strong></span>
-                <button class="btn btn-sm btn-outline-secondary ms-auto" @onclick="UnlinkApp">Unlink</button>
+                <button class="btn btn-sm btn-outline-secondary ms-auto" @onclick="UnlinkApp" disabled="@(!MayManage)">Unlink</button>
             </div>
         }
         else
@@ -2574,9 +2581,9 @@ else
 
     private bool MaySeeSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.View) ?? false;
 
-    // What Keycloak itself sends in place of a stored password, and takes back on a save as "keep the
-    // one you have".
-    private const string KeycloakSecretMask = "**********";
+    // What Keycloak itself sends in place of a stored password. Saved back, the service puts the
+    // password the realm holds in its place, so the mask never overwrites it.
+    private const string KeycloakSecretMask = EntKube.Web.Services.KeycloakService.SecretMask;
 
     /// <summary>
     /// Loads the tenant's detected Keycloak instances and, when <see cref="EnvironmentId"/>
@@ -3339,8 +3346,8 @@ else
                 {
                     // The realm's settings carry its mail server's password, which an older or
                     // external Keycloak returns as it is stored. Whoever may not see secrets is shown
-                    // Keycloak's own mask in its place; saved back, the mask tells Keycloak to keep
-                    // the password it has.
+                    // Keycloak's own mask in its place; saved back, the mask is swapped for the
+                    // password the realm holds by the service, so it never reaches this page.
                     bool maySeeTheMailPassword = !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
                     KeycloakRealmSettings loaded = await KeycloakService.GetRealmSettingsAsync(TenantId, selectedRealm.Id);
 
@@ -3970,11 +3977,13 @@ else
         }
     }
 
-    // Unlinking takes away the customer portal's hold on the realm; it removes a binding, nothing in
-    // the realm itself.
+    // Unlinking takes the realm away from the customer whose portal manages its users, groups and
+    // identity providers. That is what makes relinking a held realm ask for the top level, and it
+    // asks the same here: were unlinking only Edit, whoever is refused the relink could unlink and
+    // then link in two steps, and that refusal would guard nothing.
     private async Task UnlinkApp()
     {
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts))
         {
             return;
         }
@@ -4123,10 +4132,12 @@ else
         {
             // A confidential client's secret is a secret like any in the vault: it is fetched only
             // for somebody who may see secrets. Asked before it is fetched, not before it is
-            // unmasked — a masked input still carries its value to the browser.
-            if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+            // unmasked — a masked input still carries its value to the browser. Anybody else still
+            // opens the tab, because regenerating the secret lives there and asks only for the
+            // right to change the realm: they are told the current secret is hidden and which
+            // permission shows it, and are not scolded with a toast for opening a tab.
+            if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View))
             {
-                clientEditTab = "settings";
                 return;
             }
 

@@ -20,7 +20,7 @@ namespace EntKube.Web.Tests;
 
 /// <summary>
 /// The identity sections as a person uses them: the Identity tab opening a Keycloak instance,
-/// deleting a realm and showing a realm's mail password; the directory tab removing an entry and
+/// deleting a realm, showing a realm's mail password and a client's secret; the directory tab removing an entry and
 /// applying itself to the cluster; the mail tab's domains, which save as they are changed. Each is
 /// tried by somebody whose role falls short — and nothing may change — and by somebody who holds
 /// the level, so the guard is seen to let the change through.
@@ -361,6 +361,61 @@ public sealed class IdentityGuardRenderTests : BunitContext, IDisposable
         shown.Should().Be(KeycloakAdminApi.SmtpPassword);
     }
 
+    // ───────────────────────────── A client's secret ─────────────────────────────
+
+    private async Task<IRenderedComponent<IdentityTab>> OpenThePortalClientsCredentialsAsync()
+    {
+        IRenderedComponent<IdentityTab> tab = await OpenTheInstanceAsync();
+
+        await tab.InvokeAsync(() => tab.Find("button[aria-label='Manage realm Staff']").Click());
+        tab.WaitForAssertion(() => tab.FindAll("button[role='tab']").Should().Contain(b => b.TextContent.Trim() == "Clients"));
+        await tab.InvokeAsync(() => tab.FindAll("button[role='tab']").First(b => b.TextContent.Trim() == "Clients").Click());
+        tab.WaitForAssertion(() => tab.FindAll("button[aria-label='Edit client portal']").Should().NotBeEmpty());
+
+        await tab.InvokeAsync(() => tab.Find("button[aria-label='Edit client portal']").Click());
+        tab.WaitForAssertion(() => tab.FindAll("button[role='tab']").Should().Contain(b => b.TextContent.Trim() == "Credentials",
+            "the Credentials tab is where the secret is regenerated, so it is offered to anybody who may open the client"));
+        await tab.InvokeAsync(() => tab.FindAll("button[role='tab']").First(b => b.TextContent.Trim() == "Credentials").Click());
+        tab.WaitForAssertion(() => tab.Markup.Should().Contain("Regenerate Secret"));
+
+        return tab;
+    }
+
+    /// <summary>
+    /// ⭐ The Credentials tab was hidden from whoever may not see secrets, which hid the Regenerate
+    /// Secret button with it — although regenerating asks only for the right to change the realm,
+    /// and the secret it mints is shown to whoever minted it.
+    /// </summary>
+    [Fact]
+    public async Task Whoever_may_not_see_secrets_is_told_the_current_one_is_hidden_and_may_still_regenerate_it()
+    {
+        permissions = Holding((TenantFeature.Keycloak, AccessLevel.Edit));
+
+        IRenderedComponent<IdentityTab> tab = await OpenThePortalClientsCredentialsAsync();
+
+        keycloak.Requests.Should().NotContain($"GET {KeycloakAdminApi.ClientSecretUrl}", "the current secret is never fetched for them");
+        tab.Markup.Should().Contain("The current secret is hidden").And.NotContain(KeycloakAdminApi.CurrentClientSecret);
+        Refused(TenantFeature.Secrets, AccessLevel.View).Should().BeFalse("opening a tab is not refused with a toast");
+
+        await tab.InvokeAsync(() => Button(tab, "Regenerate Secret").Click());
+        await tab.InvokeAsync(() => Button(tab, "Regenerate").Click());
+
+        tab.WaitForAssertion(() => keycloak.Requests.Should().Contain($"POST {KeycloakAdminApi.ClientSecretUrl}"));
+        tab.WaitForAssertion(() => tab.Markup.Should().Contain(KeycloakAdminApi.RegeneratedClientSecret,
+            "a secret the person has just minted is shown at the level that minted it"));
+    }
+
+    [Fact]
+    public async Task Whoever_may_see_secrets_is_shown_the_clients_current_secret()
+    {
+        permissions = Holding((TenantFeature.Keycloak, AccessLevel.Edit), (TenantFeature.Secrets, AccessLevel.View));
+
+        IRenderedComponent<IdentityTab> tab = await OpenThePortalClientsCredentialsAsync();
+
+        tab.WaitForAssertion(() => tab.Markup.Should().Contain(KeycloakAdminApi.CurrentClientSecret));
+        tab.Markup.Should().NotContain("The current secret is hidden");
+    }
+
     // ───────────────────────────── The mail server's domains ─────────────────────────────
 
     private async Task<IRenderedComponent<MailTab>> OpenTheDomainsAsync()
@@ -440,6 +495,12 @@ public sealed class IdentityGuardRenderTests : BunitContext, IDisposable
 
         public const string SmtpPassword = "the-realms-smtp-password";
 
+        public const string ClientSecretUrl = $"{BaseUrl}/admin/realms/staff/clients/c1/client-secret";
+
+        public const string CurrentClientSecret = "the-clients-current-secret";
+
+        public const string RegeneratedClientSecret = "a-freshly-minted-secret";
+
         public List<string> Requests { get; } = [];
 
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
@@ -449,19 +510,50 @@ public sealed class IdentityGuardRenderTests : BunitContext, IDisposable
             string url = request.RequestUri!.ToString();
             Requests.Add($"{request.Method} {url}");
 
-            string body = url.EndsWith("/protocol/openid-connect/token", StringComparison.Ordinal)
-                ? """{"access_token":"token","expires_in":300}"""
-                : url == $"{BaseUrl}/admin/realms" && request.Method == HttpMethod.Get
-                    ? """[{"realm":"master","enabled":true},{"realm":"staff","enabled":true},{"realm":"customers","displayName":"Customers","enabled":true}]"""
-                    : url == $"{BaseUrl}/admin/realms/staff" && request.Method == HttpMethod.Get
-                        ? "{\"realm\":\"staff\",\"smtpServer\":{\"host\":\"smtp.entit.se\",\"auth\":\"true\",\"user\":\"noreply\",\"password\":\""
-                            + SmtpPassword + "\"}}"
-                        : "[]";
-
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                Content = new StringContent(AnswerTo(request.Method, url), Encoding.UTF8, "application/json"),
             });
+        }
+
+        private static string AnswerTo(HttpMethod method, string url)
+        {
+            if (url.EndsWith("/protocol/openid-connect/token", StringComparison.Ordinal))
+            {
+                return """{"access_token":"token","expires_in":300}""";
+            }
+
+            if (method == HttpMethod.Get && url == $"{BaseUrl}/admin/realms")
+            {
+                return """[{"realm":"master","enabled":true},{"realm":"staff","enabled":true},{"realm":"customers","displayName":"Customers","enabled":true}]""";
+            }
+
+            if (method == HttpMethod.Get && url == $"{BaseUrl}/admin/realms/staff")
+            {
+                return "{\"realm\":\"staff\",\"smtpServer\":{\"host\":\"smtp.entit.se\",\"auth\":\"true\",\"user\":\"noreply\",\"password\":\""
+                    + SmtpPassword + "\"}}";
+            }
+
+            // The staff realm has one confidential client, whose secret is read and regenerated
+            // on its Credentials tab.
+            if (method == HttpMethod.Get && url == $"{BaseUrl}/admin/realms/staff/clients?max=200")
+            {
+                return """[{"id":"c1","clientId":"portal","enabled":true}]""";
+            }
+
+            if (method == HttpMethod.Get && url == $"{BaseUrl}/admin/realms/staff/clients/c1")
+            {
+                return """{"id":"c1","clientId":"portal","enabled":true}""";
+            }
+
+            if (url == ClientSecretUrl)
+            {
+                return method == HttpMethod.Post
+                    ? "{\"value\":\"" + RegeneratedClientSecret + "\"}"
+                    : "{\"value\":\"" + CurrentClientSecret + "\"}";
+            }
+
+            return "[]";
         }
     }
 }

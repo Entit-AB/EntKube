@@ -4447,11 +4447,30 @@ public class KeycloakService(
         };
     }
 
+    /// <summary>
+    /// What Keycloak sends in place of a stored secret, and what the Identity tab shows in place of
+    /// a realm's mail password to somebody who may not see secrets.
+    /// </summary>
+    public const string SecretMask = "**********";
+
     public async Task UpdateRealmSettingsAsync(
         Guid tenantId, Guid realmId, KeycloakRealmSettings settings, CancellationToken ct = default)
     {
         (KeycloakRealm realm, string token) = await LoadRealmAndTokenAsync(tenantId, realmId, ct);
         HttpClient http = CreateHttpClient();
+
+        // Somebody who may not see secrets was shown the mask in place of the mail server's
+        // password, and the form hands it back unchanged. A current Keycloak reads its mask as
+        // "keep the password you have", but an older or external one stores what it is sent: the
+        // real password would become ten asterisks. So the password Keycloak holds is read again
+        // here and sent back in the mask's place. It is never handed to the page, and leaving the
+        // password out instead is no safer — a mail server sent without one may lose it.
+        string smtpPassword = settings.SmtpPassword;
+
+        if (settings.SmtpAuth && smtpPassword == SecretMask)
+        {
+            smtpPassword = await StoredSmtpPasswordAsync(http, realm, token, ct);
+        }
 
         object smtpServer = string.IsNullOrWhiteSpace(settings.SmtpHost)
             ? new { }
@@ -4462,7 +4481,7 @@ public class KeycloakService(
                     port = settings.SmtpPort,
                     from = settings.SmtpFrom,
                     user = settings.SmtpUser,
-                    password = settings.SmtpPassword,
+                    password = smtpPassword,
                     ssl = settings.SmtpSsl ? "true" : "false",
                     starttls = settings.SmtpStarttls ? "true" : "false",
                     auth = "true"
@@ -4507,6 +4526,32 @@ public class KeycloakService(
         }, ct);
 
         resp.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
+    /// The mail server password the realm holds now, as Keycloak returns it: the password itself
+    /// from an older or external Keycloak, the mask from a current one (which takes it back as
+    /// "keep"), or empty when the realm has none.
+    /// </summary>
+    private static async Task<string> StoredSmtpPasswordAsync(
+        HttpClient http, KeycloakRealm realm, string token, CancellationToken ct)
+    {
+        HttpResponseMessage resp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get,
+            $"{realm.ComponentConfig.AdminUrl}/admin/realms/{realm.RealmName}")
+        {
+            Headers = { Authorization = new AuthenticationHeaderValue("Bearer", token) }
+        }, ct);
+
+        resp.EnsureSuccessStatusCode();
+
+        using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+
+        if (doc.RootElement.TryGetProperty("smtpServer", out JsonElement smtp) && smtp.ValueKind == JsonValueKind.Object)
+        {
+            return smtp.GetStringOrDefault("password") ?? "";
+        }
+
+        return "";
     }
 }
 
