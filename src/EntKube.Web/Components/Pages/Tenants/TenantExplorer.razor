@@ -384,8 +384,13 @@ else
 
         <section class="detail-pane">
             @* What this person may do here, handed down to whatever opens: each section checks
-               the changes made in it against the same permissions. *@
-            <CascadingValue Value="permissions">
+               the changes made in it against the same permissions.
+               The permissions only change when the tenant does, so the cascade is fixed: an
+               ordinary one would hand them down again on every click in the tree, and every
+               section that reloads when its parameters are set would throw away what the person
+               was editing. It is keyed on the permissions, so another tenant's permissions
+               rebuild the pane with them instead of leaving the first tenant's in place. *@
+            <CascadingValue Value="permissions" IsFixed="true" @key="permissions">
             @if (selectedApp is not null && selectedAppCustomer is not null)
             {
                 @if (Refusal(TenantSections.App) is string refusedApp)
