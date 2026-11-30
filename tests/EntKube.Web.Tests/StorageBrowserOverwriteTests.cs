@@ -125,4 +125,53 @@ public class StorageBrowserOverwriteTests
         // Assert
         answer.Should().Be(StorageBrowser.OverwriteAnswer.Yes);
     }
+
+    [Fact]
+    public async Task AnyAlreadyInTheBucketAsync_BucketCannotAnswer_CountsAsTaken()
+    {
+        // Arrange — the bucket fails to answer (no access, the endpoint down). That is not a "no",
+        // so nobody can say the name is free.
+        Func<string, Task<bool>> exists = _ => Task.FromException<bool>(new HttpRequestException("endpoint down"));
+
+        // Act
+        bool taken = await StorageBrowser.AnyAlreadyInTheBucketAsync(exists, ["photos/new.jpg"]);
+
+        // Assert
+        taken.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AnyAlreadyInTheBucketAsync_NoNameInTheBucket_IsNotTaken()
+    {
+        // Arrange — the bucket says plainly that every chosen name is free.
+        Func<string, Task<bool>> exists = _ => Task.FromResult(false);
+
+        // Act
+        bool taken = await StorageBrowser.AnyAlreadyInTheBucketAsync(
+            exists, ["photos/new.jpg", "photos/mountain.jpg"]);
+
+        // Assert
+        taken.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AnyAlreadyInTheBucketAsync_OneNameInTheBucket_IsTakenAndStopsAsking()
+    {
+        // Arrange — the second of three names is already in the bucket. Once that is known the
+        // answer cannot change, so the third name need not be asked about.
+        List<string> asked = [];
+        Func<string, Task<bool>> exists = key =>
+        {
+            asked.Add(key);
+            return Task.FromResult(key == "photos/beach.jpg");
+        };
+
+        // Act
+        bool taken = await StorageBrowser.AnyAlreadyInTheBucketAsync(
+            exists, ["photos/new.jpg", "photos/beach.jpg", "photos/mountain.jpg"]);
+
+        // Assert
+        taken.Should().BeTrue();
+        asked.Should().Equal("photos/new.jpg", "photos/beach.jpg");
+    }
 }

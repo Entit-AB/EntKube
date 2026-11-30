@@ -421,10 +421,12 @@
         // Whether a name is taken is read from this folder's listing on screen. When that listing is only
         // the first page of a bigger folder and the names are not on it, the bucket itself is asked about
         // each one. When nothing can tell, the upload counts as an overwrite, so the larger question is
-        // asked.
+        // asked. One gap remains: a complete listing is trusted as it stands, so a name another client
+        // adds after the listing loaded can still be replaced at Edit.
         OverwriteAnswer fromListing = OverwritesAnExistingObject(listing, listedPrefix, folder, keys);
         bool overwrites = fromListing == OverwriteAnswer.Yes
-            || (fromListing == OverwriteAnswer.AskTheBucket && await AnyAlreadyInTheBucketAsync(keys));
+            || (fromListing == OverwriteAnswer.AskTheBucket
+                && await AnyAlreadyInTheBucketAsync(k => BrowserService.ExistsAsync(TenantId, Link, k), keys));
 
         if (overwrites
             ? PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts)
@@ -496,16 +498,21 @@
     }
 
     /// <summary>
-    /// Asks the bucket, one name at a time, whether any of these keys is already taken. A question
-    /// the bucket cannot answer counts as taken, so the upload is asked the larger question.
+    /// Asks the bucket, one name at a time, whether any of these keys is already taken, stopping at
+    /// the first that is. A question the bucket cannot answer counts as taken, so the upload is asked
+    /// the larger question. The page hands in how to ask (<paramref name="exists"/>), so the tests
+    /// can pin the decision without a bucket; public for the same reason as
+    /// <see cref="OverwritesAnExistingObject"/>.
     /// </summary>
-    private async Task<bool> AnyAlreadyInTheBucketAsync(IEnumerable<string> keys)
+    public static async Task<bool> AnyAlreadyInTheBucketAsync(
+        Func<string, Task<bool>> exists, IEnumerable<string> keys)
     {
         try
         {
             foreach (string key in keys)
             {
-                if (await BrowserService.ExistsAsync(TenantId, Link, key))
+                // One taken name is enough: the upload overwrites, and the rest need not be asked.
+                if (await exists(key))
                 {
                     return true;
                 }
