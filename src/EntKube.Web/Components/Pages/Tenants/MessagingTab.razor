@@ -1558,8 +1558,8 @@
         // Changing the replicas or storage of an existing broker, or moving it to a newer patch of the same
         // version, changes how it runs: day-to-day work. Moving it to another major version is different:
         // the operator upgrades the nodes in place and RabbitMQ does not support going back down, so that
-        // edit takes the permission's top level. A version that cannot be read
-        // counts as the major case, so the larger question is asked.
+        // edit takes the permission's top level. A version that cannot be read counts as the major case,
+        // so the larger question is asked.
         bool isMajorUpgrade = DatabaseTab.IsMajorVersionChange(cluster.RabbitMQVersion, editModel.Version);
 
         if (isMajorUpgrade

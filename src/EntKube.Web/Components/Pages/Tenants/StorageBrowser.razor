@@ -67,9 +67,11 @@
                 }
                 @if (CanEdit)
                 {
-                    <label class="btn btn-sm btn-outline-primary mb-0" title="Upload file(s)" style="cursor:pointer">
+                    @* While a folder loads, the names on screen belong to the folder before it, so an upload
+                       waits until the new folder's listing is in. *@
+                    <label class="btn btn-sm btn-outline-primary mb-0 @(loading ? "disabled" : "")" title="Upload file(s)" style="cursor:pointer">
                         <i class="bi bi-upload me-1"></i><span class="d-none d-sm-inline">Upload</span>
-                        <InputFile OnChange="HandleFileUpload" class="d-none" multiple />
+                        <InputFile OnChange="HandleFileUpload" class="d-none" multiple disabled="@loading" />
                     </label>
                 }
             </div>
@@ -301,6 +303,11 @@
     private string currentPrefix = "";
     private List<BreadcrumbItem> breadcrumbs = new();
     private StorageBrowseResult? listing;
+
+    // The folder the listing above was read from. Opening another folder changes currentPrefix at once,
+    // but the old listing stays in memory until the new one arrives; this tells the two apart.
+    private string? listedPrefix;
+
     private bool loading = true;
     private string? error;
     private bool uploadingFile;
@@ -357,6 +364,9 @@
 
     private async Task LoadListing()
     {
+        // The folder being read is noted before the wait, so the listing that comes back is labelled
+        // with the folder it was really read from, even if the person has moved on in the meantime.
+        string prefix = currentPrefix;
         loading = true;
         error = null;
         selectedKeys.Clear();
@@ -364,12 +374,15 @@
         StateHasChanged();
         try
         {
-            listing = await BrowserService.ListAsync(TenantId, Link, currentPrefix);
+            listing = await BrowserService.ListAsync(TenantId, Link, prefix);
+            listedPrefix = prefix;
         }
         catch (Exception ex)
         {
+            // No listing came back, so nothing on screen describes any folder.
             error = ex.Message;
             listing = null;
+            listedPrefix = null;
         }
         finally
         {
@@ -399,10 +412,19 @@
         // Uploading a file under a new name adds an object to an existing bucket: day-to-day work, not
         // something a viewer does. Uploading one under a name that is already there replaces that object,
         // and its old content is gone for good — that destroys data, so it takes the permission's top
-        // level. Whether a name is taken is read from the listing on screen; when it cannot be told, the
-        // upload counts as an overwrite, so the larger question is asked.
+        // level. The folder is noted once, so the names checked are the names written, even if the
+        // person opens another folder while this runs.
+        string folder = currentPrefix;
         IReadOnlyList<IBrowserFile> chosen = e.GetMultipleFiles(e.FileCount);
-        bool overwrites = OverwritesAnExistingObject(listing, chosen.Select(f => currentPrefix + f.Name));
+        List<string> keys = [.. chosen.Select(f => folder + f.Name)];
+
+        // Whether a name is taken is read from this folder's listing on screen. When that listing is only
+        // the first page of a bigger folder and the names are not on it, the bucket itself is asked about
+        // each one. When nothing can tell, the upload counts as an overwrite, so the larger question is
+        // asked.
+        OverwriteAnswer fromListing = OverwritesAnExistingObject(listing, listedPrefix, folder, keys);
+        bool overwrites = fromListing == OverwriteAnswer.Yes
+            || (fromListing == OverwriteAnswer.AskTheBucket && await AnyAlreadyInTheBucketAsync(keys));
 
         if (overwrites
             ? PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts)
@@ -418,7 +440,7 @@
         {
             foreach (IBrowserFile file in e.GetMultipleFiles(20))
             {
-                string key = currentPrefix + file.Name;
+                string key = folder + file.Name;
                 using Stream stream = file.OpenReadStream(maxAllowedSize: 100 * 1024 * 1024);
                 await BrowserService.UploadAsync(TenantId, Link, key, stream, file.ContentType);
             }
@@ -434,31 +456,69 @@
         }
     }
 
-    // The bucket is listed one page at a time: StorageBrowserService.ListAsync asks for at most this many
-    // entries, folders and files together, and does not fetch a second page.
-    private const int ListingPageSize = 1000;
+    /// <summary>
+    /// What the listing on screen can say about whether an upload replaces an object already in the
+    /// bucket: yes, no, or that it cannot tell and the bucket has to be asked.
+    /// </summary>
+    public enum OverwriteAnswer
+    {
+        No,
+        Yes,
+        AskTheBucket
+    }
 
     /// <summary>
-    /// Whether uploading under these keys would replace an object already in the bucket. The answer
-    /// comes from the listing on screen. When there is no listing, or it came back as full as one page
-    /// can be (so more may lie beyond it), nobody can say the names are free, and the answer is yes.
+    /// Whether uploading under these keys would replace an object already in the bucket, as far as
+    /// the listing on screen can tell. Public rather than private so the tests can pin it directly:
+    /// the test project has no <c>InternalsVisibleTo</c>.
     /// </summary>
-    private static bool OverwritesAnExistingObject(StorageBrowseResult? shown, IEnumerable<string> keys)
+    public static OverwriteAnswer OverwritesAnExistingObject(
+        StorageBrowseResult? shown, string? listedPrefix, string currentPrefix, IEnumerable<string> keys)
     {
-        if (shown is null)
+        // With no listing, or a listing of some other folder (the one left on screen while the new
+        // folder loads), nobody can say the names are free, so the answer is yes.
+        if (shown is null || listedPrefix != currentPrefix)
         {
-            return true;
+            return OverwriteAnswer.Yes;
         }
 
-        // The folder's own marker is left out of a listing, so a full page can show one entry fewer.
-        if (shown.Folders.Count + shown.Objects.Count >= ListingPageSize - 1)
-        {
-            return true;
-        }
-
+        // A name that is on the listing is taken for certain, however much of the folder it shows.
         HashSet<string> existing = [.. shown.Objects.Select(o => o.Key)];
 
-        return keys.Any(existing.Contains);
+        if (keys.Any(existing.Contains))
+        {
+            return OverwriteAnswer.Yes;
+        }
+
+        // The names are not on the page. When the page is the whole folder, they are free; when the
+        // folder goes on past it, they may be further down, and only the bucket can say.
+        return shown.IsTruncated ? OverwriteAnswer.AskTheBucket : OverwriteAnswer.No;
+    }
+
+    /// <summary>
+    /// Asks the bucket, one name at a time, whether any of these keys is already taken. A question
+    /// the bucket cannot answer counts as taken, so the upload is asked the larger question.
+    /// </summary>
+    private async Task<bool> AnyAlreadyInTheBucketAsync(IEnumerable<string> keys)
+    {
+        try
+        {
+            foreach (string key in keys)
+            {
+                if (await BrowserService.ExistsAsync(TenantId, Link, key))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception)
+        {
+            // The bucket did not answer (no access, the endpoint down): nobody can say the names are
+            // free, so they count as taken.
+            return true;
+        }
     }
 
     private async Task CreateFolder()
