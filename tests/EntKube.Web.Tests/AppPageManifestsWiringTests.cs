@@ -44,6 +44,8 @@ public class AppPageManifestsWiringTests : IDisposable
     private Guid tenantId;
     private AppDeployment deployment = null!;
     private DeploymentManifest secret = null!;
+    private App storedApp = null!;
+    private Data.Environment storedEnvironment = null!;
 
     public AppPageManifestsWiringTests()
     {
@@ -74,6 +76,7 @@ public class AppPageManifestsWiringTests : IDisposable
 
         Data.Environment environment = new() { Id = Guid.NewGuid(), TenantId = tenantId, Name = "production" };
         db.Environments.Add(environment);
+        storedEnvironment = environment;
 
         KubernetesCluster cluster = new()
         {
@@ -90,6 +93,7 @@ public class AppPageManifestsWiringTests : IDisposable
 
         App app = new() { Id = Guid.NewGuid(), CustomerId = customer.Id, Name = "billing-api" };
         db.Apps.Add(app);
+        storedApp = app;
         db.SaveChanges();
 
         deployment = await deployments.CreateDeploymentAsync(
@@ -104,7 +108,11 @@ public class AppPageManifestsWiringTests : IDisposable
     {
         // The parameters are set as the renderer sets them, from outside: setting a component's
         // parameter in code is what the Blazor analyzer warns about, and rightly so in a page.
-        AppEnvironmentDetail page = new();
+        // The page cannot be built at all without the app and environment it shows, which the
+        // compiler insists on in the initializer; the rest is set from outside as above.
+#pragma warning disable BL0005
+        AppEnvironmentDetail page = new() { App = storedApp, Environment = storedEnvironment };
+#pragma warning restore BL0005
         Member("TenantId").SetValue(page, tenantId);
         Member("Permissions").SetValue(page, EffectivePermissions.Granting(grants.ToDictionary(g => g.Feature, g => g.Level)));
         Member("DeploymentService").SetValue(page, deployments);
