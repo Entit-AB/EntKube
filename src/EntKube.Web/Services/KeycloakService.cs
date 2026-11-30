@@ -4486,6 +4486,21 @@ public class KeycloakService(
                 throw new InvalidOperationException("Changing the mail server or its user needs its password entered again.");
             }
 
+            // The same server and user can still be reached another way. With SSL and STARTTLS
+            // both turned off where the stored server had either, the password would cross the
+            // network in plain text on the next mail, readable by anybody in between. And another
+            // port is not necessarily the same mail server — anything can listen there. Either
+            // way the stored password stays where it is until somebody who knows it types it in.
+            bool storedEncrypted = stored.Ssl || stored.StartTls;
+            bool submittedEncrypted = settings.SmtpSsl || settings.SmtpStarttls;
+            bool encryptionDropped = storedEncrypted && !submittedEncrypted;
+            bool samePort = string.Equals(settings.SmtpPort.Trim(), stored.Port.Trim(), StringComparison.Ordinal);
+
+            if (encryptionDropped || !samePort)
+            {
+                throw new InvalidOperationException("Changing how the mail server is reached needs its password entered again.");
+            }
+
             smtpPassword = stored.Password;
         }
 
@@ -4546,12 +4561,12 @@ public class KeycloakService(
     }
 
     /// <summary>
-    /// The mail server a realm holds now: its host, the user Keycloak signs in as, and the
-    /// password as Keycloak returns it — the password itself from an older or external Keycloak,
-    /// the mask from a current one (which takes it back as "keep"). Each is empty when the realm
-    /// has none.
+    /// The mail server a realm holds now: its host and port, whether it is reached over SSL or
+    /// STARTTLS, the user Keycloak signs in as, and the password as Keycloak returns it — the
+    /// password itself from an older or external Keycloak, the mask from a current one (which
+    /// takes it back as "keep"). The texts are empty and the switches off when the realm has none.
     /// </summary>
-    private sealed record StoredSmtpServer(string Host, string User, string Password);
+    private sealed record StoredSmtpServer(string Host, string Port, bool Ssl, bool StartTls, string User, string Password);
 
     /// <summary>
     /// Reads the mail server the realm holds now, so a save can tell whether the password it
@@ -4572,15 +4587,22 @@ public class KeycloakService(
 
         // A realm that never had a mail server has no smtpServer at all, or an empty one: then
         // nothing is stored, and any server the form names is a new one.
+        //
+        // Keycloak hands the port and both switches back as text ("465", "true"). A port it does
+        // not return is read as the settings form reads it, 465, so saving the form untouched is
+        // never taken for a move to another port.
         if (doc.RootElement.TryGetProperty("smtpServer", out JsonElement smtp) && smtp.ValueKind == JsonValueKind.Object)
         {
             return new StoredSmtpServer(
-                smtp.GetStringOrDefault("host") ?? "",
-                smtp.GetStringOrDefault("user") ?? "",
-                smtp.GetStringOrDefault("password") ?? "");
+                Host: smtp.GetStringOrDefault("host") ?? "",
+                Port: smtp.GetStringOrDefault("port") ?? "465",
+                Ssl: smtp.GetStringOrDefault("ssl") == "true",
+                StartTls: smtp.GetStringOrDefault("starttls") == "true",
+                User: smtp.GetStringOrDefault("user") ?? "",
+                Password: smtp.GetStringOrDefault("password") ?? "");
         }
 
-        return new StoredSmtpServer("", "", "");
+        return new StoredSmtpServer(Host: "", Port: "465", Ssl: false, StartTls: false, User: "", Password: "");
     }
 }
 

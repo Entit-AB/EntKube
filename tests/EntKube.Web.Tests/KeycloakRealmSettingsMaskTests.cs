@@ -20,9 +20,11 @@ namespace EntKube.Web.Tests;
 /// stop. So the service, not the page, puts the stored password back in the mask's place: the
 /// secret never has to enter the page to survive a save.</para>
 ///
-/// <para>It does so only for the mail server and user the password was stored with. Anybody else's
-/// server would be handed the real password the next time the realm sends mail, so a save that
-/// changes either and keeps the mask is refused.</para>
+/// <para>It does so only for the mail server and user the password was stored with, reached the
+/// way it was stored: on the same port, and still encrypted if it was. Anybody else's server would
+/// be handed the real password the next time the realm sends mail, and an unencrypted connection
+/// would show it to anybody listening, so a save that changes any of these and keeps the mask is
+/// refused.</para>
 /// </summary>
 public sealed class KeycloakRealmSettingsMaskTests : IDisposable
 {
@@ -175,6 +177,50 @@ public sealed class KeycloakRealmSettingsMaskTests : IDisposable
     }
 
     /// <summary>
+    /// ⭐ The same server and user, but reached without SSL or STARTTLS. The stored password would
+    /// cross the network in plain text on the realm's next mail, readable by anybody between
+    /// Keycloak and the server — which is as good as handing it over. Nothing is sent.
+    /// </summary>
+    [Fact]
+    public async Task UpdateRealmSettingsAsync_WithTheMaskAndEncryptionTurnedOff_IsRefusedAndSendsNothing()
+    {
+        // Arrange — the realm holds its mail server behind SSL; the form turns both kinds off.
+        KeycloakRealmSettings settings = await service.GetRealmSettingsAsync(tenantId, realmId);
+        settings.SmtpSsl = false;
+        settings.SmtpStarttls = false;
+        settings.SmtpPassword = KeycloakService.SecretMask;
+
+        // Act
+        Func<Task> save = () => service.UpdateRealmSettingsAsync(tenantId, realmId, settings);
+
+        // Assert
+        await save.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("Changing how the mail server is reached needs its password entered again.");
+        keycloak.PutBodies.Should().BeEmpty("the realm is not updated at all");
+    }
+
+    /// <summary>
+    /// The same server and user on another port: whatever listens there is not necessarily the
+    /// mail server the password was stored for, so it is not handed the password either.
+    /// </summary>
+    [Fact]
+    public async Task UpdateRealmSettingsAsync_WithTheMaskAndAnotherPort_IsRefusedAndSendsNothing()
+    {
+        // Arrange
+        KeycloakRealmSettings settings = await service.GetRealmSettingsAsync(tenantId, realmId);
+        settings.SmtpPort = "2525";
+        settings.SmtpPassword = KeycloakService.SecretMask;
+
+        // Act
+        Func<Task> save = () => service.UpdateRealmSettingsAsync(tenantId, realmId, settings);
+
+        // Assert
+        await save.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("Changing how the mail server is reached needs its password entered again.");
+        keycloak.PutBodies.Should().BeEmpty("the realm is not updated at all");
+    }
+
+    /// <summary>
     /// The other side: a password somebody typed is the new password, and is sent as typed.
     /// </summary>
     [Fact]
@@ -192,8 +238,8 @@ public sealed class KeycloakRealmSettingsMaskTests : IDisposable
     }
 
     /// <summary>
-    /// An older Keycloak's admin API: a token for the admin, the staff realm with its mail server's
-    /// password in plain text, and an empty answer to anything else. It keeps the body of every
+    /// An older Keycloak's admin API: a token for the admin, the staff realm with its mail server
+    /// reached over SSL on port 465 and its password in plain text, and an empty answer to anything else. It keeps the body of every
     /// realm update it is sent.
     /// </summary>
     private sealed class KeycloakAdminApi : HttpMessageHandler, IHttpClientFactory
@@ -218,7 +264,7 @@ public sealed class KeycloakRealmSettingsMaskTests : IDisposable
             string body = url.EndsWith("/protocol/openid-connect/token", StringComparison.Ordinal)
                 ? """{"access_token":"token","expires_in":300}"""
                 : url == $"{BaseUrl}/admin/realms/staff" && request.Method == HttpMethod.Get
-                    ? "{\"realm\":\"staff\",\"smtpServer\":{\"host\":\"smtp.entit.se\",\"port\":\"465\",\"auth\":\"true\",\"user\":\"noreply\",\"password\":\""
+                    ? "{\"realm\":\"staff\",\"smtpServer\":{\"host\":\"smtp.entit.se\",\"port\":\"465\",\"ssl\":\"true\",\"starttls\":\"false\",\"auth\":\"true\",\"user\":\"noreply\",\"password\":\""
                         + StoredSmtpPassword + "\"}}"
                     : "{}";
 
