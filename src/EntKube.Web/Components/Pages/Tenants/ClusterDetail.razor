@@ -26,6 +26,7 @@
 @inject IngestTokenService IngestTokens
 @inject EntKubeTelemetryService EntKubeTelemetry
 @inject Microsoft.Extensions.Configuration.IConfiguration Config
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Cluster Detail — a full-page view for a single cluster.
@@ -62,7 +63,7 @@
                 </div>
             </div>
 
-            @if (!confirmDelete)
+            @if (!confirmDelete && Can(TenantFeature.Clusters, AccessLevel.Manage))
             {
                 <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmDelete = true"
                         title="Forget this cluster in EntKube. The cluster and its workloads keep running.">
@@ -688,9 +689,12 @@ else if (section == "components")
     else
     {
         <div class="d-flex gap-2 mb-3">
-            <button class="btn btn-primary btn-sm" @onclick="() => showRegisterForm = true">
-                <i class="bi bi-plus-lg me-1"></i>Add Component
-            </button>
+            @if (Can(TenantFeature.Clusters, AccessLevel.Manage))
+            {
+                <button class="btn btn-primary btn-sm" @onclick="() => showRegisterForm = true">
+                    <i class="bi bi-plus-lg me-1"></i>Add Component
+                </button>
+            }
             <button class="btn btn-outline-secondary btn-sm" @onclick="ScanClusterComponents" disabled="@scanning">
                 @if (scanning)
                 {
@@ -1156,7 +1160,7 @@ else if (section == "components")
                                 </div>
                                 <div class="d-flex gap-1 justify-content-end">
                                     <button class="btn btn-sm btn-warning"
-                                            @onclick="() => RunUpgradeAsync(pendingUpgrade!.Value.ComponentId, pendingUpgrade!.Value.NoWait)">
+                                            @onclick="ApplyWithDowntimeAsync">
                                         <i class="bi bi-arrow-up-circle me-1"></i>Apply with downtime
                                     </button>
                                     <button class="btn btn-sm btn-outline-secondary" @onclick="CancelPendingUpgrade">Cancel</button>
@@ -1968,6 +1972,10 @@ else if (section == "components")
     [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private bool TabOpens(string tab) => TenantSections.TabOpens(TenantSections.ClusterTabs, tab, Permissions);
+
+    // Courtesy only: buttons a role cannot use are not offered. Every handler asks again.
+    private bool Can(TenantFeature feature, AccessLevel level) => Permissions?.Allows(feature, level) ?? false;
+
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public EventCallback OnBack { get; set; }
 
@@ -2126,6 +2134,13 @@ else if (section == "components")
 
     private async Task DeleteCluster()
     {
+        // Unregistering makes EntKube forget the cluster: its kubeconfig, components and routes. Taking
+        // a cluster away is the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await TenantService.DeleteClusterAsync(TenantId, Cluster.Id);
         await OnDeleted.InvokeAsync();
     }
@@ -2221,6 +2236,13 @@ else if (section == "components")
 
     private async Task CreateBlueprintFromCluster()
     {
+        // Capturing this cluster as a blueprint brings a new blueprint into being: Lifecycle's top level,
+        // the same as creating one on the Blueprints page.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
         blueprintNotice = null;
         generatingBlueprint = true;
@@ -2253,6 +2275,13 @@ else if (section == "components")
 
     private async Task ImportSingleManifest(DiscoveredManifestComponent manifest)
     {
+        // Adopting what a scan found only starts tracking something already running on the cluster;
+        // nothing on the cluster changes. That is keeping the cluster's records, not installing.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await ScanService.ImportManifestComponentAsync(Cluster, manifest);
@@ -2267,6 +2296,12 @@ else if (section == "components")
 
     private async Task ImportAllManifests()
     {
+        // The same adoption, for every manifest the scan found.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (discoveredManifests is null)
         {
             return;
@@ -2291,6 +2326,12 @@ else if (section == "components")
 
     private async Task ImportSingleRelease(DiscoveredHelmRelease release)
     {
+        // The same adoption, for a Helm release.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await ScanService.ImportReleaseAsync(TenantId, Cluster, release);
@@ -2305,6 +2346,12 @@ else if (section == "components")
 
     private async Task ImportAllDiscovered()
     {
+        // The same adoption, for every Helm release the scan found.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (discoveredReleases is null)
         {
             return;
@@ -2370,6 +2417,13 @@ else if (section == "components")
 
     private async Task SelectCatalogEntry(CatalogEntry entry)
     {
+        // The add form exists only to put a new component on the cluster, and for the telemetry
+        // collector it mints an ingest token into its fields. So it opens at the install's level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         // Pre-fill the form fields from the catalog entry so the operator
         // only needs to tweak values, not enter everything from scratch.
 
@@ -2454,6 +2508,16 @@ else if (section == "components")
 
     private async Task RegisterCatalogComponent()
     {
+        // Adding a component to the cluster is the first step of installing it: the top level.
+        //
+        // The form also configures Keycloak, Harbor, OpenLDAP, the mail stack, Loki, Mimir, Tempo and
+        // Velero, and writes its secret fields into the vault. Those are accepted at the cluster's level:
+        // the form is the component's own configuration, and those services' pages install nothing.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         // Build a registration from the selected catalog entry, applying
         // any overrides the operator made via form fields or raw YAML.
         // Secret-marked fields are stored in the vault after registration.
@@ -2523,6 +2587,12 @@ else if (section == "components")
 
     private async Task RegisterCustomComponent()
     {
+        // A custom chart is a component like any other: adding one is the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         // For custom charts the operator fills in everything manually.
 
         componentError = null;
@@ -2604,8 +2674,13 @@ else if (section == "components")
             // Reload secret-backed field values from the vault so they re-populate the
             // form when reopening the component (e.g. wg-easy's gateway / hostname).
             // Password fields are left blank — we never echo secrets back into the UI.
+            //
+            // They are vault values, so they are loaded only for someone who may see the vault
+            // (Secrets: View). For anyone else the fields stay empty, and an empty secret field is
+            // never written back on save, so nothing is lost by not showing it.
             CatalogEntry? secretCatalog = ResolveCatalog(comp);
-            if (secretCatalog is not null)
+            if (secretCatalog is not null
+                && !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View))
             {
                 foreach (ComponentFormField field in secretCatalog.FormFields)
                 {
@@ -2773,8 +2848,32 @@ else if (section == "components")
         }
     }
 
-    private async Task SaveConfiguration(Guid componentId)
+    /// <summary>
+    /// Saves the edited configuration of an installed (or registered) component. True when it was
+    /// saved, so a "save and …" button goes on only after a save that happened.
+    /// </summary>
+    private async Task<bool> SaveConfiguration(Guid componentId)
     {
+        ClusterComponent? comp = components?.FirstOrDefault(c => c.Id == componentId);
+
+        if (comp is null)
+        {
+            return false;
+        }
+
+        string? chartVersion = string.IsNullOrWhiteSpace(editChartVersion) ? null : editChartVersion.Trim();
+
+        // Changing an installed component's configuration is running the cluster: the everyday
+        // level. Saving a chart version a major version away is the first half of a major upgrade,
+        // which expects breaking changes and migrates data forward only, so it asks for the top
+        // level — the same as the upgrade itself.
+        if (EntKube.Web.Services.Upgrades.ComponentUpgradeRequest.TakesTopLevel(false, comp.HelmChartVersion, chartVersion)
+                ? PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return false;
+        }
+
         componentError = null;
 
         try
@@ -2783,11 +2882,8 @@ else if (section == "components")
             // Form field values are merged into the YAML before saving.
             // Secret-marked fields are stored in the vault instead of plain YAML.
 
-            ClusterComponent comp = components!.First(c => c.Id == componentId);
-
             string? repoUrl      = string.IsNullOrWhiteSpace(editRepoUrl)      ? null : editRepoUrl.Trim();
             string? chartName    = string.IsNullOrWhiteSpace(editChartName)    ? null : editChartName.Trim();
-            string? chartVersion = string.IsNullOrWhiteSpace(editChartVersion) ? null : editChartVersion.Trim();
             string? ns           = string.IsNullOrWhiteSpace(editNamespace)    ? null : editNamespace.Trim();
             string? releaseName  = string.IsNullOrWhiteSpace(editReleaseName)  ? null : editReleaseName.Trim();
 
@@ -2848,15 +2944,23 @@ else if (section == "components")
             await SaveMailConfigIfNeeded(componentId, editFormFieldValues, GetCatalogMatchForSelected());
 
             await LoadComponents();
+            return true;
         }
         catch (InvalidOperationException ex)
         {
             componentError = ex.Message;
+            return false;
         }
     }
 
     private async Task InstallComponent(Guid componentId)
     {
+        // Installing puts the component onto the cluster: the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
         operationInProgress = componentId;
         StateHasChanged();
@@ -2893,6 +2997,15 @@ else if (section == "components")
     /// </summary>
     private async Task UpgradeComponent(Guid componentId, bool noWait = false)
     {
+        // Applying an installed component's configuration, or moving it to the catalog's version, is
+        // running the cluster: the everyday level. An apply that needs downtime stops below for the
+        // operator to accept it (ApplyWithDowntimeAsync), and a move across a major version asks for
+        // more in RunUpgradeAsync.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
 
         EntKube.Web.Services.Upgrades.VolumePreflight preflight;
@@ -2912,7 +3025,29 @@ else if (section == "components")
             return;
         }
 
-        await RunUpgradeAsync(componentId, noWait);
+        // Nothing needs to stop, so nothing may be stopped: the runner refuses rather than scales a
+        // workload to zero if it finds otherwise by the time it runs.
+        await RunUpgradeAsync(componentId, noWait, allowScaleDown: false);
+    }
+
+    /// <summary>
+    /// The operator accepted the downtime an apply needs: a workload holding a volume no second pod
+    /// can mount is scaled to zero, upgraded, and scaled back.
+    /// </summary>
+    private async Task ApplyWithDowntimeAsync()
+    {
+        // Taking a running workload offline is not undone by pressing anything; it is the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (pendingUpgrade is not { } pending)
+        {
+            return;
+        }
+
+        await RunUpgradeAsync(pending.ComponentId, pending.NoWait, allowScaleDown: true);
     }
 
     /// <summary>Runs the upgrade for real, with downtime already accepted where it is needed.</summary>
@@ -2922,8 +3057,37 @@ else if (section == "components")
         pendingUpgradePreflight = null;
     }
 
-    private async Task RunUpgradeAsync(Guid componentId, bool noWait)
+    private async Task RunUpgradeAsync(Guid componentId, bool noWait, bool allowScaleDown)
     {
+        // Helm builds its command from the component's stored chart version, so an
+        // "Upgrade" click would otherwise re-run `--version <current>` — a no-op that
+        // leaves the Upgrade badge in place. Pin to the catalog version first when the
+        // catalog has moved ahead; a plain "Apply" passes null and keeps its version.
+        ClusterComponent? comp = components?.FirstOrDefault(c => c.Id == componentId);
+
+        if (comp is null)
+        {
+            return;
+        }
+
+        CatalogEntry? upgradeCatalog = ResolveCatalog(comp);
+        string? targetVersion = HasCatalogUpdate(comp, upgradeCatalog)
+            ? upgradeCatalog!.HelmChartVersion
+            : null;
+
+        // Most applies are the everyday level. Two are not undone by applying again and take the
+        // top level: one that scales a workload to zero (downtime accepted), and a move across a
+        // major version, which expects breaking changes and migrates data forward only.
+        bool takesTopLevel = EntKube.Web.Services.Upgrades.ComponentUpgradeRequest.TakesTopLevel(
+            allowScaleDown, comp.HelmChartVersion, targetVersion);
+
+        if (takesTopLevel
+                ? PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
         operationInProgress = componentId;
         pendingUpgrade = null;
@@ -2932,16 +3096,6 @@ else if (section == "components")
 
         try
         {
-            // Helm builds its command from the component's stored chart version, so an
-            // "Upgrade" click would otherwise re-run `--version <current>` — a no-op that
-            // leaves the Upgrade badge in place. Pin to the catalog version first when the
-            // catalog has moved ahead; a plain "Apply" passes null and keeps its version.
-            ClusterComponent comp = components!.First(c => c.Id == componentId);
-            CatalogEntry? upgradeCatalog = ResolveCatalog(comp);
-            string? targetVersion = HasCatalogUpdate(comp, upgradeCatalog)
-                ? upgradeCatalog!.HelmChartVersion
-                : null;
-
             EntKube.Web.Services.Upgrades.ComponentUpgradeOutcome outcome =
                 await UpgradeRunner.UpgradeAsync(new EntKube.Web.Services.Upgrades.ComponentUpgradeRequest
                 {
@@ -2949,7 +3103,7 @@ else if (section == "components")
                     ComponentId = componentId,
                     TargetChartVersion = targetVersion,
                     NoWait = noWait,
-                    AllowScaleDown = true,
+                    AllowScaleDown = allowScaleDown,
                 });
 
             operationOutput = outcome.Output;
@@ -2973,6 +3127,12 @@ else if (section == "components")
 
     private async Task UninstallComponent(Guid componentId)
     {
+        // Uninstalling takes the component off the cluster, with whatever it was running: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
         operationInProgress = componentId;
         StateHasChanged();
@@ -3030,12 +3190,17 @@ else if (section == "components")
 
     private async Task SaveAndInstall(Guid componentId)
     {
+        // Saving and installing in one click is an install: asked once, before anything is saved, so a
+        // refused install does not leave a half-done save behind.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         // Save the configuration first, then immediately install.
         // This is the "one-click" flow for new components.
 
-        await SaveConfiguration(componentId);
-
-        if (componentError is null)
+        if (await SaveConfiguration(componentId))
         {
             await InstallComponent(componentId);
         }
@@ -3043,12 +3208,18 @@ else if (section == "components")
 
     private async Task SaveAndApply(Guid componentId)
     {
+        // Saving and applying is changing an installed component: the everyday level. A save across a
+        // major version, or an apply that needs downtime, asks for more on its own.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         // Save the configuration, then run a helm upgrade to apply
         // the changes to the live deployment.
 
-        await SaveConfiguration(componentId);
-
-        if (componentError is null)
+        // Applied only after a save that happened: a refused save must not apply the old values.
+        if (await SaveConfiguration(componentId))
         {
             await UpgradeComponent(componentId);
         }
@@ -3056,6 +3227,12 @@ else if (section == "components")
 
     private async Task ClearError(Guid componentId)
     {
+        // Dismissing a component's last error is housekeeping on something installed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         // Clear the LastError without changing the component's status.
 
         await LifecycleService.ClearErrorAsync(TenantId, componentId);
@@ -3064,6 +3241,12 @@ else if (section == "components")
 
     private async Task DeleteComponent(Guid componentId)
     {
+        // Removing a component's record takes it away, its vault secrets with it: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         confirmDeleteComponentId = null;
 
         if (selectedComponentId == componentId)
@@ -3089,17 +3272,43 @@ else if (section == "components")
 
     private async Task ShowSecrets(Guid componentId)
     {
+        // The sub-tab lists the component's vault secrets, which is the vault's to show: Secrets: View.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         compDetailTab = "secrets";
         newSecretName = "";
         newSecretValue = "";
 
-        await VaultService.InitializeVaultAsync(TenantId);
+        // Looking is not setting up. This used to create the tenant's vault when it had none, on a
+        // click that only meant to look; setting up the vault is the Vault page's, at Secrets: Manage.
+        // The list reads without a vault (it is simply empty).
         componentSecrets = await VaultService.GetComponentSecretsAsync(TenantId, componentId);
     }
 
     private async Task AddSecret(Guid componentId)
     {
-        await VaultService.SetComponentSecretAsync(TenantId, componentId, newSecretName.Trim(), newSecretValue.Trim());
+        // A component's secrets are vault secrets, so they are the Secrets permission's, as on the Vault
+        // page: adding or changing one is Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // A tenant whose vault has not been set up has nowhere to put the secret. Say so rather than
+        // set the vault up from here: that is the Vault page's, at the permission's top level.
+        try
+        {
+            await VaultService.SetComponentSecretAsync(TenantId, componentId, newSecretName.Trim(), newSecretValue.Trim());
+        }
+        catch (InvalidOperationException)
+        {
+            Toasts.Error("This tenant's vault is not set up yet. Set it up on the Vault page first.");
+            return;
+        }
+
         newSecretName = "";
         newSecretValue = "";
         componentSecrets = await VaultService.GetComponentSecretsAsync(TenantId, componentId);
@@ -3107,12 +3316,25 @@ else if (section == "components")
 
     private async Task DeleteSecret(Guid secretId, Guid componentId)
     {
+        // Deleting a vault secret is for good: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await VaultService.DeleteSecretAsync(TenantId, secretId);
         componentSecrets = await VaultService.GetComponentSecretsAsync(TenantId, componentId);
     }
 
     private void ToggleSecretSync(VaultSecret secret)
     {
+        // Switching a secret's Kubernetes sync is its configuration. Asked here, before the switch-off
+        // is handed to a task this method does not wait for.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (secret.SyncToKubernetes)
         {
             _ = DisableSync(secret);
@@ -3127,12 +3349,24 @@ else if (section == "components")
 
     private async Task DisableSync(VaultSecret secret)
     {
+        // Switching the sync off is the same configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await VaultService.ConfigureKubernetesSyncAsync(TenantId, secret.Id, syncEnabled: false, secretName: null, ns: null);
         componentSecrets = await VaultService.GetComponentSecretsAsync(TenantId, selectedComponentId!.Value);
     }
 
     private async Task SaveSync(Guid componentId)
     {
+        // Switching it on, with where it goes, is the same configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (syncConfigSecretId is null)
         {
             return;
@@ -3146,6 +3380,12 @@ else if (section == "components")
 
     private async Task SyncSecretsToCluster(Guid componentId)
     {
+        // Syncing now pushes what is already decided to the cluster.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         // Manually trigger a sync of all K8s-marked secrets to the cluster.
 
         secretSyncInProgress = true;
@@ -3716,6 +3956,12 @@ else if (section == "components")
 
     private async Task RepairMissingGatewayApiCrds()
     {
+        // The repair registers and installs a new component (the Gateway API CRDs): an install.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
 
         CatalogEntry? entry = ComponentCatalog.GetByKey("gateway-api-crds");
@@ -3730,6 +3976,12 @@ else if (section == "components")
 
     private async Task RepairCertManagerGatewayApi()
     {
+        // The repair reconfigures and re-applies cert-manager, which is already installed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         componentError = null;
 
         ClusterComponent? certManager = components?.FirstOrDefault(c =>
@@ -4065,6 +4317,12 @@ else if (section == "components")
 
     private async Task AddRoute(Guid componentId)
     {
+        // Exposing an installed component on a hostname is its configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeError = null;
 
         try
@@ -4136,6 +4394,12 @@ else if (section == "components")
 
     private async Task SaveRouteAffinityMode(ExternalRoute route, Guid componentId, string? raw)
     {
+        // A route's session affinity is the route's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeError = null;
 
         if (!Enum.TryParse(raw, out SessionAffinityMode mode) || mode == EffectiveAffinity(route))
@@ -4155,6 +4419,12 @@ else if (section == "components")
 
     private async Task SaveRouteAffinityKey(ExternalRoute route, Guid componentId, string? raw)
     {
+        // The same configuration: the name the affinity hashes on.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeError = null;
 
         SessionAffinityMode mode = EffectiveAffinity(route);
@@ -4177,6 +4447,12 @@ else if (section == "components")
 
     private async Task SaveRouteAffinityTtl(ExternalRoute route, Guid componentId, string? raw)
     {
+        // The same configuration: how long the affinity cookie lives.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeError = null;
 
         int? ttl = string.IsNullOrWhiteSpace(raw) ? null : int.TryParse(raw, out int parsed) ? parsed : -1;
@@ -4213,6 +4489,12 @@ else if (section == "components")
 
     private async Task SaveRouteTimeout(ExternalRoute route, Guid componentId, string? raw)
     {
+        // A route's request timeout is its configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeError = null;
 
         if (!int.TryParse(raw, out int seconds) || seconds < 0)
@@ -4241,6 +4523,13 @@ else if (section == "components")
 
     private async Task DeleteRoute(Guid routeId, Guid componentId)
     {
+        // Removing a route stops exposing the component on that hostname; the component keeps running
+        // and the route can be added again. Configuration, not taking the component away.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await RouteService.DeleteRouteAsync(TenantId, routeId);
         componentRoutes = await RouteService.GetRoutesAsync(TenantId, componentId);
         shadowedRouteHostnames = await RouteService.ShadowedHostnamesAsync(TenantId, componentId);

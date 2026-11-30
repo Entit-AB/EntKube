@@ -185,6 +185,7 @@
                             {
                                 <select class="form-select form-select-sm" style="width:145px"
                                         value="@regPolicy!.ValidationFailureAction.ToString()"
+                                        disabled="@(!CanEdit)"
                                         @onchange="@(e => SetMode(KyvernoPolicyType.RestrictImageRegistries, ParseMode(e.Value?.ToString())))">
                                     <option value="Audit">Audit (log only)</option>
                                     <option value="Enforce">Enforce (block)</option>
@@ -192,6 +193,7 @@
                             }
                             <div class="form-check form-switch mb-0">
                                 <input class="form-check-input" type="checkbox" checked="@regEnabled"
+                                       disabled="@(!CanEdit)"
                                        @onchange="@(e => TogglePolicy(KyvernoPolicyType.RestrictImageRegistries, (bool)e.Value!))" />
                             </div>
                         </div>
@@ -249,6 +251,7 @@
                             {
                                 <select class="form-select form-select-sm" style="width:145px"
                                         value="@sigPolicy!.ValidationFailureAction.ToString()"
+                                        disabled="@(!CanEdit)"
                                         @onchange="@(e => SetMode(KyvernoPolicyType.VerifyImageSignatures, ParseMode(e.Value?.ToString())))">
                                     <option value="Audit">Audit (log only)</option>
                                     <option value="Enforce">Enforce (block)</option>
@@ -256,6 +259,7 @@
                             }
                             <div class="form-check form-switch mb-0">
                                 <input class="form-check-input" type="checkbox" checked="@sigEnabled"
+                                       disabled="@(!CanEdit)"
                                        @onchange="@(e => TogglePolicy(KyvernoPolicyType.VerifyImageSignatures, (bool)e.Value!))" />
                             </div>
                         </div>
@@ -364,6 +368,7 @@
                             {
                                 <select class="form-select form-select-sm" style="width:145px"
                                         value="@labelPolicy!.ValidationFailureAction.ToString()"
+                                        disabled="@(!CanEdit)"
                                         @onchange="@(e => SetMode(KyvernoPolicyType.RequirePodLabels, ParseMode(e.Value?.ToString())))">
                                     <option value="Audit">Audit (log only)</option>
                                     <option value="Enforce">Enforce (block)</option>
@@ -371,6 +376,7 @@
                             }
                             <div class="form-check form-switch mb-0">
                                 <input class="form-check-input" type="checkbox" checked="@labelEnabled"
+                                       disabled="@(!CanEdit)"
                                        @onchange="@(e => TogglePolicy(KyvernoPolicyType.RequirePodLabels, (bool)e.Value!))" />
                             </div>
                         </div>
@@ -521,6 +527,14 @@
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
     [Parameter, EditorRequired] public Guid EnvironmentId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. The policies are the
+    // environment's, even when the tab is opened from one cluster, so they are Governance's.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Courtesy only: the switches and mode pickers are greyed for a role that cannot change them.
+    // Each handler asks again.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Governance, AccessLevel.Edit) ?? false;
+
     private bool loading = true;
     private string? loadError;
 
@@ -576,6 +590,13 @@
 
     private async Task ApplyToAllNamespaces()
     {
+        // Applying writes the stored policies to every app namespace of the environment: a sync of
+        // what has already been decided.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applying = true;
         applyResults = null;
         try
@@ -596,6 +617,12 @@
 
     private async Task DetectApplied()
     {
+        // Adopting the policies found live records them here; nothing on the clusters changes.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         detecting = true;
         detectMessage = null;
         detectIsError = false;
@@ -635,7 +662,10 @@
     private static KyvernoValidationFailureAction ParseMode(string? value) =>
         value == "Enforce" ? KyvernoValidationFailureAction.Enforce : KyvernoValidationFailureAction.Audit;
 
-    private RenderFragment RenderPolicyRow(KyvernoPolicyType type, string label, string description) =>
+    // One built-in policy's row: its switch and its Audit/Enforce picker. A delegate rather than a
+    // method, so that the row is read as the page's markup — its switch and picker call TogglePolicy
+    // and SetMode, which each ask for Governance: Edit themselves.
+    private Func<KyvernoPolicyType, string, string, RenderFragment> RenderPolicyRow => (type, label, description) =>
         @<div class="list-group-item px-0 py-2">
             <div class="d-flex align-items-center">
                 <div class="flex-grow-1">
@@ -650,6 +680,7 @@
                     {
                         <select class="form-select form-select-sm" style="width:145px"
                                 value="@rowPolicy.ValidationFailureAction.ToString()"
+                                disabled="@(!CanEdit)"
                                 @onchange="@(e => SetMode(type, ParseMode(e.Value?.ToString())))">
                             <option value="Audit">Audit (log only)</option>
                             <option value="Enforce">Enforce (block)</option>
@@ -657,6 +688,7 @@
                     }
                     <div class="form-check form-switch mb-0">
                         <input class="form-check-input" type="checkbox" checked="@(rowPolicy is not null)"
+                               disabled="@(!CanEdit)"
                                @onchange="@(e => TogglePolicy(type, (bool)e.Value!))" />
                     </div>
                 </div>
@@ -665,6 +697,12 @@
 
     private async Task TogglePolicy(KyvernoPolicyType type, bool enable)
     {
+        // Switching a built-in policy on or off for the environment is its everyday configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (enable)
         {
             KyvernoPolicy p = await KyvernoService.EnablePolicyAsync(TenantId, EnvironmentId, type,
@@ -684,6 +722,12 @@
 
     private async Task SetMode(KyvernoPolicyType type, KyvernoValidationFailureAction mode)
     {
+        // Audit or Enforce is the same configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         KyvernoPolicy? existing = GetPolicy(type);
         if (existing is null) return;
         KyvernoPolicy updated = await KyvernoService.UpdatePolicyAsync(TenantId, existing.Id, mode, existing.Configuration);
@@ -720,6 +764,12 @@
 
     private async Task SaveSignatureConfig()
     {
+        // The image-signature settings are a built-in policy's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         KyvernoPolicy? policy = GetPolicy(KyvernoPolicyType.VerifyImageSignatures);
         if (policy is null) return;
 
@@ -746,6 +796,12 @@
 
     private async Task AddRegistry()
     {
+        // The allowed registries are a built-in policy's configuration (and turn it on when it was off).
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(registryInput)) return;
         KyvernoPolicy? p = GetPolicy(KyvernoPolicyType.RestrictImageRegistries);
         List<string> list = KyvernoPolicyService.GetConfigList(p);
@@ -768,6 +824,12 @@
 
     private async Task RemoveRegistry(string registry)
     {
+        // The same configuration, in the other direction.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         KyvernoPolicy? p = GetPolicy(KyvernoPolicyType.RestrictImageRegistries);
         if (p is null) return;
         List<string> list = KyvernoPolicyService.GetConfigList(p);
@@ -779,6 +841,12 @@
 
     private async Task AddLabel()
     {
+        // The required labels are a built-in policy's configuration (and turn it on when it was off).
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(labelInput)) return;
         KyvernoPolicy? p = GetPolicy(KyvernoPolicyType.RequirePodLabels);
         List<string> list = KyvernoPolicyService.GetConfigList(p);
@@ -801,6 +869,12 @@
 
     private async Task RemoveLabel(string labelKey)
     {
+        // The same configuration, in the other direction.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         KyvernoPolicy? p = GetPolicy(KyvernoPolicyType.RequirePodLabels);
         if (p is null) return;
         List<string> list = KyvernoPolicyService.GetConfigList(p);
@@ -812,6 +886,13 @@
 
     private async Task AddCustom()
     {
+        // A custom policy is arbitrary YAML that can block every workload in the environment. Bringing
+        // one into being takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(newKpName) || string.IsNullOrWhiteSpace(newKpYaml)) return;
         addingCustom = true;
         try
@@ -833,6 +914,12 @@
 
     private async Task DeleteCustom(Guid id)
     {
+        // Deleting a custom policy takes it away; it cannot be had back from here.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await KyvernoService.DeletePolicyAsync(TenantId, id);
         kyvernoPolicies.RemoveAll(p => p.Id == id);
         confirmDeleteId = null;

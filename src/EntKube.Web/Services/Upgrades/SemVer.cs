@@ -257,6 +257,30 @@ public sealed class SemVer : IComparable<SemVer>, IEquatable<SemVer>
     }
 
     /// <summary>
+    /// True when moving from <paramref name="installedVersion"/> to <paramref name="targetVersion"/>
+    /// crosses a major version, in either direction — the move that expects breaking changes, and
+    /// that charts which migrate their data forward only cannot be walked back from. The cluster
+    /// page asks this before it applies a version, because such a move takes a higher permission
+    /// than an everyday apply.
+    ///
+    /// When either version is missing or unparseable nothing can be proven, and the answer is no:
+    /// no target means the stored version is kept, and an adopted release with no recorded version
+    /// is being pinned, not moved.
+    /// </summary>
+    public static bool IsMajorJump(string? installedVersion, string? targetVersion)
+    {
+        SemVer? installed = Parse(installedVersion);
+        SemVer? target = Parse(targetVersion);
+
+        if (installed is null || target is null)
+        {
+            return false;
+        }
+
+        return installed.Major != target.Major;
+    }
+
+    /// <summary>
     /// Strips a leading "v" so versions compare on their numbers alone. Charts are
     /// inconsistent about the prefix (jetstack publishes "v0.24.0", most publish "0.24.0")
     /// and a prefix-only difference is not a version difference.

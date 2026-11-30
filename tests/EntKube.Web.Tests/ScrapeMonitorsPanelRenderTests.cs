@@ -37,6 +37,11 @@ public sealed class ScrapeMonitorsPanelRenderTests : BunitContext
     public ScrapeMonitorsPanelRenderTests()
     {
         Services.AddSingleton(monitors.Object);
+
+        // The panel asks for Monitoring: Edit before it applies (ClusterPageGuardRenderTests holds
+        // that); these tests are about what it shows, so the person may do everything.
+        Services.AddSingleton(new ToastService());
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
     }
 
     // ──────── Plans ────────
