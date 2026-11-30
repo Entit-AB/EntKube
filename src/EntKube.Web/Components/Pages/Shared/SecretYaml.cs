@@ -185,8 +185,10 @@ public static partial class SecretYaml
         return false;
     }
 
-    // A data, stringData or binaryData key anywhere on a line, quoted or not, in YAML or JSON.
-    [GeneratedRegex(@"(?:^|[\s{,\-])[""']?(?:data|stringData|binaryData)[""']?[ \t]*:")]
+    // A data, stringData or binaryData key anywhere on a line, quoted or not, in YAML or JSON —
+    // and in JSON escaped inside a quoted string, as a last-applied annotation under a quoted key
+    // holds it (,\"data\":), where a backslash comes before each quote.
+    [GeneratedRegex(@"(?:^|[\s{,\-])\\?[""']?(?:data|stringData|binaryData)\\?[""']?[ \t]*:")]
     private static partial Regex DataKey();
 
     // The one shape the blanking reads: the key in the first column, nothing after it but a comment.

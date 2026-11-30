@@ -57,6 +57,12 @@ public partial class AppPageWriteGuardTests
         // Deployments: Edit every manifest save asks.
         new(AppPage, "SaveManifest", TenantFeature.Secrets, AccessLevel.Edit),
 
+        // Adding a Secret manifest stores new secret values, and removing a stored Secret manifest
+        // takes its values away; either is changing a secret just as a save is. A manifest the page
+        // has not loaded cannot be told apart, so removing one counts as removing a Secret.
+        new(AppPage, "AddManifest", TenantFeature.Secrets, AccessLevel.Edit),
+        new(AppPage, "DeleteManifest", TenantFeature.Secrets, AccessLevel.Edit),
+
         // ── Git access ──
         // The repository URL policies are an allow-list: they decide which repositories this
         // customer may deploy from at all. Adding or removing one is a security decision, so it is

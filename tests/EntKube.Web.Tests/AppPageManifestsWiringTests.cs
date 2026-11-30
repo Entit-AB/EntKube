@@ -231,4 +231,82 @@ public class AppPageManifestsWiringTests : IDisposable
 
         StoredYaml().Should().Be(changed);
     }
+
+    [Fact]
+    public async Task Without_secrets_edit_a_secret_manifest_cannot_be_overwritten_with_something_that_is_not_a_secret()
+    {
+        // The attack: somebody who may see the Secret but not change it sends a save for the
+        // Secret's manifest with a harmless-looking ConfigMap. The new YAML is not a Secret, but
+        // saving it still throws the Secret's values away.
+        await StoreASecretManifestAsync();
+        AppEnvironmentDetail page = PageFor((TenantFeature.Deployments, AccessLevel.Edit), (TenantFeature.Secrets, AccessLevel.View));
+        await Handle(page, "LoadManifests");
+
+        Field("editManifestYaml").SetValue(page, "apiVersion: v1\nkind: ConfigMap\n");
+        await Handle(page, "SaveManifest", secret.Id);
+
+        StoredYaml().Should().Be(SecretManifest, "the stored Secret must be untouched");
+        ToldItNeeds(TenantFeature.Secrets, AccessLevel.Edit);
+    }
+
+    [Fact]
+    public async Task With_deployments_edit_alone_an_ordinary_manifest_is_still_saved()
+    {
+        // The Secrets condition is about Secrets only: somebody who may change deployments still
+        // saves a Service manifest without being asked for anything more.
+        await StoreASecretManifestAsync();
+        DeploymentManifest service = await deployments.AddManifestAsync(
+            tenantId, deployment.Id, "Service", "billing", "apiVersion: v1\nkind: Service\n", sortOrder: 2);
+        AppEnvironmentDetail page = PageFor((TenantFeature.Deployments, AccessLevel.Edit));
+        await Handle(page, "LoadManifests");
+
+        string changed = "apiVersion: v1\nkind: Service\nmetadata:\n  name: billing\n";
+        Field("editManifestYaml").SetValue(page, changed);
+        await Handle(page, "SaveManifest", service.Id);
+
+        db.DeploymentManifests.AsNoTracking().Single(m => m.Id == service.Id).YamlContent.Should().Be(changed);
+        toasts.Toasts.Should().BeEmpty("nothing was refused");
+    }
+
+    // ── Adding and removing ──
+
+    /// <summary>Fills in the page's add-manifest form, as the person would.</summary>
+    private static void FillAddForm(AppEnvironmentDetail page, string kind, string name, string yaml)
+    {
+        object form = Field("addManifestModel").GetValue(page)!;
+        form.GetType().GetProperty("Kind")!.SetValue(form, kind);
+        form.GetType().GetProperty("Name")!.SetValue(form, name);
+        form.GetType().GetProperty("Yaml")!.SetValue(form, yaml);
+    }
+
+    [Fact]
+    public async Task Without_secrets_edit_a_secret_manifest_cannot_be_added()
+    {
+        // Adding a manifest whose YAML is a Secret stores secret values, whatever kind it is
+        // recorded under.
+        await StoreASecretManifestAsync();
+        AppEnvironmentDetail page = PageFor((TenantFeature.Deployments, AccessLevel.Edit), (TenantFeature.Secrets, AccessLevel.View));
+        await Handle(page, "LoadManifests");
+
+        FillAddForm(page, "Opaque", "planted-creds", "apiVersion: v1\nkind: Secret\nstringData:\n  password: planted\n");
+        await Handle(page, "AddManifest");
+
+        db.DeploymentManifests.AsNoTracking().Where(m => m.DeploymentId == deployment.Id)
+            .Select(m => m.Name).Should().NotContain("planted-creds");
+        ToldItNeeds(TenantFeature.Secrets, AccessLevel.Edit);
+    }
+
+    [Fact]
+    public async Task Without_secrets_edit_a_secret_manifest_cannot_be_removed()
+    {
+        // Removing a stored Secret manifest takes its values away, which is changing a secret too.
+        await StoreASecretManifestAsync();
+        AppEnvironmentDetail page = PageFor((TenantFeature.Deployments, AccessLevel.Edit), (TenantFeature.Secrets, AccessLevel.View));
+        await Handle(page, "LoadManifests");
+
+        await Handle(page, "DeleteManifest", secret.Id);
+
+        StoredYaml().Should().Be(SecretManifest, "the stored Secret must still be there");
+        ToldItNeeds(TenantFeature.Secrets, AccessLevel.Edit);
+    }
 }

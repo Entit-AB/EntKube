@@ -303,6 +303,30 @@ public class AppPageSecretYamlTests
     }
 
     [Fact]
+    public void A_secret_whose_last_applied_annotation_is_escaped_json_is_not_shown()
+    {
+        // With its key in quotes the annotation is not the one the blanking recognises, and its
+        // value is JSON escaped inside a double-quoted string: every key is written \"data\", with
+        // a backslash before each quote. The Secret is still all there, values and all.
+        string yaml = """
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: db-creds
+              annotations:
+                "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"data\":{\"password\":\"ZXNjYXBlZC1zZWNyZXQ=\"},\"kind\":\"Secret\"}"
+            type: Opaque
+            data:
+              password: ZXNjYXBlZC1zZWNyZXQ=
+            """;
+
+        string shown = Hidden("Secret", yaml);
+
+        shown.Should().NotContain("ZXNjYXBlZC1zZWNyZXQ=");
+        shown.Should().Be(SecretYaml.HiddenSecretManifest);
+    }
+
+    [Fact]
     public void A_secret_that_is_not_shown_says_which_permission_would_show_it()
     {
         SecretYaml.HiddenSecretManifest.Should().Contain(PermissionCatalog.Describe(TenantFeature.Secrets).Label + ": View");

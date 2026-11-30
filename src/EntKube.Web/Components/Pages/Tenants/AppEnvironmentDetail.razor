@@ -3225,6 +3225,17 @@ else
             return;
         }
 
+        // A manifest whose YAML is a Secret — whatever kind it is recorded under — stores secret
+        // values in the clear. That is changing a secret, as it would be in the vault, so on the
+        // tenant page it also takes Secrets: Edit. The portal is unchanged: the customer's Admin
+        // adds manifests there.
+        if (!IsPortalView
+            && SecretYaml.IsSecretManifest(addManifestModel.Kind, addManifestModel.Yaml)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         savingManifest = true;
         try
@@ -3289,11 +3300,19 @@ else
     /// </summary>
     private bool SavesSecretValues(Guid id, string yaml)
     {
+        return MayBeASecretManifest(id)
+            || SecretYaml.IsSecretManifest("", yaml);
+    }
+
+    /// <summary>
+    /// Whether the stored manifest with this id is a Secret, as noted when the manifests were
+    /// loaded. A manifest this page has not loaded cannot be told apart, so it counts as one.
+    /// </summary>
+    private bool MayBeASecretManifest(Guid id)
+    {
         bool loadedHere = manifests is not null && manifests.Any(m => m.Id == id);
 
-        return !loadedHere
-            || secretManifestIds.Contains(id)
-            || SecretYaml.IsSecretManifest("", yaml);
+        return !loadedHere || secretManifestIds.Contains(id);
     }
 
     private async Task DeleteManifest(Guid id)
@@ -3303,6 +3322,16 @@ else
         if (IsPortalView
             ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
             : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // Removing a stored Secret manifest takes its values away, which is changing a secret too,
+        // so on the tenant page it also takes Secrets: Edit. A manifest the page has not loaded
+        // counts as a Secret — refused rather than guessed. The portal is unchanged.
+        if (!IsPortalView
+            && MayBeASecretManifest(id)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
         {
             return;
         }
