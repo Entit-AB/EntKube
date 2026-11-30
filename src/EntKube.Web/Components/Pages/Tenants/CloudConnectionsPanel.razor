@@ -35,9 +35,14 @@
                     <span class="badge bg-info rounded-pill">@openStackConnections.Count</span>
                 }
             </h5>
-            <button class="btn btn-sm btn-outline-info" @onclick="ShowOpenStackForm">
-                <i class="bi bi-plus-lg me-1"></i>Add Connection
-            </button>
+            @* Adding or deleting a connection is the top level of Clusters, so those buttons are
+               offered only there; every handler below asks again. *@
+            @if (CanManage)
+            {
+                <button class="btn btn-sm btn-outline-info" @onclick="ShowOpenStackForm">
+                    <i class="bi bi-plus-lg me-1"></i>Add Connection
+                </button>
+            }
         </div>
 
         <p class="text-muted small mb-3">
@@ -48,7 +53,7 @@
         {
             <EmptyState Icon="bi-cloud-haze2" Title="No OpenStack connections"
                         Message="Add one to provision OpenStack clusters or manage Cleura S3 storage."
-                        ActionLabel="Add Connection" OnAction="ShowOpenStackForm" />
+                        ActionLabel="@(CanManage ? "Add Connection" : null)" OnAction="ShowOpenStackForm" />
         }
         else
         {
@@ -62,12 +67,15 @@
                                     <i class="bi bi-cloud-haze2 text-info"></i>
                                     <strong class="small">@conn.Name</strong>
                                 </div>
-                                <button class="btn btn-sm btn-outline-danger border-0 py-0"
-                                        @onclick='() => pendingConfirm = new PendingConfirm($"Delete the OpenStack connection \"{conn.Name}\"? Cleura S3 buckets and credentials that rely on it can no longer be managed. This cannot be undone.", "Delete", () => DeleteOpenStackConnection(conn.Id))'
-                                        title="Delete"
-                                        aria-label="@($"Delete OpenStack connection {conn.Name}")">
-                                    <i class="bi bi-trash"></i>
-                                </button>
+                                @if (CanManage)
+                                {
+                                    <button class="btn btn-sm btn-outline-danger border-0 py-0"
+                                            @onclick='() => pendingConfirm = new PendingConfirm($"Delete the OpenStack connection \"{conn.Name}\"? Cleura S3 buckets and credentials that rely on it can no longer be managed. This cannot be undone.", "Delete", () => DeleteOpenStackConnection(conn.Id))'
+                                            title="Delete"
+                                            aria-label="@($"Delete OpenStack connection {conn.Name}")">
+                                        <i class="bi bi-trash"></i>
+                                    </button>
+                                }
                             </div>
                             <div class="card-body py-2">
                                 <div class="row small text-muted">
@@ -127,7 +135,7 @@
                             <div class="card-footer bg-white py-1 d-flex align-items-center justify-content-between">
                                 <small class="text-muted">Added @conn.CreatedAt.ToString("yyyy-MM-dd")</small>
                                 <div class="d-flex gap-1">
-                                    @if (conn.RouteViaClusterId is not null && conn.RouteViaAgentId is null)
+                                    @if (conn.RouteViaClusterId is not null && conn.RouteViaAgentId is null && CanEdit)
                                     {
                                         <button class="btn btn-sm btn-outline-info border-0 py-0"
                                                 @onclick="() => DeployEgressRelay(conn.Id)"
@@ -375,9 +383,12 @@
                         <span class="badge bg-info rounded-pill">@egressAgents.Count</span>
                     }
                 </h6>
-                <button class="btn btn-sm btn-outline-info" @onclick="() => showAgentForm = true">
-                    <i class="bi bi-plus-lg me-1"></i>Add Agent
-                </button>
+                @if (CanManage)
+                {
+                    <button class="btn btn-sm btn-outline-info" @onclick="() => showAgentForm = true">
+                        <i class="bi bi-plus-lg me-1"></i>Add Agent
+                    </button>
+                }
             </div>
             <p class="small text-muted">
                 For clouds that only accept traffic from a network EntKube is not on. You run the agent inside
@@ -470,10 +481,13 @@
                                         @(string.IsNullOrWhiteSpace(agent.ReportedAllowlist) ? "—" : agent.ReportedAllowlist)
                                     </td>
                                     <td class="text-end">
-                                        <button class="btn btn-sm btn-outline-danger border-0 py-0"
-                                                @onclick="() => DeleteEgressAgent(agent.Id)" title="Delete">
-                                            <i class="bi bi-trash"></i>
-                                        </button>
+                                        @if (CanManage)
+                                        {
+                                            <button class="btn btn-sm btn-outline-danger border-0 py-0"
+                                                    @onclick="() => DeleteEgressAgent(agent.Id)" title="Delete">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        }
                                     </td>
                                 </tr>
                             }
@@ -504,6 +518,15 @@
     /// that needs a process started outside EntKube, not something to start mid-wizard.
     /// </summary>
     [Parameter] public bool ShowEgressAgents { get; set; } = true;
+
+    // What this person may do in the tenant, handed down by the tenant page. A cloud connection is
+    // Clusters' business wherever this panel is shown — the Storage page included — because the
+    // same credentials are what clusters are provisioned with.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Manage) ?? false;
 
     private List<OpenStackConnection> openStackConnections = [];
     private List<EgressAgent> egressAgents = [];
@@ -597,6 +620,13 @@
 
     private async Task SaveOpenStackConnection()
     {
+        // A connection holds the cloud credentials clusters are provisioned with; bringing one
+        // into being is the top level of Clusters.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(osFormName) || string.IsNullOrWhiteSpace(osFormAuthUrl))
         {
             return;
@@ -650,7 +680,17 @@
 
     private async Task CreateEgressAgent()
     {
-        if (string.IsNullOrWhiteSpace(agentFormName)) return;
+        // An agent is a credential a remote relay enrols with: creating one (and seeing its
+        // one-time token) is the top level, like adding a connection.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(agentFormName))
+        {
+            return;
+        }
 
         savingAgent = true;
         agentError = null;
@@ -673,6 +713,13 @@
 
     private async Task DeleteEgressAgent(Guid agentId)
     {
+        // Taking an agent away cuts off every connection routed through it, and there is no
+        // confirmation step: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         agentError = null;
         (bool deleted, string? reason) = await StorageService.DeleteEgressAgentAsync(TenantId, agentId);
 
@@ -683,6 +730,13 @@
 
     private async Task DeployEgressRelay(Guid connectionId)
     {
+        // Deploying the relay runs a connection that already exists through its cluster:
+        // operation, so Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         osTesting = connectionId;
         osTestResults.Remove(connectionId);
         StateHasChanged();
@@ -715,6 +769,14 @@
 
     private async Task DeleteOpenStackConnection(Guid connectionId)
     {
+        // Deleting a connection takes it away for good, and the Cleura buckets that rely on it
+        // can no longer be managed: the top level. Asked here, in the action, not in the confirm
+        // dialog that runs it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             bool deleted = await StorageService.DeleteOpenStackConnectionAsync(TenantId, connectionId);

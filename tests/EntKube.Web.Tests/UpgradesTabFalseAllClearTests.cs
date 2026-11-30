@@ -2,12 +2,14 @@ using System.Net;
 using System.Net.Http;
 using AngleSharp.Dom;
 using Bunit;
+using EntKube.Web.Components.Pages.Shared;
 using EntKube.Web.Components.Pages.Tenants;
 using EntKube.Web.Data;
 using EntKube.Web.Services;
 using EntKube.Web.Services.Clusters;
 using EntKube.Web.Services.Upgrades;
 using FluentAssertions;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,9 +40,11 @@ namespace EntKube.Web.Tests;
 ///
 /// <para>⚠️ <c>ComponentUpgradeRunner</c> is constructed with nulls for its lifecycle service and
 /// install orchestrator. Those two drag in Harbor, OpenLDAP, Velero, Stalwart and Headscale, and
-/// nothing here runs an upgrade — the tests stop at the dialog, which is where the false statement
-/// was. If a test ever calls <c>UpgradeAsync</c> it will NRE immediately and loudly, which is the
-/// right failure for a dependency a test deliberately did not supply.</para>
+/// most tests here stop at the dialog, which is where the false statement was. If a test calls
+/// <c>UpgradeAsync</c> it will NRE immediately and loudly, which is the right failure for a
+/// dependency a test deliberately did not supply. The one test that needs the runner to reach its
+/// own volume check supplies the lifecycle service (which re-pins the chart version first); the
+/// orchestrator stays absent there too.</para>
 /// </summary>
 public class UpgradesTabFalseAllClearTests : BunitContext, IDisposable
 {
@@ -57,6 +61,11 @@ public class UpgradesTabFalseAllClearTests : BunitContext, IDisposable
 
     private readonly Guid tenantId = Guid.NewGuid();
     private readonly Guid clusterId = Guid.NewGuid();
+
+    private readonly ToastService toasts = new();
+
+    // What the tenant page hands down: everything, unless a test says otherwise.
+    private readonly CascadingValueSource<EffectivePermissions> permissions = new(EffectivePermissions.Everything, isFixed: false);
 
     public UpgradesTabFalseAllClearTests()
     {
@@ -141,7 +150,8 @@ public class UpgradesTabFalseAllClearTests : BunitContext, IDisposable
         return access.Object;
     }
 
-    private IRenderedComponent<UpgradesTab> Mount(string indexYaml, IClusterClientFactory access)
+    private IRenderedComponent<UpgradesTab> Mount(
+        string indexYaml, IClusterClientFactory access, ComponentLifecycleService? lifecycle = null)
     {
         Mock<IHttpClientFactory> http = new();
         http.Setup(h => h.CreateClient(It.IsAny<string>()))
@@ -151,13 +161,15 @@ public class UpgradesTabFalseAllClearTests : BunitContext, IDisposable
             factory, access, TestServices.NewGate(), NullLogger<ReleaseVolumeGuard>.Instance);
 
         Services.AddEveryContext(factory);
+        Services.AddCascadingValue<EffectivePermissions>(_ => permissions);
+        Services.AddSingleton(toasts);
         Services.AddSingleton(new ComponentUpgradeService(
             factory,
             new HelmRepoIndexClient(http.Object, NullLogger<HelmRepoIndexClient>.Instance),
             NullLogger<ComponentUpgradeService>.Instance));
         Services.AddSingleton(guard);
         Services.AddSingleton(new ComponentUpgradeRunner(
-            factory, null!, null!, guard, access, NullLogger<ComponentUpgradeRunner>.Instance));
+            factory, lifecycle!, null!, guard, access, NullLogger<ComponentUpgradeRunner>.Instance));
         Services.AddSingleton(new NodeManagementService(
             factory,
             new AuditService(factory, new EntKube.Web.Modules.Api.DeliveryApi(factory)),
@@ -301,6 +313,120 @@ public class UpgradesTabFalseAllClearTests : BunitContext, IDisposable
 
         UpgradeButton(cut).Should().NotBeNull();
         cut.Markup.Should().NotContain("No newer version published");
+    }
+
+    // ─────────────── who may press Upgrade ───────────────
+
+    private void Hold(AccessLevel level) =>
+        permissions.NotifyChangedAsync(EffectivePermissions.Granting(
+            new Dictionary<TenantFeature, AccessLevel> { [TenantFeature.Lifecycle] = level })).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// An upgrade nobody could inspect may take workloads offline — the runner checks again and
+    /// scales down whatever it finds — so it is the kind that takes Lifecycle: Manage. Edit opens
+    /// the dialog, but the confirm is refused before anything runs.
+    /// </summary>
+    [Fact]
+    public void An_upgrade_the_volume_check_could_not_inspect_takes_Lifecycle_Manage()
+    {
+        Hold(AccessLevel.Edit);
+        SeedInstalledRelease("34.1.0");
+        IRenderedComponent<UpgradesTab> cut = Mount(UpgradeableIndex, TestServices.NoClusterAccess);
+
+        UpgradeButton(cut)!.Click();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Upgrade without the volume check"));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Upgrade without the volume check")).Click();
+
+        toasts.Toasts.Select(t => t.Message).Should().Contain(PermissionGuard.RefusalFor(TenantFeature.Lifecycle, AccessLevel.Manage));
+        cut.FindAll("button").Should().NotContain(b => b.TextContent.Trim() == "Close", "nothing ran, so there is no outcome to close");
+    }
+
+    /// <summary>
+    /// The positive control: an inspected, unblocked, minor upgrade is plain operation, and Edit
+    /// gets it past the permission to the runner (which, in this harness, has no lifecycle
+    /// service and fails — the outcome on screen is the proof it ran).
+    /// </summary>
+    [Fact]
+    public void A_clean_minor_upgrade_takes_only_Lifecycle_Edit()
+    {
+        Hold(AccessLevel.Edit);
+        SeedInstalledRelease("34.1.0");
+        IRenderedComponent<UpgradesTab> cut = Mount(UpgradeableIndex, ReachableAndEmpty());
+
+        UpgradeButton(cut)!.Click();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Upgrade to 34.2.0"));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Upgrade to 34.2.0")).Click();
+
+        cut.WaitForAssertion(() => cut.FindAll("button").Should().Contain(b => b.TextContent.Trim() == "Close"));
+        toasts.Toasts.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A cluster whose release looks clean when the dialog inspects it, and is blocked by the
+    /// time the runner inspects it again: a rolling Deployment of the release now holds a
+    /// ReadWriteOnce claim.
+    /// </summary>
+    private static IClusterClientFactory CleanThenBlocked()
+    {
+        string blocked = "{\"items\":[{\"metadata\":{\"name\":\"" + ChartName + "\","
+            + "\"annotations\":{\"meta.helm.sh/release-name\":\"" + ChartName + "\",\"meta.helm.sh/release-namespace\":\"probe\"},"
+            + "\"labels\":{}},\"spec\":{\"replicas\":1,\"template\":{\"spec\":{\"volumes\":["
+            + "{\"name\":\"data\",\"persistentVolumeClaim\":{\"claimName\":\"probe-data\"}}]}}}}]}";
+        string claims = "{\"items\":[{\"metadata\":{\"name\":\"probe-data\"},"
+            + "\"spec\":{\"accessModes\":[\"ReadWriteOnce\"]},\"status\":{\"accessModes\":[\"ReadWriteOnce\"]}}]}";
+
+        Mock<IClusterClient> client = new();
+        client.SetupGet(c => c.ClusterId).Returns(Guid.NewGuid());
+        client.SetupGet(c => c.ClusterName).Returns("prod-eu-west-1");
+        client.SetupSequence(c => c.GetJsonAsync("deployments", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("{\"items\":[]}")
+            .ReturnsAsync(blocked)
+            .ReturnsAsync(blocked)
+            .ReturnsAsync(blocked);
+        client.Setup(c => c.GetJsonAsync("persistentvolumeclaims", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(claims);
+
+        Mock<IClusterClientFactory> access = new();
+        access.Setup(a => a.ForAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(client.Object);
+        return access.Object;
+    }
+
+    /// <summary>
+    /// An upgrade confirmed at Edit was one the dialog showed taking nothing offline, so it is no
+    /// consent to scale anything down. If the runner's own check finds a workload in the way, it
+    /// refuses — rather than an Edit holder taking a workload offline that only Manage may.
+    /// </summary>
+    [Fact]
+    public void An_upgrade_confirmed_as_clean_does_not_scale_down_what_the_runner_then_finds_blocked()
+    {
+        Hold(AccessLevel.Edit);
+        SeedInstalledRelease("34.1.0");
+        // The lifecycle service is supplied here because the runner re-pins the chart version
+        // before it inspects the release again; the install orchestrator is still absent, so an
+        // upgrade that got past the volume check would fail loudly rather than run.
+        VaultService vault = new(factory, new VaultEncryptionService(Convert.FromBase64String(TestServices.TestRootKeyBase64)), TestServices.NoClusterAccess);
+        IRenderedComponent<UpgradesTab> cut = Mount(UpgradeableIndex, CleanThenBlocked(), TestServices.BuildLifecycle(factory, vault));
+
+        UpgradeButton(cut)!.Click();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Upgrade to 34.2.0"));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Upgrade to 34.2.0")).Click();
+
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("cannot be rolled in place on this cluster"));
+    }
+
+    [Fact]
+    public void Below_Lifecycle_Edit_no_upgrade_is_offered()
+    {
+        Hold(AccessLevel.View);
+        SeedInstalledRelease("34.1.0");
+        IRenderedComponent<UpgradesTab> cut = Mount(UpgradeableIndex, TestServices.NoClusterAccess);
+
+        cut.Markup.Should().Contain("Minor behind", "the row is still listed for whoever may look");
+        UpgradeButton(cut).Should().BeNull();
     }
 
     // ─────────────── the empty filtered table (line 92) ───────────────

@@ -2,6 +2,7 @@
 @using EntKube.Web.Services
 @implements IDisposable
 @inject ClusterBlueprintService BlueprintService
+@inject ToastService Toasts
 
 @* Staged rollout of a blueprint's current state to the clusters that were
    bootstrapped from it — one cluster at a time, with a promotion gate between
@@ -27,7 +28,9 @@
     {
         bool activeRollout = rollouts.Any(r => r.Status == RolloutStatus.InProgress);
 
-        @if (!activeRollout)
+        @* Starting, promoting and cancelling a rollout is Lifecycle: Edit; below it the panel only
+           reports. Each handler asks again. *@
+        @if (!activeRollout && CanEdit)
         {
             <div class="mb-2">
                 @foreach ((Guid id, string name) in clusters)
@@ -66,19 +69,19 @@
                             @if (r.AutoAdvance) { <span class="badge bg-light text-dark ms-1">auto-advance</span> }
                         </div>
                         <div class="btn-group btn-group-sm">
-                            @if (r.Status == RolloutStatus.InProgress && AwaitingPromotion(r))
+                            @if (r.Status == RolloutStatus.InProgress && AwaitingPromotion(r) && CanEdit)
                             {
                                 <button class="btn btn-outline-success" @onclick="() => PromoteNext(r.Id)">
                                     <i class="bi bi-arrow-right-circle me-1"></i>Promote next
                                 </button>
                             }
-                            @if (r.Status == RolloutStatus.Failed && AwaitingPromotion(r))
+                            @if (r.Status == RolloutStatus.Failed && AwaitingPromotion(r) && CanEdit)
                             {
                                 <button class="btn btn-outline-warning" @onclick="() => PromoteNext(r.Id)" title="Retry the next pending cluster">
                                     <i class="bi bi-arrow-clockwise me-1"></i>Retry next
                                 </button>
                             }
-                            @if (r.Status == RolloutStatus.InProgress)
+                            @if (r.Status == RolloutStatus.InProgress && CanEdit)
                             {
                                 <button class="btn btn-outline-danger" @onclick="() => Cancel(r.Id)">
                                     <i class="bi bi-x-lg me-1"></i>Cancel
@@ -106,6 +109,11 @@
 
     /// <summary>Whose blueprint — every call below is scoped by it.</summary>
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Edit) ?? false;
 
     private List<(Guid Id, string Name)> clusters = [];
     private List<BlueprintRollout> rollouts = [];
@@ -145,6 +153,14 @@
 
     private async Task StartRollout()
     {
+        // A rollout re-applies the blueprint to clusters already built from it, upgrading
+        // components in place one cluster at a time; it never scales a workload down. That is
+        // operating what exists: Lifecycle: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -158,6 +174,12 @@
 
     private async Task PromoteNext(Guid rolloutId)
     {
+        // Promoting (or retrying) the next cluster moves a running rollout on: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -169,6 +191,12 @@
 
     private async Task Cancel(Guid rolloutId)
     {
+        // Stopping a rollout halts it before the next cluster: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await BlueprintService.CancelRolloutAsync(TenantId, rolloutId);
         await Reload();
     }

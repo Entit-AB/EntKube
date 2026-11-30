@@ -66,10 +66,15 @@ else
                 <AutoRefresh OnRefresh="RefreshQuietlyAsync" IntervalSeconds="15" Enabled="false"
                              LastRefreshed="snapshot.FetchedAt" />
             }
-            <button class="btn btn-sm btn-primary" @onclick="OpenCreateForm" disabled="@(showCreate || !Available.KubeVirt)"
-                    title="@(Available.KubeVirt ? "" : "Install KubeVirt on this cluster first")">
-                <i class="bi bi-plus-lg me-1"></i>New virtual machine
-            </button>
+            @* Creating a VM is Virtual machines: Manage; operating one (power, ports, console) is Edit.
+               The buttons follow, and every handler asks again. *@
+            @if (CanManage)
+            {
+                <button class="btn btn-sm btn-primary" @onclick="OpenCreateForm" disabled="@(showCreate || !Available.KubeVirt)"
+                        title="@(Available.KubeVirt ? "" : "Install KubeVirt on this cluster first")">
+                    <i class="bi bi-plus-lg me-1"></i>New virtual machine
+                </button>
+            }
         </div>
     </div>
 
@@ -292,48 +297,54 @@ else
                                     }
                                     else
                                     {
-                                        <div class="btn-group btn-group-sm me-1">
-                                            <button class="btn btn-outline-secondary" disabled="@(!vm.HasInstance)"
-                                                    title="@(vm.HasInstance ? "Screen (VNC)" : "Start the VM to see its screen")"
-                                                    @onclick="() => OpenConsole(vm, VirtualMachineConsoleKind.Vnc)"><i class="bi bi-display"></i></button>
-                                            <button class="btn btn-outline-secondary" disabled="@(!vm.HasInstance)"
-                                                    title="@(vm.HasInstance ? "Serial console" : "Start the VM to use its serial console")"
-                                                    @onclick="() => OpenConsole(vm, VirtualMachineConsoleKind.Serial)"><i class="bi bi-terminal"></i></button>
-                                        </div>
-                                        <div class="btn-group btn-group-sm">
-                                            @if (vm.RunStrategy == "Halted" || vm.Status == "Stopped")
-                                            {
-                                                <button class="btn btn-outline-success" disabled="@acting" title="Start"
-                                                        @onclick="() => ActAsync(vm, VmAction.Start)"><i class="bi bi-play-fill"></i></button>
-                                            }
-                                            else
-                                            {
-                                                <button class="btn btn-outline-secondary" disabled="@acting" title="Stop"
-                                                        @onclick="() => ActAsync(vm, VmAction.Stop)"><i class="bi bi-stop-fill"></i></button>
-                                            }
-                                            @if (vm.IsPaused)
-                                            {
-                                                <button class="btn btn-outline-success" disabled="@acting" title="Unpause"
-                                                        @onclick="() => ActAsync(vm, VmAction.Unpause)"><i class="bi bi-play-circle"></i></button>
-                                            }
-                                            else
-                                            {
-                                                <button class="btn btn-outline-secondary" disabled="@(acting || !vm.IsRunning)"
-                                                        title="@(vm.IsRunning ? "Pause (freeze in memory)" : "Pause needs a running VM")"
-                                                        @onclick="() => ActAsync(vm, VmAction.Pause)"><i class="bi bi-pause-fill"></i></button>
-                                            }
-                                            <button class="btn btn-outline-secondary" disabled="@(acting || vm.LiveMigratable != true)"
-                                                    title="@(vm.LiveMigratable == true ? "Live-migrate to another node"
-                                                            : vm.MigrationBlocker is string why ? $"Cannot live-migrate: {why}"
-                                                            : "Live migration needs a running VM")"
-                                                    @onclick="() => ActAsync(vm, VmAction.Migrate)"><i class="bi bi-arrow-left-right"></i></button>
-                                            <button class="btn btn-outline-secondary" disabled="@(acting || !vm.CanRestart)"
-                                                    title="@(vm.CanRestart ? "Restart" : "Restart needs a running VM with runStrategy Always")"
-                                                    @onclick="() => ActAsync(vm, VmAction.Restart)"><i class="bi bi-arrow-clockwise"></i></button>
-                                            <button class="btn btn-outline-danger" disabled="@(acting || RoutesFor(vm).Count > 0)"
-                                                    title="@(RoutesFor(vm).Count > 0 ? "Withdraw its published ports first" : "Delete")"
-                                                    @onclick="() => confirmDeleteKey = vm.Key"><i class="bi bi-trash"></i></button>
-                                        </div>
+                                        @if (CanOperate)
+                                        {
+                                            <div class="btn-group btn-group-sm me-1">
+                                                <button class="btn btn-outline-secondary" disabled="@(!vm.HasInstance)"
+                                                        title="@(vm.HasInstance ? "Screen (VNC)" : "Start the VM to see its screen")"
+                                                        @onclick="() => OpenConsole(vm, VirtualMachineConsoleKind.Vnc)"><i class="bi bi-display"></i></button>
+                                                <button class="btn btn-outline-secondary" disabled="@(!vm.HasInstance)"
+                                                        title="@(vm.HasInstance ? "Serial console" : "Start the VM to use its serial console")"
+                                                        @onclick="() => OpenConsole(vm, VirtualMachineConsoleKind.Serial)"><i class="bi bi-terminal"></i></button>
+                                            </div>
+                                            <div class="btn-group btn-group-sm">
+                                                @if (vm.RunStrategy == "Halted" || vm.Status == "Stopped")
+                                                {
+                                                    <button class="btn btn-outline-success" disabled="@acting" title="Start"
+                                                            @onclick="() => ActAsync(vm, VmAction.Start)"><i class="bi bi-play-fill"></i></button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-outline-secondary" disabled="@acting" title="Stop"
+                                                            @onclick="() => ActAsync(vm, VmAction.Stop)"><i class="bi bi-stop-fill"></i></button>
+                                                }
+                                                @if (vm.IsPaused)
+                                                {
+                                                    <button class="btn btn-outline-success" disabled="@acting" title="Unpause"
+                                                            @onclick="() => ActAsync(vm, VmAction.Unpause)"><i class="bi bi-play-circle"></i></button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-outline-secondary" disabled="@(acting || !vm.IsRunning)"
+                                                            title="@(vm.IsRunning ? "Pause (freeze in memory)" : "Pause needs a running VM")"
+                                                            @onclick="() => ActAsync(vm, VmAction.Pause)"><i class="bi bi-pause-fill"></i></button>
+                                                }
+                                                <button class="btn btn-outline-secondary" disabled="@(acting || vm.LiveMigratable != true)"
+                                                        title="@(vm.LiveMigratable == true ? "Live-migrate to another node"
+                                                                : vm.MigrationBlocker is string why ? $"Cannot live-migrate: {why}"
+                                                                : "Live migration needs a running VM")"
+                                                        @onclick="() => ActAsync(vm, VmAction.Migrate)"><i class="bi bi-arrow-left-right"></i></button>
+                                                <button class="btn btn-outline-secondary" disabled="@(acting || !vm.CanRestart)"
+                                                        title="@(vm.CanRestart ? "Restart" : "Restart needs a running VM with runStrategy Always")"
+                                                        @onclick="() => ActAsync(vm, VmAction.Restart)"><i class="bi bi-arrow-clockwise"></i></button>
+                                                @if (CanManage)
+                                                {
+                                                    <button class="btn btn-outline-danger" disabled="@(acting || RoutesFor(vm).Count > 0)"
+                                                            title="@(RoutesFor(vm).Count > 0 ? "Withdraw its published ports first" : "Delete")"
+                                                            @onclick="() => confirmDeleteKey = vm.Key"><i class="bi bi-trash"></i></button>
+                                                }
+                                            </div>
+                                        }
                                     }
                                 </td>
                             </tr>
@@ -366,7 +377,7 @@ else
                                         <div class="mt-3">
                                             <div class="d-flex align-items-center mb-2">
                                                 <span class="small fw-semibold"><i class="bi bi-globe2 me-1"></i>Published ports</span>
-                                                @if (publishFor != vm.Key)
+                                                @if (publishFor != vm.Key && CanOperate)
                                                 {
                                                     <button class="btn btn-sm btn-outline-primary ms-auto" @onclick="() => OpenPublishForm(vm)">
                                                         <i class="bi bi-plus-lg me-1"></i>Publish a port
@@ -396,15 +407,18 @@ else
                                                         <code>@(routeEndpoints.GetValueOrDefault(r.Id) ?? $"L4 gateway :{r.ExternalPort}")</code>
                                                     }
                                                     <span class="text-muted">→ VM port @r.VmPort</span>
-                                                    @if (r.ClusterAppliedAt is null)
+                                                    @if (r.ClusterAppliedAt is null && CanOperate)
                                                     {
                                                         <span class="badge bg-warning text-dark">not on the cluster</span>
                                                         <button class="btn btn-sm btn-link p-0" disabled="@routeBusy" @onclick="() => ApplyRouteAsync(r)">Apply again</button>
                                                     }
-                                                    <button class="btn btn-sm btn-outline-danger ms-auto" disabled="@routeBusy"
-                                                            @onclick="() => WithdrawRouteAsync(r)" title="Withdraw">
-                                                        <i class="bi bi-x-lg"></i>
-                                                    </button>
+                                                    @if (CanOperate)
+                                                    {
+                                                        <button class="btn btn-sm btn-outline-danger ms-auto" disabled="@routeBusy"
+                                                                @onclick="() => WithdrawRouteAsync(r)" title="Withdraw">
+                                                            <i class="bi bi-x-lg"></i>
+                                                        </button>
+                                                    }
                                                 </div>
                                             }
 
@@ -489,6 +503,13 @@ else
 
     /// <summary>The environment the section was opened under; null lists every cluster of the tenant.</summary>
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanOperate => Permissions?.Allows(TenantFeature.VirtualMachines, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.VirtualMachines, AccessLevel.Manage) ?? false;
 
     private string? ParameterError => TenantId == Guid.Empty
         ? "VirtualMachinesTab was mounted without a TenantId, so no cluster can be resolved. "
@@ -660,6 +681,12 @@ else
 
     private async Task CreateAsync()
     {
+        // Creating a VM brings a top-level thing of the permission into being: Manage.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         formError = null;
         VirtualMachineRequest request = form.ToRequest();
 
@@ -700,7 +727,17 @@ else
 
     // ── Console ──────────────────────────────────────────────────
 
-    private void OpenConsole(VirtualMachineView vm, VirtualMachineConsoleKind kind) => console = (vm, kind);
+    private void OpenConsole(VirtualMachineView vm, VirtualMachineConsoleKind kind)
+    {
+        // A console is hands on the VM's keyboard. The websocket behind it already demands Edit,
+        // so the page does not open one below it — it would only ever say "could not connect".
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        console = (vm, kind);
+    }
 
     // ── Published ports ──────────────────────────────────────────
 
@@ -716,6 +753,12 @@ else
 
     private async Task PublishAsync(VirtualMachineView vm)
     {
+        // Publishing a port of an existing VM is operating it: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         publishError = null;
         VmRouteRequest request = new()
         {
@@ -749,6 +792,12 @@ else
     /// </summary>
     private async Task ApplyRouteAsync(VmRoute route)
     {
+        // Applying a published port to the cluster again is a sync: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeBusy = true;
         try
         {
@@ -776,6 +825,12 @@ else
 
     private async Task WithdrawRouteAsync(VmRoute route)
     {
+        // Withdrawing a published port takes it off the gateway; it can be published again: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeBusy = true;
         try
         {
@@ -802,6 +857,12 @@ else
 
     private async Task ActAsync(VirtualMachineView vm, VmAction action)
     {
+        // Starting, stopping, pausing, migrating and restarting a VM is day-to-day operation: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         actingOn = vm.Key;
         try
         {
@@ -848,6 +909,12 @@ else
 
     private async Task DeleteAsync(VirtualMachineView vm)
     {
+        // Deleting a VM destroys it and its disks: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VirtualMachines, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         actingOn = vm.Key;
         try
         {
