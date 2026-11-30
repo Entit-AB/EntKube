@@ -13,6 +13,8 @@
    shape and lifecycle of a Redis cluster stays with the service provider.
    Re-syncing the credentials secret is the one action offered — it rewrites the
    app's own Kubernetes secret from the vault and changes nothing on the cache.
+   Each connection's credentials can be opened to check them against what the
+   app is using — except a cache's shared admin password, which is not shown.
    ═══════════════════════════════════════════════════════════════════ *@
 
 <div class="d-flex align-items-center mb-3">
@@ -138,6 +140,7 @@ else
                                     <th>Deployment</th>
                                     <th>Kubernetes secret</th>
                                     <th>Last synced</th>
+                                    <th class="text-end">Credentials</th>
                                     @if (CanSync) { <th class="text-end">Actions</th> }
                                 </tr>
                             </thead>
@@ -160,6 +163,14 @@ else
                                                 <span class="text-muted small">@b.LastSyncedAt.Value.ToString("MMM d, HH:mm")</span>
                                             }
                                         </td>
+                                        <td class="text-end">
+                                            <button class="btn btn-sm btn-outline-secondary"
+                                                    aria-label="@(openCredentials == b.Id ? "Hide credentials" : "View credentials")"
+                                                    title="@(openCredentials == b.Id ? "Hide credentials" : "View credentials")"
+                                                    @onclick="() => ToggleCredentials(b.Id)">
+                                                <i class="bi @(openCredentials == b.Id ? "bi-eye-slash" : "bi-eye")"></i>
+                                            </button>
+                                        </td>
                                         @if (CanSync)
                                         {
                                             <td class="text-end">
@@ -172,6 +183,16 @@ else
                                             </td>
                                         }
                                     </tr>
+
+                                    @if (openCredentials == b.Id)
+                                    {
+                                        <tr class="table-light">
+                                            <td colspan="@(CanSync ? 5 : 4)" class="px-3 py-2">
+                                                <PortalConnectionDetails @key="(b.Id, credentialsVersion)"
+                                                                         Load="() => RedisService.ConnectionForAppAsync(TenantId, App.Id, b.Id)" />
+                                            </td>
+                                        </tr>
+                                    }
                                 }
                             </tbody>
                         </table>
@@ -200,6 +221,25 @@ else
     private string? loadError;
     private readonly Dictionary<Guid, RedisClusterDetail> details = [];
     private readonly HashSet<Guid> syncing = [];
+
+    // Whose credentials are open, if anyone's — one binding at a time, and only one this page
+    // listed. The version moves on after a sync so the open credentials are read again.
+    private Guid? openCredentials;
+    private int credentialsVersion;
+
+    private void ToggleCredentials(Guid bindingId)
+    {
+        if (openCredentials == bindingId)
+        {
+            openCredentials = null;
+            return;
+        }
+
+        if (scope?.Bindings.Any(b => b.Id == bindingId) == true)
+        {
+            openCredentials = bindingId;
+        }
+    }
 
     // The parent re-renders on every tree interaction, so only reload when the panel is
     // actually pointed at a different app or environment.
@@ -271,6 +311,9 @@ else
             await RedisService.SyncCacheBindingAsync(TenantId, binding.Id);
             Toasts.Success($"Connection secret '{binding.KubernetesSecretName}' synced.");
             scope = await Scope.GetCacheScopeAsync(TenantId, App.Id, Environment.Id);
+
+            // Open credentials are read again: the sync may have just created the password.
+            credentialsVersion++;
         }
         catch (Exception ex)
         {

@@ -2307,10 +2307,6 @@ public class RabbitMQService(
                 tenantId, binding.RabbitMQClusterId, passwordKey, appPassword, ct);
         }
 
-        string host = $"{binding.Cluster.AmqpServiceName}.{binding.Cluster.Namespace}.svc.cluster.local";
-        string encodedVhost = Uri.EscapeDataString(binding.Vhost == "/" ? "/" : binding.Vhost.TrimStart('/'));
-        string amqpUrl = $"amqp://{appUsername}:{appPassword}@{host}:5672/{encodedVhost}";
-
         Clusters.IClusterClient appCluster = await ClusterFor(binding.TenantId, binding.AppDeployment.ClusterId, ct);
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable? operation = gate?.BeginOperation("sync a RabbitMQ binding");
@@ -2324,19 +2320,7 @@ public class RabbitMQService(
         // The two optional keys are set to null when the binding no longer names a queue or an
         // exchange, which deletes them. Leaving them out of the map instead would have kept a
         // stale queue name in the cluster after it was cleared.
-        Dictionary<string, string?> keys = new()
-        {
-            ["RABBITMQ_HOST"] = host,
-            ["RABBITMQ_PORT"] = "5672",
-            ["RABBITMQ_VHOST"] = binding.Vhost,
-            ["RABBITMQ_USERNAME"] = appUsername,
-            ["RABBITMQ_PASSWORD"] = appPassword,
-            ["RABBITMQ_URL"] = amqpUrl,
-            ["RABBITMQ_QUEUE"] =
-                string.IsNullOrEmpty(binding.QueueName) ? null : binding.QueueName,
-            ["RABBITMQ_EXCHANGE"] =
-                string.IsNullOrEmpty(binding.ExchangeName) ? null : binding.ExchangeName,
-        };
+        Dictionary<string, string?> keys = CredentialKeys(binding, appPassword);
 
         await EntKube.Web.Services.Clusters.SharedSecretKeys.WriteAsync(
             appCluster, binding.KubernetesSecretName, binding.AppDeployment.Namespace,
@@ -2349,6 +2333,84 @@ public class RabbitMQService(
         using DataServicesDbContext db2 = dbFactory.CreateDbContext();
         db2.MessagingBindings.Update(binding);
         await db2.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// The keys a messaging binding writes into its app's Secret. One builder for the sync and for
+    /// the portal's view of it, so the two cannot drift apart.
+    ///
+    /// <para>The queue and exchange are null when the binding names none, which deletes them from
+    /// the Secret: leaving them out instead would keep a stale name after it was cleared.</para>
+    /// </summary>
+    public static Dictionary<string, string?> CredentialKeys(MessagingBinding binding, string password)
+    {
+        string host = $"{binding.Cluster.AmqpServiceName}.{binding.Cluster.Namespace}.svc.cluster.local";
+        string username = BindingUsername(binding.Id);
+        string encodedVhost = Uri.EscapeDataString(binding.Vhost == "/" ? "/" : binding.Vhost.TrimStart('/'));
+
+        return new Dictionary<string, string?>
+        {
+            ["RABBITMQ_HOST"] = host,
+            ["RABBITMQ_PORT"] = "5672",
+            ["RABBITMQ_VHOST"] = binding.Vhost,
+            ["RABBITMQ_USERNAME"] = username,
+            ["RABBITMQ_PASSWORD"] = password,
+            ["RABBITMQ_URL"] = $"amqp://{username}:{password}@{host}:5672/{encodedVhost}",
+            ["RABBITMQ_QUEUE"] =
+                string.IsNullOrEmpty(binding.QueueName) ? null : binding.QueueName,
+            ["RABBITMQ_EXCHANGE"] =
+                string.IsNullOrEmpty(binding.ExchangeName) ? null : binding.ExchangeName,
+        };
+    }
+
+    /// <summary>
+    /// What a messaging binding hands its app, for the customer portal to show: the keys
+    /// <see cref="SyncMessagingBindingAsync"/> writes, from the same vault entry and the same
+    /// <see cref="CredentialKeys"/>.
+    ///
+    /// <para>Null unless the binding is this tenant's and on one of this app's deployments. Looking
+    /// creates nothing: the first sync is what makes the app's user on the broker, so a binding
+    /// without a password says it has not been synced rather than being given one here.</para>
+    /// </summary>
+    public async Task<AppConnection?> ConnectionForAppAsync(
+        Guid tenantId, Guid appId, Guid bindingId, CancellationToken ct = default)
+    {
+        // First, the binding — and only if it is this tenant's and belongs to this app.
+
+        using DataServicesDbContext db = dbFactory.CreateDbContext();
+
+        MessagingBinding? binding = await db.MessagingBindings.AsNoTracking()
+            .Include(b => b.Cluster)
+            .Include(b => b.AppDeployment)
+            .FirstOrDefaultAsync(b => b.Id == bindingId && b.TenantId == tenantId
+                                   && b.Cluster.TenantId == tenantId
+                                   && b.AppDeployment.AppId == appId, ct);
+
+        if (binding is null)
+        {
+            return null;
+        }
+
+        // The app's password is the one the first sync put in the vault for this binding.
+
+        string? password = await vaultService.GetRabbitMQClusterSecretValueAsync(
+            tenantId, binding.RabbitMQClusterId, BindingPasswordVaultKey(binding.Id), ct);
+
+        Dictionary<string, string?> keys = CredentialKeys(binding, password ?? "");
+
+        if (!string.IsNullOrEmpty(password))
+        {
+            return new AppConnection(binding.KubernetesSecretName, binding.AppDeployment.Namespace, keys);
+        }
+
+        // Not synced yet: everything but the password and the URL that carries it is known.
+
+        keys["RABBITMQ_PASSWORD"] = null;
+        keys["RABBITMQ_URL"] = null;
+
+        return new AppConnection(
+            binding.KubernetesSecretName, binding.AppDeployment.Namespace, keys,
+            "This connection has not been synced yet, so it has no user on the broker. Sync it to create one.");
     }
 
     // ── Manifest building ─────────────────────────────────────────────────────
@@ -2560,7 +2622,8 @@ public class RabbitMQService(
 
     private static string BindingUsername(Guid bindingId) => $"mb-{bindingId:N}";
 
-    private static string BindingPasswordVaultKey(Guid bindingId) => $"MB_{bindingId:N}_PASSWORD";
+    /// <summary>Where a binding's password is kept in its broker's vault entries.</summary>
+    public static string BindingPasswordVaultKey(Guid bindingId) => $"MB_{bindingId:N}_PASSWORD";
 
     private static List<T> ParseTopologyItems<T>(string json, Func<JsonElement, T> selector)
     {

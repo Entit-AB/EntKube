@@ -435,6 +435,7 @@ else
                                 <th>Queue / Exchange</th>
                                 <th>Kubernetes secret</th>
                                 <th>Last synced</th>
+                                <th class="text-end">Credentials</th>
                                 @if (CanWrite) { <th class="text-end">Actions</th> }
                             </tr>
                         </thead>
@@ -459,6 +460,14 @@ else
                                             <span class="text-muted small">@b.LastSyncedAt.Value.ToString("MMM d, HH:mm")</span>
                                         }
                                     </td>
+                                    <td class="text-end">
+                                        <button class="btn btn-sm btn-outline-secondary"
+                                                aria-label="@(openCredentials == b.Id ? "Hide credentials" : "View credentials")"
+                                                title="@(openCredentials == b.Id ? "Hide credentials" : "View credentials")"
+                                                @onclick="() => ToggleCredentials(b.Id)">
+                                            <i class="bi @(openCredentials == b.Id ? "bi-eye-slash" : "bi-eye")"></i>
+                                        </button>
+                                    </td>
                                     @if (CanWrite)
                                     {
                                         <td class="text-end">
@@ -471,6 +480,16 @@ else
                                         </td>
                                     }
                                 </tr>
+
+                                @if (openCredentials == b.Id)
+                                {
+                                    <tr class="table-light">
+                                        <td colspan="@(CanWrite ? 6 : 5)" class="px-3 py-2">
+                                            <PortalConnectionDetails @key="(b.Id, credentialsVersion)"
+                                                                     Load="() => RabbitMQService.ConnectionForAppAsync(TenantId, App.Id, b.Id)" />
+                                        </td>
+                                    </tr>
+                                }
                             }
                         </tbody>
                     </table>
@@ -539,6 +558,25 @@ else
     private string DeleteWarning => deleteWarning ?? "";
 
     private readonly HashSet<Guid> syncingBindings = [];
+
+    // Whose credentials are open, if anyone's — one binding at a time, and only one this page
+    // listed. The version moves on after a sync so the open credentials are read again.
+    private Guid? openCredentials;
+    private int credentialsVersion;
+
+    private void ToggleCredentials(Guid bindingId)
+    {
+        if (openCredentials == bindingId)
+        {
+            openCredentials = null;
+            return;
+        }
+
+        if (scope?.Bindings.Any(b => b.Id == bindingId) == true)
+        {
+            openCredentials = bindingId;
+        }
+    }
 
     // The parent re-renders on every tree interaction, so only reload when the panel is
     // actually pointed at a different app or environment.
@@ -802,6 +840,9 @@ else
             await RabbitMQService.SyncMessagingBindingAsync(TenantId, binding.Id);
             Toasts.Success($"Connection secret '{binding.KubernetesSecretName}' synced.");
             scope = await Scope.GetMessagingScopeAsync(TenantId, App.Id, Environment.Id);
+
+            // Open credentials are read again: the sync may have just created the password.
+            credentialsVersion++;
         }
         catch (Exception ex)
         {

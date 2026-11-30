@@ -1904,14 +1904,7 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         await EntKube.Web.Services.Clusters.SharedSecretKeys.WriteAsync(
             clusterAccess, binding.KubernetesSecretName, ns,
             EntKube.Web.Services.Clusters.SharedSecretKeys.Owners.Storage,
-            new Dictionary<string, string?>
-            {
-                ["STORAGE_ACCESS_KEY"] = accessKey,
-                ["STORAGE_SECRET_KEY"] = secretKey,
-                ["STORAGE_ENDPOINT"] = link.Endpoint ?? "",
-                ["STORAGE_BUCKET"] = link.BucketName ?? "",
-                ["STORAGE_REGION"] = link.Region ?? "",
-            },
+            CredentialKeys(accessKey, secretKey, link),
             summary: $"Sync storage credentials into '{binding.KubernetesSecretName}' in {ns}",
             ct: ct);
 
@@ -1919,6 +1912,69 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         using ApplicationDbContext db2 = dbFactory.CreateDbContext();
         db2.Set<StorageBinding>().Update(binding);
         await db2.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// The keys a storage binding writes into its app's Secret. One builder for the sync and for the
+    /// portal's view of it, so the two cannot drift apart.
+    /// </summary>
+    public static Dictionary<string, string?> CredentialKeys(string? accessKey, string? secretKey, StorageLink link) => new()
+    {
+        ["STORAGE_ACCESS_KEY"] = accessKey,
+        ["STORAGE_SECRET_KEY"] = secretKey,
+        ["STORAGE_ENDPOINT"] = link.Endpoint ?? "",
+        ["STORAGE_BUCKET"] = link.BucketName ?? "",
+        ["STORAGE_REGION"] = link.Region ?? "",
+    };
+
+    /// <summary>
+    /// What a storage binding hands its app, for the customer portal to show: the keys
+    /// <see cref="SyncStorageBindingAsync"/> writes, from the same vault entries and the same
+    /// <see cref="CredentialKeys"/>.
+    ///
+    /// <para>Null unless the binding is on one of this app's deployments, on this tenant's cluster,
+    /// and its storage link is this tenant's. A key missing from the vault is shown as missing,
+    /// with a notice, because the sync refuses to run without it.</para>
+    /// </summary>
+    public async Task<AppConnection?> ConnectionForAppAsync(
+        Guid tenantId, Guid appId, Guid bindingId, CancellationToken ct = default)
+    {
+        // First, the binding. It carries no tenant of its own, so the tenant is reached through
+        // the deployment's cluster — as the sync does — and the link must be the tenant's too.
+
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        StorageBinding? binding = await db.Set<StorageBinding>().AsNoTracking()
+            .Include(b => b.StorageLink)
+            .Include(b => b.AppDeployment!).ThenInclude(d => d.Cluster)
+            .FirstOrDefaultAsync(
+                b => b.Id == bindingId && b.AppDeploymentId.HasValue
+                  && b.AppDeployment!.AppId == appId
+                  && b.AppDeployment!.Cluster.TenantId == tenantId
+                  && b.StorageLink.TenantId == tenantId, ct);
+
+        if (binding is null)
+        {
+            return null;
+        }
+
+        // Then the two credentials, from the link's vault entries, and the keys built from them.
+
+        string? accessKey = await vaultService.GetStorageLinkSecretValueAsync(
+            tenantId, binding.StorageLinkId, "ACCESS_KEY", ct);
+        string? secretKey = await vaultService.GetStorageLinkSecretValueAsync(
+            tenantId, binding.StorageLinkId, "SECRET_KEY", ct);
+
+        Dictionary<string, string?> keys = CredentialKeys(
+            string.IsNullOrWhiteSpace(accessKey) ? null : accessKey,
+            string.IsNullOrWhiteSpace(secretKey) ? null : secretKey,
+            binding.StorageLink);
+
+        string? notice = keys["STORAGE_ACCESS_KEY"] is null || keys["STORAGE_SECRET_KEY"] is null
+            ? "The bucket's access key or secret key is not in the vault, so the app cannot be synced. Ask your service provider."
+            : null;
+
+        return new AppConnection(binding.KubernetesSecretName, binding.AppDeployment!.Namespace, keys, notice);
     }
 
     private static string B64(string value) =>

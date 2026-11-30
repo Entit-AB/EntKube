@@ -947,6 +947,98 @@ public class RedisService(
     }
 
     /// <summary>
+    /// What a binding hands its app, for the customer portal to show: the keys
+    /// <see cref="SyncCacheBindingAsync"/> writes, read from the same vault entries and built by the
+    /// same <see cref="CredentialKeys"/>, so the portal shows what the app's Secret holds.
+    ///
+    /// <para>Null unless the binding is this tenant's and on one of this app's deployments. Looking
+    /// changes nothing: a binding whose user has no password yet is said not to have been synced,
+    /// rather than given one here.</para>
+    ///
+    /// <para><b>A shared admin password is not shown.</b> A cache without per-app users hands every
+    /// app its admin password, which reaches every other app's keys on that cache. The app holds it
+    /// already; the portal does not also show it to every portal user.</para>
+    /// </summary>
+    public async Task<AppConnection?> ConnectionForAppAsync(
+        Guid tenantId, Guid appId, Guid bindingId, CancellationToken ct = default)
+    {
+        // First, the binding — and only if it is this tenant's and belongs to this app.
+
+        using DataServicesDbContext db = dbFactory.CreateDbContext();
+
+        CacheBinding? binding = await db.CacheBindings.AsNoTracking()
+            .Include(b => b.RedisCluster)
+            .Include(b => b.AppDeployment)
+            .FirstOrDefaultAsync(b => b.Id == bindingId && b.TenantId == tenantId
+                                   && b.RedisCluster.TenantId == tenantId
+                                   && b.AppDeployment.AppId == appId, ct);
+
+        if (binding is null)
+        {
+            return null;
+        }
+
+        // Where the cache is comes from the cluster's own vault entries, as the sync reads it.
+
+        (_, string? host, string? port) = await GetCredentialsAsync(tenantId, binding.RedisClusterId, ct);
+
+        // Who the app connects as depends on whether the cache gives each app its own user. With
+        // its own user, the password is that user's; without, it is the shared admin password,
+        // which is withheld.
+
+        string username;
+        string? password;
+        string? notice = null;
+
+        if (binding.RedisCluster.PerAppUsers)
+        {
+            username = RedisAcl.UsernameFor(binding.Id);
+            password = await vaultService.GetRedisClusterSecretValueAsync(
+                tenantId, binding.RedisClusterId, RedisAcl.PasswordSecretName(binding.Id), ct);
+
+            if (string.IsNullOrEmpty(password))
+            {
+                password = null;
+                notice = "This connection has not been synced yet, so it has no password. Sync it to create one.";
+            }
+            else if (binding.LastSyncedAt is null)
+            {
+                notice = "This connection has not been synced yet. These are the credentials the first sync hands the app.";
+            }
+            else if (binding.LastSyncedAt < binding.RedisCluster.PerAppUsersSince)
+            {
+                notice = "These are the credentials the next sync hands the app. Until then it still has the shared password.";
+            }
+        }
+        else
+        {
+            username = "default";
+            password = null;
+            notice = "This cache gives every app its shared admin password, which is not shown here. "
+                   + "Ask your service provider to give each app its own user.";
+        }
+
+        // Then the keys, built exactly as the sync builds them. A value the portal does not show
+        // — the password, and the URL that carries it — is left empty rather than invented.
+
+        Dictionary<string, string?> keys = CredentialKeys(
+            host ?? "", port ?? "", username, password ?? "", binding.KeyPrefix);
+
+        if (password is null)
+        {
+            keys["REDIS_PASSWORD"] = null;
+            keys["REDIS_URL"] = null;
+        }
+
+        if (host is null || port is null)
+        {
+            notice ??= "The cache's address is not in the vault, so the app cannot be synced.";
+        }
+
+        return new AppConnection(binding.KubernetesSecretName, binding.AppDeployment.Namespace, keys, notice);
+    }
+
+    /// <summary>
     /// The keys a binding writes. Always the same six, so a binding that moves from the admin password
     /// to its own user — or back — never leaves a stale key behind. The password is base64url and
     /// the username hex, so neither needs escaping in the URL.

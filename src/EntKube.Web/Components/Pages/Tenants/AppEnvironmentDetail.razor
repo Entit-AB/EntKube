@@ -2512,7 +2512,34 @@ else
     // the portal's own CustomerAccessRole rules decide, as before.
     [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
-    private bool TabOpens(string tab) => IsPortalView || TenantSections.TabOpens(TenantSections.AppTabs, tab, Permissions);
+    // Which tabs this page offers. On the tenant page the role decides. In the portal the page
+    // keeps only the tabs about the app itself; the services it uses are leaves under the app in
+    // the portal's tree instead (PortalAppPage).
+    private bool TabOpens(string tab) =>
+        IsPortalView
+            ? PortalAppPage.Tabs.Contains(tab)
+            : TenantSections.TabOpens(TenantSections.AppTabs, tab, Permissions);
+
+    /// <summary>
+    /// The tab the page opens on. A tab asked for by the link that opened it, when the page offers
+    /// that tab; otherwise the page's default, when it offers that; otherwise the first tab it does
+    /// offer. An old portal link to a tab that has since moved — <c>?section=vault</c> — opens on
+    /// the default rather than on a refusal.
+    /// </summary>
+    public static string StartingSection(string preferred, string? requested, Func<string, bool> opens)
+    {
+        if (!string.IsNullOrEmpty(requested) && opens(requested))
+        {
+            return requested;
+        }
+
+        if (opens(preferred))
+        {
+            return preferred;
+        }
+
+        return TenantSections.AppTabs.Keys.FirstOrDefault(opens) ?? preferred;
+    }
 
     // Database passwords are secrets; revealing one on the tenant page asks what the vault asks.
     private bool MayRevealSecrets => IsPortalView || (Permissions ?? EffectivePermissions.Nothing).Allows(TenantFeature.Secrets, AccessLevel.View);
@@ -2735,12 +2762,9 @@ else
 
     protected override async Task OnInitializedAsync()
     {
-        // Opened on deployments unless this person's role does not open that tab; then on the
-        // first one it does.
-        if (!TabOpens(section))
-        {
-            section = TenantSections.AppTabs.Keys.FirstOrDefault(TabOpens) ?? section;
-        }
+        // Which tab to open on: the one the link asked for if this page offers it, else
+        // deployments, else the first tab this person may open.
+        section = StartingSection(section, InitialSection, TabOpens);
 
         StatusNotifier.OnStatusChanged += HandleDeploymentStatusChanged;
         await LoadDeployments();
@@ -2752,14 +2776,25 @@ else
             if (preselect is not null) await SelectDeployment(preselect);
         }
 
-        // Deep-link: open directly on a section (portal Services menu → Databases/Cache/Messaging).
-        switch (InitialSection)
+        // A tab that shows a service's bindings loads them when it is opened, so opening on one
+        // loads them here too.
+        switch (section)
         {
-            case "databases": await OpenDatabasesSection(); break;
-            case "messaging": await OpenMessagingSection(); break;
-            case "cache": await OpenCacheSection(); break;
-            case "storage": await OpenStorageSection(); break;
-            case { Length: > 0 } s: section = s; break;
+            case "databases":
+                await OpenDatabasesSection();
+                break;
+
+            case "messaging":
+                await OpenMessagingSection();
+                break;
+
+            case "cache":
+                await OpenCacheSection();
+                break;
+
+            case "storage":
+                await OpenStorageSection();
+                break;
         }
 
         envClusters = (await TenantService.GetClustersAsync(TenantId))

@@ -258,6 +258,40 @@ public class PortalServiceScopeService(IDbContextFactory<ApplicationDbContext> d
         };
     }
 
+    /// <summary>
+    /// The buckets an app's deployments in one environment are connected to, for the portal's
+    /// storage page. Read-only: connecting a bucket stays with the service provider.
+    ///
+    /// <para>A storage binding carries no tenant, so the tenant is reached through the deployment's
+    /// cluster, and the bucket's link must be the tenant's as well.</para>
+    /// </summary>
+    public async Task<PortalStorageScope> GetStorageScopeAsync(
+        Guid tenantId, Guid appId, Guid environmentId, CancellationToken ct = default)
+    {
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        // The app's deployments in this environment, on this tenant's clusters.
+
+        List<AppDeployment> deployments = await db.AppDeployments
+            .Include(d => d.Cluster)
+            .Where(d => d.AppId == appId && d.EnvironmentId == environmentId && d.Cluster.TenantId == tenantId)
+            .OrderBy(d => d.Name)
+            .ToListAsync(ct);
+
+        List<Guid> deploymentIds = deployments.Select(d => d.Id).ToList();
+
+        // And the buckets bound to them, provided the bucket is this tenant's too.
+
+        List<StorageBinding> bindings = await db.Set<StorageBinding>()
+            .Include(b => b.StorageLink)
+            .Where(b => b.AppDeploymentId.HasValue && deploymentIds.Contains(b.AppDeploymentId.Value)
+                     && b.StorageLink.TenantId == tenantId)
+            .OrderBy(b => b.CreatedAt)
+            .ToListAsync(ct);
+
+        return new PortalStorageScope { Deployments = deployments, Bindings = bindings };
+    }
+
     private static List<T> Distinct<T, TKey>(IEnumerable<T> source, Func<T, TKey> key)
         where TKey : notnull =>
         source.GroupBy(key).Select(g => g.First()).ToList();
@@ -328,4 +362,11 @@ public sealed class PortalCacheScope
     public List<RedisCluster> Clusters { get; init; } = [];
 
     public bool IsEmpty => Clusters.Count == 0;
+}
+
+/// <summary>What an app may see of its storage in one environment. Read-only.</summary>
+public sealed class PortalStorageScope
+{
+    public List<AppDeployment> Deployments { get; init; } = [];
+    public List<StorageBinding> Bindings { get; init; } = [];
 }
