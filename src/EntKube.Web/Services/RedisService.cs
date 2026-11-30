@@ -955,9 +955,10 @@ public class RedisService(
     /// changes nothing: a binding whose user has no password yet is said not to have been synced,
     /// rather than given one here.</para>
     ///
-    /// <para><b>A shared admin password is not shown.</b> A cache without per-app users hands every
-    /// app its admin password, which reaches every other app's keys on that cache. The app holds it
-    /// already; the portal does not also show it to every portal user.</para>
+    /// <para><b>A password that reaches every app's keys is not shown.</b> A cache without per-app
+    /// users hands every app its admin password, and a per-app user with no key prefix may read and
+    /// change every other app's keys too. The app holds that password already; the portal does not
+    /// also show it to every portal user.</para>
     /// </summary>
     public async Task<AppConnection?> ConnectionForAppAsync(
         Guid tenantId, Guid appId, Guid bindingId, CancellationToken ct = default)
@@ -983,14 +984,27 @@ public class RedisService(
         (_, string? host, string? port) = await GetCredentialsAsync(tenantId, binding.RedisClusterId, ct);
 
         // Who the app connects as depends on whether the cache gives each app its own user. With
-        // its own user, the password is that user's; without, it is the shared admin password,
-        // which is withheld.
+        // its own user, the password is that user's — unless that user may reach every app's keys,
+        // having no key prefix, which is the shared admin password's reach and is withheld the same
+        // way. Without per-app users the app has the shared admin password, which is withheld.
 
         string username;
-        string? password;
-        string? notice = null;
+        string? password = null;
+        List<string> notices = [];
 
-        if (binding.RedisCluster.PerAppUsers)
+        if (!binding.RedisCluster.PerAppUsers)
+        {
+            username = "default";
+            notices.Add("This cache gives every app its shared admin password, which is not shown here. "
+                      + "Ask your service provider to give each app its own user.");
+        }
+        else if (binding.KeyPrefix is null)
+        {
+            username = RedisAcl.UsernameFor(binding.Id);
+            notices.Add("This connection's user can read and change every app's keys on this cache, so its password "
+                      + "is not shown here. Ask your service provider to give it a key prefix.");
+        }
+        else
         {
             username = RedisAcl.UsernameFor(binding.Id);
             password = await vaultService.GetRedisClusterSecretValueAsync(
@@ -999,23 +1013,24 @@ public class RedisService(
             if (string.IsNullOrEmpty(password))
             {
                 password = null;
-                notice = "This connection has not been synced yet, so it has no password. Sync it to create one.";
+                notices.Add("This connection has not been synced yet, so it has no password. Sync it to create one.");
             }
             else if (binding.LastSyncedAt is null)
             {
-                notice = "This connection has not been synced yet. These are the credentials the first sync hands the app.";
+                notices.Add("This connection has not been synced yet. These are the credentials the first sync hands the app.");
             }
             else if (binding.LastSyncedAt < binding.RedisCluster.PerAppUsersSince)
             {
-                notice = "These are the credentials the next sync hands the app. Until then it still has the shared password.";
+                notices.Add("These are the credentials the next sync hands the app. Until then it still has the shared password.");
             }
         }
-        else
+
+        // A key prefix changed on the tenant page reaches the app's Secret only with the next sync;
+        // until then the app still has the previous one.
+
+        if (binding.SyncPending)
         {
-            username = "default";
-            password = null;
-            notice = "This cache gives every app its shared admin password, which is not shown here. "
-                   + "Ask your service provider to give each app its own user.";
+            notices.Add("The key prefix was changed and reaches the app with its next sync; until then the app has the previous one.");
         }
 
         // Then the keys, built exactly as the sync builds them. A value the portal does not show
@@ -1032,10 +1047,12 @@ public class RedisService(
 
         if (host is null || port is null)
         {
-            notice ??= "The cache's address is not in the vault, so the app cannot be synced.";
+            notices.Add("The cache's address is not in the vault, so the app cannot be synced.");
         }
 
-        return new AppConnection(binding.KubernetesSecretName, binding.AppDeployment.Namespace, keys, notice);
+        return new AppConnection(
+            binding.KubernetesSecretName, binding.AppDeployment.Namespace, keys,
+            notices.Count == 0 ? null : string.Join(" ", notices));
     }
 
     /// <summary>

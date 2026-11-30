@@ -1,6 +1,7 @@
 using EntKube.Web.Data;
 using EntKube.Web.Services;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Moq;
 
 namespace EntKube.Web.Tests;
@@ -123,11 +124,28 @@ public class MessagingConnectionTests : IDisposable
         AppConnection? shown = await sut.ConnectionForAppAsync(tenantId, appId, bindingId);
 
         shown.Should().NotBeNull();
-        shown!.Keys.Should().BeEquivalentTo(merged.Single().Keys);
+        shown!.Keys.Should().BeEquivalentTo(merged.Single().Keys.Where(k => k.Value is not null),
+            "a key the sync sets to null is deleted from the Secret, so it is not something the Secret holds");
         shown.Keys["RABBITMQ_PASSWORD"].Should().Be("pw-ours");
         shown.SecretName.Should().Be("amqp");
         shown.Namespace.Should().Be("ours-ns");
         shown.Notice.Should().BeNull();
+    }
+
+    /// <summary>
+    /// A binding that names no queue or exchange has those keys deleted from the app's Secret by
+    /// the sync. Listing them as values the portal "does not show" would say the Secret holds them.
+    /// </summary>
+    [Fact]
+    public async Task A_queue_or_exchange_the_binding_does_not_name_is_not_listed()
+    {
+        (Guid tenantId, Guid appId, Guid bindingId, _) = await SeedAsync("ours");
+        await db.MessagingBindings.Where(b => b.Id == bindingId)
+            .ExecuteUpdateAsync(u => u.SetProperty(b => b.QueueName, (string?)null));
+
+        AppConnection shown = (await sut.ConnectionForAppAsync(tenantId, appId, bindingId))!;
+
+        shown.Keys.Should().NotContainKey("RABBITMQ_QUEUE").And.NotContainKey("RABBITMQ_EXCHANGE");
     }
 
     [Fact]

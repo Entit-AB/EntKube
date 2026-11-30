@@ -2398,6 +2398,15 @@ public class RabbitMQService(
 
         Dictionary<string, string?> keys = CredentialKeys(binding, password ?? "");
 
+        // A queue or exchange the binding does not name is deleted from the Secret by the sync, so
+        // it is not something the Secret holds. Null in the view means "held but not shown", so
+        // those keys are left out rather than listed.
+
+        foreach (string deleted in keys.Where(k => k.Value is null).Select(k => k.Key).ToList())
+        {
+            keys.Remove(deleted);
+        }
+
         if (!string.IsNullOrEmpty(password))
         {
             return new AppConnection(binding.KubernetesSecretName, binding.AppDeployment.Namespace, keys);

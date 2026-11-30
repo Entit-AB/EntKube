@@ -257,9 +257,13 @@ public class StorageBindingSyncTests : IDisposable
     /// <summary>
     /// The portal shows a customer the keys their app's Secret receives, so they can check them.
     /// It reads them the way the sync does, so the two cannot drift apart.
+    ///
+    /// <para>All but the secret key. The keys belong to the storage link, not to the app: a link
+    /// can carry a whole MinIO tenant's keys or an OpenStack project's, which open other customers'
+    /// buckets as well. The access key says which credential the app has; the secret stays back.</para>
     /// </summary>
     [Fact]
-    public async Task The_portal_shows_exactly_the_keys_the_sync_writes()
+    public async Task The_portal_shows_the_keys_the_sync_writes_but_the_secret_key()
     {
         await SeedAsync();
         await sut.SyncStorageBindingAsync(ours, ourBindingId);
@@ -267,10 +271,14 @@ public class StorageBindingSyncTests : IDisposable
         AppConnection? shown = await sut.ConnectionForAppAsync(ours, appOf[ourBindingId], ourBindingId);
 
         shown.Should().NotBeNull();
-        shown!.Keys.Should().BeEquivalentTo(merged.Single().Keys);
+        shown!.Keys.Where(k => k.Key != "STORAGE_SECRET_KEY")
+            .Should().BeEquivalentTo(merged.Single().Keys.Where(k => k.Key != "STORAGE_SECRET_KEY"));
+        shown.Keys.Should().ContainKey("STORAGE_SECRET_KEY").WhoseValue.Should().BeNull();
+        shown.Keys.Values.Should().NotContain("SK-ours");
+        shown.Keys["STORAGE_ACCESS_KEY"].Should().Be("AK-ours");
         shown.SecretName.Should().Be("ours-storage");
         shown.Namespace.Should().Be("ours-ns");
-        shown.Notice.Should().BeNull();
+        shown.Notice.Should().Contain("secret key");
     }
 
     [Fact]
@@ -290,14 +298,13 @@ public class StorageBindingSyncTests : IDisposable
         await SeedAsync();
         Guid linkId = db.Set<StorageBinding>().Single(b => b.Id == ourBindingId).StorageLinkId;
         await db.Set<VaultSecret>()
-            .Where(s => s.StorageLinkId == linkId && s.Name == "SECRET_KEY")
+            .Where(s => s.StorageLinkId == linkId && s.Name == "ACCESS_KEY")
             .ExecuteDeleteAsync();
 
         AppConnection shown = (await sut.ConnectionForAppAsync(ours, appOf[ourBindingId], ourBindingId))!;
 
-        shown.Keys["STORAGE_SECRET_KEY"].Should().BeNull();
-        shown.Keys["STORAGE_ACCESS_KEY"].Should().Be("AK-ours");
-        shown.Notice.Should().Contain("vault");
+        shown.Keys["STORAGE_ACCESS_KEY"].Should().BeNull();
+        shown.Notice.Should().Contain("not in the vault");
     }
 
     // ════════════════════════════════════════════════════════════════

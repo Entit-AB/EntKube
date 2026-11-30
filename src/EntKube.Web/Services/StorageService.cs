@@ -1935,6 +1935,9 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     /// <para>Null unless the binding is on one of this app's deployments, on this tenant's cluster,
     /// and its storage link is this tenant's. A key missing from the vault is shown as missing,
     /// with a notice, because the sync refuses to run without it.</para>
+    ///
+    /// <para><b>The secret key is never shown.</b> It belongs to the storage link, which may be a
+    /// whole MinIO tenant's or OpenStack project's credential reaching other customers' buckets.</para>
     /// </summary>
     public async Task<AppConnection?> ConnectionForAppAsync(
         Guid tenantId, Guid appId, Guid bindingId, CancellationToken ct = default)
@@ -1967,14 +1970,27 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
 
         Dictionary<string, string?> keys = CredentialKeys(
             string.IsNullOrWhiteSpace(accessKey) ? null : accessKey,
-            string.IsNullOrWhiteSpace(secretKey) ? null : secretKey,
+            null,
             binding.StorageLink);
 
-        string? notice = keys["STORAGE_ACCESS_KEY"] is null || keys["STORAGE_SECRET_KEY"] is null
-            ? "The bucket's access key or secret key is not in the vault, so the app cannot be synced. Ask your service provider."
-            : null;
+        // The secret key is never shown. The keys belong to the storage link, not to the app: a
+        // link can carry a whole MinIO tenant's keys or an OpenStack project's, which open other
+        // customers' buckets too. The access key says which credential the app was handed.
 
-        return new AppConnection(binding.KubernetesSecretName, binding.AppDeployment!.Namespace, keys, notice);
+        List<string> notices =
+        [
+            "The secret key is not shown here, because a storage credential can reach more than this app's bucket. "
+            + "The access key shows which credential the app has.",
+        ];
+
+        if (keys["STORAGE_ACCESS_KEY"] is null || string.IsNullOrWhiteSpace(secretKey))
+        {
+            notices.Add("The bucket's access key or secret key is not in the vault, so the app cannot be synced. "
+                      + "Ask your service provider.");
+        }
+
+        return new AppConnection(
+            binding.KubernetesSecretName, binding.AppDeployment!.Namespace, keys, string.Join(" ", notices));
     }
 
     private static string B64(string value) =>
