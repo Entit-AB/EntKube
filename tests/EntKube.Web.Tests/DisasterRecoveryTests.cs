@@ -237,6 +237,123 @@ public class DisasterRecoveryTests
             .Should().Contain($"  name: {name}\n");
     }
 
+    // ── The rest of what is written into the schedule ──
+
+    /// <summary>
+    /// The cron is written inside double quotes. One that closes the quote and starts new lines —
+    /// as a forged change from the browser could — would add whatever it likes to the manifest,
+    /// even a second document: a schedule named like an existing one, replacing it without the
+    /// level that takes. Only a plain cron expression or an @-macro reaches the manifest.
+    /// </summary>
+    [Theory]
+    [InlineData("0 2 * * *\"\n---\napiVersion: velero.io/v1\nkind: Schedule\nmetadata:\n  name: daily\n")]
+    [InlineData("0 2 * * *\"")]
+    [InlineData("0 2 * * *'")]
+    [InlineData("0 2 * * *\\")]
+    [InlineData("0 2 * * *\n")]
+    [InlineData("0 2 * * *\t")]
+    [InlineData("0 2 * * * # nightly")]
+    [InlineData("0 2 * * *: x")]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void A_cron_that_is_not_a_plain_expression_never_reaches_the_manifest(string cron)
+    {
+        VeleroService.IsScheduleCron(cron).Should().BeFalse();
+
+        Action build = () => VeleroService.BuildScheduleManifest("daily", cron, 30, null, true, null);
+
+        build.Should().Throw<ArgumentException>().WithMessage("A schedule is a cron expression*");
+    }
+
+    [Fact]
+    public void A_cron_is_at_most_a_hundred_characters()
+    {
+        VeleroService.IsScheduleCron(new string('*', 100)).Should().BeTrue();
+        VeleroService.IsScheduleCron(new string('*', 101)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("0 2 * * *")]
+    [InlineData("*/15 * * * *")]
+    [InlineData("0 3 * * MON-FRI")]
+    [InlineData("0 0 1,15 * ?")]
+    [InlineData("@daily")]
+    [InlineData("@every 6h")]
+    public void A_plain_cron_or_macro_is_written_as_the_schedule(string cron)
+    {
+        VeleroService.IsScheduleCron(cron).Should().BeTrue();
+
+        string yaml = VeleroService.BuildScheduleManifest("daily", cron, 30, null, true, null);
+
+        yaml.Should().Contain($"  schedule: \"{cron}\"\n");
+        ParseYaml(yaml).Should().NotBeNull();
+    }
+
+    /// <summary>
+    /// Each namespace is written as a list item of its own. One carrying a line break, a quote or
+    /// a comment could end the list and write anything after it, so each one must be a plain
+    /// Kubernetes namespace name.
+    /// </summary>
+    [Theory]
+    [InlineData("acme\n---\nkind: Schedule")]
+    [InlineData("acme\n      - kube-system")]
+    [InlineData("\"acme\"")]
+    [InlineData("acme # prod")]
+    [InlineData("acme: x")]
+    [InlineData("Acme")]
+    [InlineData("acme.prod")]
+    [InlineData("-acme")]
+    public void A_namespace_that_is_not_a_kubernetes_name_never_reaches_the_manifest(string ns)
+    {
+        VeleroService.IsNamespaceName(ns).Should().BeFalse();
+
+        Action build = () => VeleroService.BuildScheduleManifest("daily", "0 2 * * *", 30, ["acme-prod", ns], true, null);
+
+        build.Should().Throw<ArgumentException>().WithMessage("A namespace name is lower-case letters*");
+    }
+
+    [Fact]
+    public void A_namespace_name_is_at_most_sixty_three_characters()
+    {
+        VeleroService.IsNamespaceName(new string('a', 63)).Should().BeTrue();
+        VeleroService.IsNamespaceName(new string('a', 64)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Blank_namespaces_are_still_skipped_rather_than_refused()
+    {
+        string yaml = VeleroService.BuildScheduleManifest("daily", "0 2 * * *", 30, ["", "  ", "acme-prod"], true, null);
+
+        yaml.Should().Contain("      - acme-prod\n");
+        ParseYaml(yaml).Should().NotBeNull();
+    }
+
+    /// <summary>
+    /// The storage location is written bare after its key, so it too must be a plain Kubernetes
+    /// name; leaving it out still means Velero's default location.
+    /// </summary>
+    [Theory]
+    [InlineData("default\n  includedNamespaces:\n  - kube-system")]
+    [InlineData("\"default\"")]
+    [InlineData("default # primary")]
+    [InlineData("Default")]
+    [InlineData(" default")]
+    public void A_storage_location_that_is_not_a_kubernetes_name_never_reaches_the_manifest(string location)
+    {
+        Action build = () => VeleroService.BuildScheduleManifest("daily", "0 2 * * *", 30, null, true, location);
+
+        build.Should().Throw<ArgumentException>().WithMessage("A storage location name is lower-case letters*");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void No_storage_location_means_velero_s_default(string? location)
+    {
+        VeleroService.BuildScheduleManifest("daily", "0 2 * * *", 30, null, true, location)
+            .Should().NotContain("storageLocation");
+    }
+
     // ── Readiness judgement ──
 
     private static ClusterDrStatus Status(

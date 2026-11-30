@@ -327,6 +327,24 @@
             return;
         }
 
+        // The cron and the namespaces are written into the schedule as typed, too. A cron that
+        // closes its quotes, or a namespace with a line break in it, could add a second schedule —
+        // one named like an existing one — to what is applied, past the check below. Only a plain
+        // cron and plain namespace names go any further.
+        if (!VeleroService.IsScheduleCron(form.Cron))
+        {
+            messageOk = false;
+            message = VeleroService.ScheduleCronRule;
+            return;
+        }
+
+        if (!ParseNamespaces(form.Namespaces).All(VeleroService.IsNamespaceName))
+        {
+            messageOk = false;
+            message = VeleroService.NamespaceRule;
+            return;
+        }
+
         // Adding is day-to-day, but Velero applies a schedule by name, so a name that already
         // exists REPLACES that schedule — and a shorter retention then ages its existing backups
         // out. Replacing one is the top level. Someone who holds that level need not wait for the

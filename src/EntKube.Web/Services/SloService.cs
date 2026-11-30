@@ -109,8 +109,19 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
             s, Compute(s.TargetPercent, s.WindowDays, tallies.Where(t => t.SloId == s.Id), today)))];
     }
 
-    /// <summary>Creates or updates an objective and its alert rule. Returns the problem, or null when saved.</summary>
-    public async Task<string?> SaveAsync(Guid tenantId, ServiceLevelObjective input, CancellationToken ct = default)
+    /// <summary>
+    /// What a save refuses when it would forget the measured days and the person saving may not.
+    /// </summary>
+    public const string ForgettingMeasuredDaysNeedsManage = "Changing what this objective measures needs Monitoring: Manage.";
+
+    /// <summary>
+    /// Creates or updates an objective and its alert rule. Returns the problem, or null when saved.
+    /// <paramref name="mayForgetMeasuredDays"/> says whether the person saving holds the level that
+    /// pointing an existing objective at something else to measure takes. The save decides for
+    /// itself whether it would, from the row as it stands now, so a change someone else made since
+    /// the page asked cannot slip a loss of history through as a change of settings.
+    /// </summary>
+    public async Task<string?> SaveAsync(Guid tenantId, ServiceLevelObjective input, bool mayForgetMeasuredDays, CancellationToken ct = default)
     {
         string name = input.Name.Trim();
         if (name.Length is 0 or > 200) return "Give the objective a name of at most 200 characters.";
@@ -155,18 +166,29 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
         }
         else if (MeasuresSomethingElse(slo, input, clusterId))
         {
-            // What is being measured changed, so the old days measured something else.
+            // What is being measured changed, so the old days measured something else and are
+            // forgotten — for good, since the raw data behind them is long gone. Only someone who
+            // holds the top level may do that; anyone else is told so, and nothing is touched.
+            if (!mayForgetMeasuredDays)
+            {
+                return ForgettingMeasuredDaysNeedsManage;
+            }
+
             await db.SloDailyTallies.Where(t => t.SloId == slo.Id).ExecuteDeleteAsync(ct);
         }
 
+        // What is measured is stored exactly as the comparison above saw it, so the two can never
+        // disagree about whether a save changed it.
+        WhatIsMeasured measured = Measured(input, clusterId);
+
         slo.Name = name;
-        slo.Kind = input.Kind;
+        slo.Kind = measured.Kind;
         slo.TargetPercent = input.TargetPercent;
         slo.WindowDays = input.WindowDays;
-        slo.CheckId = input.Kind == SloKind.SyntheticUptime ? input.CheckId : null;
-        slo.ClusterId = clusterId;
-        slo.Service = input.Kind == SloKind.SyntheticUptime ? null : input.Service!.Trim();
-        slo.LatencyThresholdMs = input.Kind == SloKind.ServiceLatency ? input.LatencyThresholdMs : null;
+        slo.CheckId = measured.CheckId;
+        slo.ClusterId = measured.ClusterId;
+        slo.Service = measured.Service;
+        slo.LatencyThresholdMs = measured.LatencyThresholdMs;
         slo.AlertAtBudgetSpentPercent = input.AlertAtBudgetSpentPercent;
         slo.Severity = input.Severity is "critical" or "warning" or "info" ? input.Severity : "warning";
         slo.UpdatedAt = now;
@@ -182,10 +204,29 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
     /// measured counted something else, so the save forgets them; and the raw data they were
     /// counted from is kept for far less than a window, so they cannot be measured again. The
     /// cluster is the one the save will use: the check's own, for a synthetic objective.
+    ///
+    /// Both sides are compared as the save would store them. The form keeps every field it has
+    /// shown, so an objective flipped to synthetic and back still carries the check that was
+    /// picked; the save drops what the kind does not use and trims the service, and a value it
+    /// would never store is not something else to measure.
     /// </summary>
     public static bool MeasuresSomethingElse(ServiceLevelObjective stored, ServiceLevelObjective input, Guid clusterId) =>
-        stored.Kind != input.Kind || stored.CheckId != input.CheckId || stored.Service != input.Service
-        || stored.ClusterId != clusterId || stored.LatencyThresholdMs != input.LatencyThresholdMs;
+        Measured(stored, stored.ClusterId) != Measured(input, clusterId);
+
+    /// <summary>What an objective measures, exactly as a save stores it.</summary>
+    private readonly record struct WhatIsMeasured(
+        SloKind Kind, Guid? CheckId, Guid ClusterId, string? Service, double? LatencyThresholdMs);
+
+    /// <summary>
+    /// Keeps only what the objective's kind uses: the check for synthetic uptime, the service
+    /// (trimmed) for the two service kinds, and the threshold for latency alone.
+    /// </summary>
+    private static WhatIsMeasured Measured(ServiceLevelObjective slo, Guid clusterId) => new(
+        slo.Kind,
+        slo.Kind == SloKind.SyntheticUptime ? slo.CheckId : null,
+        clusterId,
+        slo.Kind == SloKind.SyntheticUptime ? null : slo.Service?.Trim(),
+        slo.Kind == SloKind.ServiceLatency ? slo.LatencyThresholdMs : null);
 
     /// <summary>
     /// Asked before a save, so the page can tell a change of settings from the loss of every day

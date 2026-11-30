@@ -232,7 +232,12 @@ else if (rows.Count > 0)
             return;
         }
 
-        problem = await Slos.SaveAsync(TenantId, editing);
+        // The answer above was given a moment ago, and someone else may have changed the objective
+        // since. So the save is told whether this person may forget the measured days, and makes
+        // the same decision again itself from the objective as it stands when it saves: without
+        // the top level, it refuses rather than forgets.
+        bool mayForgetMeasuredDays = Permissions?.Allows(TenantFeature.Monitoring, AccessLevel.Manage) ?? false;
+        problem = await Slos.SaveAsync(TenantId, editing, mayForgetMeasuredDays);
 
         if (problem is null)
         {

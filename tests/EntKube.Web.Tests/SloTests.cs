@@ -167,6 +167,7 @@ public sealed class SloServiceTests : IDisposable
     private readonly Guid strangerClusterId = Guid.NewGuid();
     private readonly Guid secondClusterId = Guid.NewGuid();
     private readonly Guid checkId = Guid.NewGuid();
+    private readonly Guid secondCheckId = Guid.NewGuid();
     private readonly Guid strangerCheckId = Guid.NewGuid();
     private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
 
@@ -191,6 +192,7 @@ public sealed class SloServiceTests : IDisposable
                 new KubernetesCluster { Id = strangerClusterId, TenantId = strangerId, EnvironmentId = strangerEnv, Name = "d", ApiServerUrl = "https://b" });
             db.SyntheticChecks.AddRange(
                 new SyntheticCheck { Id = checkId, TenantId = tenantId, ClusterId = clusterId, Name = "home", Url = "https://8.8.8.8/" },
+                new SyntheticCheck { Id = secondCheckId, TenantId = tenantId, ClusterId = clusterId, Name = "login", Url = "https://8.8.4.4/" },
                 new SyntheticCheck { Id = strangerCheckId, TenantId = strangerId, ClusterId = strangerClusterId, Name = "theirs", Url = "https://8.8.8.8/" });
             db.SaveChanges();
         }
@@ -215,7 +217,7 @@ public sealed class SloServiceTests : IDisposable
     private async Task<ServiceLevelObjective> CreatedAsync(ServiceLevelObjective? input = null)
     {
         ServiceLevelObjective slo = input ?? Availability();
-        (await service.SaveAsync(tenantId, slo)).Should().BeNull();
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false)).Should().BeNull();
         return (await service.ListAsync(tenantId, DateTime.UtcNow)).Single(r => r.Slo.Name == slo.Name).Slo;
     }
 
@@ -229,7 +231,7 @@ public sealed class SloServiceTests : IDisposable
         slo.TargetPercent = target;
         slo.WindowDays = window;
 
-        (await service.SaveAsync(tenantId, slo)).Should().Contain(expected);
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false)).Should().Contain(expected);
     }
 
     [Fact]
@@ -238,7 +240,7 @@ public sealed class SloServiceTests : IDisposable
         ServiceLevelObjective slo = Availability();
         slo.Kind = SloKind.ServiceLatency;
 
-        (await service.SaveAsync(tenantId, slo)).Should().Contain("threshold");
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false)).Should().Contain("threshold");
     }
 
     [Fact]
@@ -246,13 +248,13 @@ public sealed class SloServiceTests : IDisposable
     {
         ServiceLevelObjective onTheirCluster = Availability();
         onTheirCluster.ClusterId = strangerClusterId;
-        (await service.SaveAsync(tenantId, onTheirCluster)).Should().Contain("cluster");
+        (await service.SaveAsync(tenantId, onTheirCluster, mayForgetMeasuredDays: false)).Should().Contain("cluster");
 
         ServiceLevelObjective onTheirCheck = new()
         {
             Name = "x", Kind = SloKind.SyntheticUptime, TargetPercent = 99, WindowDays = 30, CheckId = strangerCheckId,
         };
-        (await service.SaveAsync(tenantId, onTheirCheck)).Should().Contain("check");
+        (await service.SaveAsync(tenantId, onTheirCheck, mayForgetMeasuredDays: false)).Should().Contain("check");
     }
 
     [Fact]
@@ -281,7 +283,7 @@ public sealed class SloServiceTests : IDisposable
         (await rules.ListAsync(tenantId)).Should().ContainSingle();
 
         slo.AlertAtBudgetSpentPercent = null;
-        (await service.SaveAsync(tenantId, slo)).Should().BeNull();
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false)).Should().BeNull();
 
         (await rules.ListAsync(tenantId)).Should().BeEmpty();
     }
@@ -293,11 +295,11 @@ public sealed class SloServiceTests : IDisposable
         await service.SetTallyAsync(tenantId, slo.Id, Today, 10, 10);
 
         slo.Name = "renamed";
-        await service.SaveAsync(tenantId, slo);
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false)).Should().BeNull();
         (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle();
 
         slo.Service = "payments";
-        await service.SaveAsync(tenantId, slo);
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: true)).Should().BeNull();
         (await service.ComputedDaysAsync(slo.Id)).Should().BeEmpty("those days measured another service");
     }
 
@@ -321,7 +323,7 @@ public sealed class SloServiceTests : IDisposable
         (await service.WouldForgetMeasuredDaysAsync(tenantId, slo)).Should().BeTrue("another service is something else to measure");
         (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle("asking forgets nothing");
 
-        await service.SaveAsync(tenantId, slo);
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: true)).Should().BeNull();
         (await service.ComputedDaysAsync(slo.Id)).Should().BeEmpty("the save acts on the same answer");
     }
 
@@ -339,9 +341,103 @@ public sealed class SloServiceTests : IDisposable
         otherCluster.ClusterId = secondClusterId;
         (await service.WouldForgetMeasuredDaysAsync(tenantId, otherCluster)).Should().BeTrue();
 
-        ServiceLevelObjective otherCheck = Copy(slo);
-        otherCheck.CheckId = checkId;
+        ServiceLevelObjective latency = await CreatedAsync(new ServiceLevelObjective
+        {
+            Name = "checkout speed", Kind = SloKind.ServiceLatency, TargetPercent = 99, WindowDays = 30,
+            ClusterId = clusterId, Service = "checkout", LatencyThresholdMs = 300,
+        });
+        ServiceLevelObjective otherThreshold = Copy(latency);
+        otherThreshold.LatencyThresholdMs = 500;
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, otherThreshold)).Should().BeTrue();
+
+        // Another check is something else to measure only for an objective that measures a check.
+        ServiceLevelObjective uptime = await CreatedAsync(new ServiceLevelObjective
+        {
+            Name = "uptime", Kind = SloKind.SyntheticUptime, TargetPercent = 99, WindowDays = 30, CheckId = checkId,
+        });
+        ServiceLevelObjective otherCheck = Copy(uptime);
+        otherCheck.CheckId = secondCheckId;
         (await service.WouldForgetMeasuredDaysAsync(tenantId, otherCheck)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// The form keeps every field it has shown, whichever kind is chosen: flip "Measures" to
+    /// synthetic, pick a check, flip it back, and the objective still carries that check. The save
+    /// drops what the kind does not use — and trims the service — so a value it would never store
+    /// must not count as something else to measure, or a rename would be taken for the loss of
+    /// every measured day.
+    /// </summary>
+    [Fact]
+    public async Task Flipping_measures_to_synthetic_and_back_then_renaming_is_a_change_of_settings()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+        await service.SetTallyAsync(tenantId, slo.Id, Today, 10, 10);
+
+        ServiceLevelObjective renamed = Copy(slo);
+        renamed.Name = "renamed";
+        renamed.CheckId = checkId;
+        renamed.LatencyThresholdMs = 300;
+        renamed.Service = "  checkout ";
+
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, renamed)).Should().BeFalse("the save keeps none of what differs");
+        (await service.SaveAsync(tenantId, renamed, mayForgetMeasuredDays: false)).Should().BeNull();
+        (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle("only the name changed");
+
+        ServiceLevelObjective stored = (await service.ListAsync(tenantId, DateTime.UtcNow)).Single().Slo;
+        stored.Name.Should().Be("renamed");
+        stored.CheckId.Should().BeNull();
+        stored.LatencyThresholdMs.Should().BeNull();
+        stored.Service.Should().Be("checkout");
+    }
+
+    [Fact]
+    public async Task A_synthetic_objective_ignores_the_service_and_cluster_it_does_not_use()
+    {
+        ServiceLevelObjective slo = await CreatedAsync(new ServiceLevelObjective
+        {
+            Name = "uptime", Kind = SloKind.SyntheticUptime, TargetPercent = 99, WindowDays = 30, CheckId = checkId,
+        });
+
+        // The cluster comes from the check and the service is dropped, whatever the form still holds.
+        ServiceLevelObjective leftovers = Copy(slo);
+        leftovers.Service = "checkout";
+        leftovers.ClusterId = secondClusterId;
+        leftovers.LatencyThresholdMs = 300;
+
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, leftovers)).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// The page asks the question before it checks the person's level, and saves afterwards. Should
+    /// someone else point the objective elsewhere in between, the save would forget the measured
+    /// days on the strength of an answer that no longer holds. So the save is told whether this
+    /// person may forget them, and refuses on its own when they may not.
+    /// </summary>
+    [Fact]
+    public async Task A_save_not_allowed_to_forget_the_measured_days_refuses_and_forgets_nothing()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+        await service.SetTallyAsync(tenantId, slo.Id, Today, 10, 10);
+
+        slo.Service = "payments";
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false))
+            .Should().Be("Changing what this objective measures needs Monitoring: Manage.");
+
+        (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle("a refused save forgets nothing");
+        (await service.ListAsync(tenantId, DateTime.UtcNow)).Single().Slo.Service.Should().Be("checkout");
+    }
+
+    [Fact]
+    public async Task A_change_of_settings_saves_without_leave_to_forget_the_measured_days()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+        await service.SetTallyAsync(tenantId, slo.Id, Today, 10, 10);
+
+        slo.TargetPercent = 99.5;
+        (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: false)).Should().BeNull();
+
+        (await service.ListAsync(tenantId, DateTime.UtcNow)).Single().Slo.TargetPercent.Should().Be(99.5);
+        (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle();
     }
 
     [Fact]
