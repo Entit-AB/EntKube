@@ -56,8 +56,12 @@ else
                 @* ── Environments → Customers → Apps, and Clusters ── *@
                 <div class="tree-section-head">
                     <span class="tree-section-label">Environments</span>
-                    <button type="button" class="tree-add" title="Add environment" aria-label="Add environment"
-                            @onclick="() => addingEnv = !addingEnv"><i class="bi bi-plus-lg"></i></button>
+                    @* Creating an environment is the environments permission's top level. *@
+                    @if (permissions.Allows(TenantFeature.Environments, AccessLevel.Manage))
+                    {
+                        <button type="button" class="tree-add" title="Add environment" aria-label="Add environment"
+                                @onclick="() => addingEnv = !addingEnv"><i class="bi bi-plus-lg"></i></button>
+                    }
                 </div>
                 @if (addingEnv)
                 {
@@ -194,7 +198,7 @@ else
                 <div class="tree-section-head"><span class="tree-section-label">Platform</span></div>
                 @foreach (SectionItem item in VisiblePlatform())
                 {
-                    <button type="button" class="node leaf indent-1 @(selectedSection == item.Key && selectedServiceEnvId == null ? "selected" : "")" @onclick="() => SelectSection(item.Key)">
+                    <button type="button" class="node leaf indent-1 @(selectedSection == item.Key && selectedServiceEnvId == null ? "selected" : "")" data-section="@item.Key" @onclick="() => SelectSection(item.Key)">
                         <span class="caret"></span>
                         <i class="ico bi @item.Icon" aria-hidden="true"></i>
                         <span class="label">@item.Label</span>
@@ -262,7 +266,7 @@ else
                 @foreach (Data.Environment env in VisibleEnvironments())
                 {
                     List<SectionItem> esvcs = VisibleEnvServices();
-                    if (HasFilter && esvcs.Count == 0) { continue; }
+                    if (esvcs.Count == 0) { continue; }
                     string sk = $"ops:services:{env.Id}";
                     bool sOpen = GroupOpen(sk);
                     <div class="node-row indent-1">
@@ -278,7 +282,7 @@ else
                         @foreach (SectionItem svc in esvcs)
                         {
                             <button type="button" class="node leaf indent-2 @(selectedSection == svc.Key && selectedServiceEnvId == env.Id ? "selected" : "")"
-                                    @onclick="() => SelectEnvService(env.Id, svc.Key)">
+                                    data-section="@svc.Key" @onclick="() => SelectEnvService(env.Id, svc.Key)">
                                 <span class="caret"></span>
                                 <i class="ico bi @svc.Icon" aria-hidden="true"></i>
                                 <span class="label">@svc.Label</span>
@@ -295,19 +299,19 @@ else
                 @foreach (TreeGroup g in OperationsGroups)
                 {
                     List<SectionItem> gi = VisibleGroupItems(g);
-                    if (HasFilter && gi.Count == 0) { continue; }
+                    if (gi.Count == 0) { continue; }
                     bool gopen = GroupOpen(g.Name);
                     <button type="button" class="node group indent-1" @onclick="() => ToggleGroup(g.Name)" aria-expanded="@gopen">
                         <span class="caret">@(gopen ? "▾" : "▸")</span>
                         <i class="ico bi @g.Icon" aria-hidden="true"></i>
                         <span class="label">@g.Name</span>
-                        <span class="badge-count">@g.Items.Length</span>
+                        <span class="badge-count">@gi.Count</span>
                     </button>
                     @if (gopen)
                     {
                         @foreach (SectionItem item in gi)
                         {
-                            <button type="button" class="node leaf indent-2 @(selectedSection == item.Key ? "selected" : "")" @onclick="() => SelectSection(item.Key)">
+                            <button type="button" class="node leaf indent-2 @(selectedSection == item.Key ? "selected" : "")" data-section="@item.Key" @onclick="() => SelectSection(item.Key)">
                                 <span class="caret"></span>
                                 <i class="ico bi @item.Icon" aria-hidden="true"></i>
                                 <span class="label">@item.Label</span>
@@ -321,19 +325,19 @@ else
                 @foreach (TreeGroup g in ObservabilityGroups)
                 {
                     List<SectionItem> gi = VisibleGroupItems(g);
-                    if (HasFilter && gi.Count == 0) { continue; }
+                    if (gi.Count == 0) { continue; }
                     bool gopen = GroupOpen(g.Name);
                     <button type="button" class="node group indent-1" @onclick="() => ToggleGroup(g.Name)" aria-expanded="@gopen">
                         <span class="caret">@(gopen ? "▾" : "▸")</span>
                         <i class="ico bi @g.Icon" aria-hidden="true"></i>
                         <span class="label">@g.Name</span>
-                        <span class="badge-count">@g.Items.Length</span>
+                        <span class="badge-count">@gi.Count</span>
                     </button>
                     @if (gopen)
                     {
                         @foreach (SectionItem item in gi)
                         {
-                            <button type="button" class="node leaf indent-2 @(selectedSection == item.Key ? "selected" : "")" @onclick="() => SelectSection(item.Key)">
+                            <button type="button" class="node leaf indent-2 @(selectedSection == item.Key ? "selected" : "")" data-section="@item.Key" @onclick="() => SelectSection(item.Key)">
                                 <span class="caret"></span>
                                 <i class="ico bi @item.Icon" aria-hidden="true"></i>
                                 <span class="label">@item.Label</span>
@@ -346,7 +350,7 @@ else
                 <div class="tree-section-head"><span class="tree-section-label">Manage</span></div>
                 @foreach (SectionItem item in VisibleManage())
                 {
-                    <button type="button" class="node leaf indent-1 @(selectedSection == item.Key ? "selected" : "")" @onclick="() => SelectSection(item.Key)">
+                    <button type="button" class="node leaf indent-1 @(selectedSection == item.Key ? "selected" : "")" data-section="@item.Key" @onclick="() => SelectSection(item.Key)">
                         <span class="caret"></span>
                         <i class="ico bi @item.Icon" aria-hidden="true"></i>
                         <span class="label">@item.Label</span>
@@ -356,21 +360,51 @@ else
         </aside>
 
         <section class="detail-pane">
+            @* What this person may do here, handed down to whatever opens: each section checks
+               the changes made in it against the same permissions. *@
+            <CascadingValue Value="permissions">
             @if (selectedApp is not null && selectedAppCustomer is not null)
             {
-                <AppDetail App="selectedApp" TenantId="tenant.Id" CustomerName="@selectedAppCustomer.Name"
-                           InitialEnvironmentId="selectedAppEnvId" ShowBackLink="false"
-                           OnBack="ClearSelection" OnDeleted="OnAppDeleted" @key="(selectedApp.Id, selectedAppEnvId)" />
+                @if (Refusal(TenantSections.App) is string refusedApp)
+                {
+                    <div class="alert alert-warning" data-test="tenant-refused"><i class="bi bi-lock me-1"></i>@refusedApp</div>
+                }
+                else
+                {
+                    <AppDetail App="selectedApp" TenantId="tenant.Id" CustomerName="@selectedAppCustomer.Name"
+                               InitialEnvironmentId="selectedAppEnvId" ShowBackLink="false"
+                               OnBack="ClearSelection" OnDeleted="OnAppDeleted" @key="(selectedApp.Id, selectedAppEnvId)" />
+                }
             }
             else if (selectedCluster is not null)
             {
-                <ClusterDetail Cluster="selectedCluster" TenantId="tenant.Id" ShowBackLink="false"
-                               InitialTab="@TabParam"
-                               OnBack="ClearSelection" OnDeleted="OnClusterDeleted" @key="selectedCluster.Id" />
+                @if (Refusal(TenantSections.Cluster) is string refusedCluster)
+                {
+                    <div class="alert alert-warning" data-test="tenant-refused"><i class="bi bi-lock me-1"></i>@refusedCluster</div>
+                }
+                else
+                {
+                    <ClusterDetail Cluster="selectedCluster" TenantId="tenant.Id" ShowBackLink="false"
+                                   InitialTab="@TabParam"
+                                   OnBack="ClearSelection" OnDeleted="OnClusterDeleted" @key="selectedCluster.Id" />
+                }
             }
             else if (selectedSection is not null)
             {
-                @RenderTenantSection(selectedSection)
+                @* Asked for by its address too, not only by the tree: an address can be typed,
+                   bookmarked or sent. *@
+                @if (TenantSections.Find(selectedSection) is TenantSectionPermission needs && Refusal(needs) is string refusedSection)
+                {
+                    <div class="alert alert-warning" data-test="tenant-refused"><i class="bi bi-lock me-1"></i>@refusedSection</div>
+                }
+                else if (TenantSections.Find(selectedSection) is null)
+                {
+                    <div class="alert alert-warning" data-test="tenant-unknown-section"><i class="bi bi-question-circle me-1"></i>This tenant page has no section called <strong>@selectedSection</strong>.</div>
+                }
+                else
+                {
+                    @RenderTenantSection(selectedSection)
+                }
             }
             else
             {
@@ -380,6 +414,7 @@ else
                     <div class="small">Pick an app or cluster, open a service, or use “+” to add one.</div>
                 </div>
             }
+            </CascadingValue>
         </section>
     </div>
 }
@@ -582,8 +617,8 @@ else
         if (t is null) { Nav.NavigateTo("/tenants"); return false; }
         if (!await UserAccessService.HasTenantAccessAsync(userId, t.Id)) { Nav.NavigateTo("/tenants"); return false; }
 
-        // What this person may do here — for now, only whether they may create customers or move
-        // them between environments from the tree. The rest of this page is not checked yet.
+        // What this person may do here: which sections the tree offers and the pane opens, and —
+        // handed down to every section — what may be changed inside them.
         permissions = await Roles.PermissionsForAsync(t.Id, userId);
 
         // Clear any previous tenant's tree/selection state before loading the new one.
@@ -712,14 +747,17 @@ else
         if (!HasFilter || Match(env.Name)) return cl;
         return cl.Where(c => Match(c.Name)).ToList();
     }
+    // Only what this person's role opens is offered (TenantSections); a section opened by its
+    // address anyway is refused in the detail pane.
+    private bool Opens(SectionItem item) => TenantSections.OpensFor(item.Key, permissions);
     private List<SectionItem> VisibleGroupItems(TreeGroup g) =>
-        HasFilter ? g.Items.Where(i => Match(i.Label) || Match(g.Name)).ToList() : g.Items.ToList();
+        [.. g.Items.Where(Opens).Where(i => !HasFilter || Match(i.Label) || Match(g.Name))];
     private List<SectionItem> VisibleManage() =>
-        HasFilter ? ManageItems.Where(i => Match(i.Label)).ToList() : ManageItems.ToList();
+        [.. ManageItems.Where(Opens).Where(i => !HasFilter || Match(i.Label))];
     private List<SectionItem> VisibleEnvServices() =>
-        HasFilter ? EnvServiceItems.Where(i => Match(i.Label)).ToList() : EnvServiceItems.ToList();
+        [.. EnvServiceItems.Where(Opens).Where(i => !HasFilter || Match(i.Label))];
     private List<SectionItem> VisiblePlatform() =>
-        HasFilter ? PlatformItems.Where(i => Match(i.Label)).ToList() : PlatformItems.ToList();
+        [.. PlatformItems.Where(Opens).Where(i => !HasFilter || Match(i.Label))];
 
     private bool EnvOpen(Data.Environment env) => HasFilter || expandedEnvs.Contains(env.Id);
     private void ToggleEnv(Guid id) { if (!expandedEnvs.Remove(id)) expandedEnvs.Add(id); }
@@ -746,8 +784,19 @@ else
     }
     private async Task OnAddKey(KeyboardEventArgs e, Func<Task> submit) { if (e.Key == "Enter") await submit(); }
 
+    /// <summary>What to say when this person's role does not open something, or null when it does.</summary>
+    private string? Refusal(TenantSectionPermission needs) =>
+        permissions.Allows(needs.Feature, needs.Level)
+            ? null
+            : $"This needs {TenantSections.Needs(needs)}, which your role in this tenant does not grant.";
+
     private async Task AddEnvironment()
     {
+        if (PermissionGuard.Refuses(permissions, TenantFeature.Environments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         string name = newEnvName.Trim();
         if (name.Length == 0 || tenant is null) return;
         await TenantService.CreateEnvironmentAsync(tenant.Id, name);

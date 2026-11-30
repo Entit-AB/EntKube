@@ -10,23 +10,39 @@ public enum PermissionArea
     Customers,
 }
 
+/// <summary>How far a permission is checked, which the roles page says beside its row.</summary>
+public enum PermissionEnforcement
+{
+    /// <summary>Stored on the role; nothing asks about it yet.</summary>
+    None,
+
+    /// <summary>Its pages are opened only for those who hold it; what they change there is not checked yet.</summary>
+    Sections,
+
+    /// <summary>Its pages and every change made on them are checked.</summary>
+    Full,
+}
+
 /// <summary>
 /// One row of the roles page: a feature, the levels it can be granted at, and in plain words what
 /// each of those levels lets somebody do.
 /// </summary>
-/// <param name="Enforced">
-/// Whether anything checks this permission yet. Most of the platform rows were stored long before
-/// anything asked about them, and a role that says "Clusters: View" while its members can still
-/// change clusters is worse than one that says nothing. The roles page says so beside the row.
+/// <param name="Enforcement">
+/// How far anything checks this permission yet. A role that says "Clusters: View" while its members
+/// can still change clusters is worse than one that says nothing, so the roles page says beside the
+/// row what is and is not checked.
 /// </param>
 public sealed record FeaturePermission(
     TenantFeature Feature,
     PermissionArea Area,
     string Label,
     string Icon,
-    bool Enforced,
+    PermissionEnforcement Enforcement,
     IReadOnlyDictionary<AccessLevel, string> Meaning)
 {
+    /// <summary>Whether its pages and every change on them are checked.</summary>
+    public bool Enforced => Enforcement == PermissionEnforcement.Full;
+
     /// <summary>The levels this feature can be granted at, starting with None.</summary>
     public IReadOnlyList<AccessLevel> Levels { get; } =
         [AccessLevel.None, .. Meaning.Keys.Where(l => l != AccessLevel.None).Order()];
@@ -92,9 +108,10 @@ public sealed record RolePermissionUpgrade(Guid TenantId, string TenantName, int
 public static class PermissionCatalog
 {
     // The platform rows were all stored with the same three levels long before anything read
-    // them; they keep all three so that a level already saved still shows as itself.
+    // them; they keep all three so that a level already saved still shows as itself. Their pages
+    // are checked; the changes made on them are checked area by area as that work lands.
     private static FeaturePermission Platform(TenantFeature feature, string label, string icon, string things) =>
-        new(feature, PermissionArea.Platform, label, icon, Enforced: false, new Dictionary<AccessLevel, string>
+        new(feature, PermissionArea.Platform, label, icon, PermissionEnforcement.Sections, new Dictionary<AccessLevel, string>
         {
             [AccessLevel.View] = $"See {things}",
             [AccessLevel.Edit] = $"Change {things}",
@@ -102,9 +119,9 @@ public static class PermissionCatalog
         });
 
     private static FeaturePermission Row(
-        TenantFeature feature, PermissionArea area, string label, string icon, bool enforced,
+        TenantFeature feature, PermissionArea area, string label, string icon, PermissionEnforcement enforcement,
         params (AccessLevel Level, string Meaning)[] levels) =>
-        new(feature, area, label, icon, enforced, levels.ToDictionary(l => l.Level, l => l.Meaning));
+        new(feature, area, label, icon, enforcement, levels.ToDictionary(l => l.Level, l => l.Meaning));
 
     /// <summary>The roles page, row by row, in the order it shows them.</summary>
     public static IReadOnlyList<FeaturePermission> Features { get; } =
@@ -117,56 +134,64 @@ public static class PermissionCatalog
         Platform(TenantFeature.Databases, "Databases", "bi-database", "databases"),
         Platform(TenantFeature.Storage, "Storage", "bi-cloud-arrow-up", "storage"),
         Platform(TenantFeature.GitRepositories, "Git Repositories", "bi-git", "git repositories"),
-        Platform(TenantFeature.Keycloak, "Keycloak / Identity", "bi-shield-lock", "identity realms"),
+        Platform(TenantFeature.Keycloak, "Identity, directory & mail", "bi-shield-lock", "identity realms, the directory and mail"),
         Platform(TenantFeature.ContainerRegistry, "Container Registry", "bi-box2-heart", "container registries"),
         Platform(TenantFeature.Messaging, "Messaging", "bi-send", "message brokers"),
         Platform(TenantFeature.Cache, "Cache", "bi-lightning", "caches"),
         Platform(TenantFeature.VPN, "VPN", "bi-shield-shaded", "VPN tunnels"),
         Platform(TenantFeature.Monitoring, "Monitoring", "bi-activity", "monitoring"),
         Platform(TenantFeature.Audit, "Audit Log", "bi-journal-text", "the audit log"),
+        Platform(TenantFeature.Secrets, "Secrets & certificates", "bi-safe2", "secrets, certificates and their expiry"),
+        Platform(TenantFeature.Alerting, "Alerting", "bi-bell", "alerts, alert rules, routing, notifications and maintenance windows"),
+        Platform(TenantFeature.Cost, "Cost", "bi-cash-coin", "cost, chargeback and rates"),
+        Platform(TenantFeature.Backups, "Backups & restore", "bi-shield-check", "backup schedules and restores"),
+        Platform(TenantFeature.Lifecycle, "Lifecycle", "bi-arrow-up-circle", "blueprints, upgrades, drift, rollouts and the supply-chain scan"),
+        Platform(TenantFeature.Governance, "Governance & policies", "bi-shield-lock-fill", "namespaces, quotas, RBAC, network and Kyverno policies, and mTLS"),
+        Platform(TenantFeature.VirtualMachines, "Virtual machines", "bi-pc-display", "virtual machines and their console"),
+        Platform(TenantFeature.ApiTokens, "API tokens", "bi-key", "API tokens"),
 
         // Approving a customer's request for a shell into their namespace. Only Manage is asked
         // about; the lower levels are kept because roles already store them.
-        Row(TenantFeature.JitAccess, PermissionArea.Platform, "JIT cluster access", "bi-terminal", enforced: true,
+        Row(TenantFeature.JitAccess, PermissionArea.Platform, "JIT cluster access", "bi-terminal", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See access requests"),
             (AccessLevel.Edit, "See access requests"),
             (AccessLevel.Manage, "Approve, deny and revoke cluster access")),
 
-        Row(TenantFeature.SupportTickets, PermissionArea.Support, "Tickets", "bi-life-preserver", enforced: true,
+        Row(TenantFeature.SupportTickets, PermissionArea.Support, "Tickets", "bi-life-preserver", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See the queue, tickets and customer feedback"),
             (AccessLevel.Edit, "Work tickets and the support inbox: reply, note, set state, priority and owner, log time, run macros"),
             (AccessLevel.Manage, "Also merge tickets, move them to another tenant, and remove other people's logged time")),
-        Row(TenantFeature.SupportTools, PermissionArea.Support, "Ticket tools", "bi-tools", enforced: true,
+        Row(TenantFeature.SupportTools, PermissionArea.Support, "Ticket tools", "bi-tools", enforcement: PermissionEnforcement.Full,
             (AccessLevel.Edit, "Write text modules, macros and templates"),
             (AccessLevel.Manage, "Also delete them")),
-        Row(TenantFeature.KnowledgeBase, PermissionArea.Support, "Knowledge base", "bi-book", enforced: true,
+        Row(TenantFeature.KnowledgeBase, PermissionArea.Support, "Knowledge base", "bi-book", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "Read agents-only answers"),
             (AccessLevel.Edit, "Write and change answers"),
             (AccessLevel.Manage, "Also run the categories and delete answers")),
-        Row(TenantFeature.SupportReporting, PermissionArea.Support, "Support reporting", "bi-bar-chart", enforced: true,
+        Row(TenantFeature.SupportReporting, PermissionArea.Support, "Support reporting", "bi-bar-chart", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See the dashboard and reports, and export them")),
-        Row(TenantFeature.SupportRoster, PermissionArea.Support, "Support roster", "bi-person-check", enforced: true,
+        Row(TenantFeature.SupportRoster, PermissionArea.Support, "Support roster", "bi-person-check", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See who is on the rota"),
             (AccessLevel.Manage, "Put other people on or off the rota (anybody working tickets may put themselves on it)")),
-        Row(TenantFeature.SupportChannels, PermissionArea.Support, "Support channels", "bi-envelope-at", enforced: true,
+        Row(TenantFeature.SupportChannels, PermissionArea.Support, "Support channels", "bi-envelope-at", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See how tickets arrive"),
             (AccessLevel.Manage, "Change the mailbox, triage phrases, attachments, ticket bridge and issue trackers")),
-        Row(TenantFeature.ServiceLevels, PermissionArea.Support, "Service levels", "bi-check2-square", enforced: true,
+        Row(TenantFeature.ServiceLevels, PermissionArea.Support, "Service levels", "bi-check2-square", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See the SLA targets"),
             (AccessLevel.Edit, "Change the SLA targets")),
-        Row(TenantFeature.Incidents, PermissionArea.Support, "Incidents & on-call", "bi-exclamation-octagon", enforced: true,
+        Row(TenantFeature.Incidents, PermissionArea.Support, "Incidents & on-call", "bi-exclamation-octagon", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See on-call and incidents"),
             (AccessLevel.Edit, "Acknowledge and work incidents, and write handover notes"),
             (AccessLevel.Manage, "Also change on-call schedules and the subconsultant register")),
 
-        Row(TenantFeature.Customers, PermissionArea.Customers, "Customers", "bi-building", enforced: true,
+        Row(TenantFeature.Customers, PermissionArea.Customers, "Customers", "bi-building", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See customers, their apps and what they use"),
             (AccessLevel.Edit, "Add apps, and change contacts, mail domains and support addresses (on the Agreement tab)"),
             (AccessLevel.Manage, "Also create and delete customers")),
-        Row(TenantFeature.CustomerAgreements, PermissionArea.Customers, "Agreements", "bi-file-earmark-text", enforced: true,
+        Row(TenantFeature.CustomerAgreements, PermissionArea.Customers, "Agreements", "bi-file-earmark-text", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See contracts, hours and monthly reports"),
             (AccessLevel.Edit, "Change contracts and price lists")),
-        Row(TenantFeature.CustomerPortalAccess, PermissionArea.Customers, "Portal access", "bi-door-open", enforced: true,
+        Row(TenantFeature.CustomerPortalAccess, PermissionArea.Customers, "Portal access", "bi-door-open", enforcement: PermissionEnforcement.Full,
             (AccessLevel.View, "See who can open the customer portal"),
             (AccessLevel.Manage, "Grant, revoke and change portal access")),
     ];
@@ -175,6 +200,14 @@ public static class PermissionCatalog
 
     /// <summary>The roles page's row for a feature.</summary>
     public static FeaturePermission Describe(TenantFeature feature) => ByFeature[feature];
+
+    /// <summary>
+    /// The platform permissions checked from schema 3 — every platform row but JIT approval, which
+    /// was always checked. A role from before then is granted the most on each, because membership
+    /// allowed all of it.
+    /// </summary>
+    public static IReadOnlyList<TenantFeature> PlatformFromSchema3 { get; } =
+        [.. Features.Where(f => f.Area == PermissionArea.Platform && f.Feature != TenantFeature.JitAccess).Select(f => f.Feature)];
 
     /// <summary>The features that did not exist before permissions were enforced.</summary>
     public static IReadOnlyList<TenantFeature> IntroducedByEnforcement { get; } =
@@ -266,7 +299,8 @@ public static class PermissionCatalog
             or TenantFeature.Incidents or TenantFeature.Customers => AccessLevel.Edit,
         TenantFeature.SupportReporting or TenantFeature.SupportRoster or TenantFeature.SupportChannels
             or TenantFeature.ServiceLevels or TenantFeature.CustomerAgreements => AccessLevel.View,
-        TenantFeature.CustomerPortalAccess or TenantFeature.JitAccess => AccessLevel.None,
+        TenantFeature.CustomerPortalAccess or TenantFeature.JitAccess or TenantFeature.ApiTokens => AccessLevel.None,
+        TenantFeature.Cost => AccessLevel.View,
         _ => AccessLevel.Edit,
     };
 
@@ -278,7 +312,8 @@ public static class PermissionCatalog
             or TenantFeature.Incidents or TenantFeature.Customers => AccessLevel.View,
         TenantFeature.SupportTools or TenantFeature.SupportRoster or TenantFeature.SupportChannels
             or TenantFeature.ServiceLevels or TenantFeature.CustomerAgreements
-            or TenantFeature.CustomerPortalAccess or TenantFeature.JitAccess => AccessLevel.None,
+            or TenantFeature.CustomerPortalAccess or TenantFeature.JitAccess
+            or TenantFeature.Secrets or TenantFeature.ApiTokens => AccessLevel.None,
         _ => AccessLevel.View,
     };
 }

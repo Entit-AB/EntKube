@@ -174,6 +174,18 @@ public static class ApiScopes
     {
         TicketsRead => (EntKube.Web.Data.TenantFeature.SupportTickets, EntKube.Web.Data.AccessLevel.View),
         TicketsWrite => (EntKube.Web.Data.TenantFeature.SupportTickets, EntKube.Web.Data.AccessLevel.Manage),
+
+        // The platform's: each scope needs what the role would need to do the same on the page.
+        FleetRead => (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View),
+        AppsRead => (EntKube.Web.Data.TenantFeature.Apps, EntKube.Web.Data.AccessLevel.View),
+        AppsWrite => (EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit),
+        VmsWrite => (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit),
+        OpsRead or LogsRead => (EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.View),
+        OpsWrite => (EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.Edit),
+        ConfigRead => (EntKube.Web.Data.TenantFeature.Cost, EntKube.Web.Data.AccessLevel.View),
+        ConfigWrite => (EntKube.Web.Data.TenantFeature.Cost, EntKube.Web.Data.AccessLevel.Manage),
+
+        // SCIM provisions accounts installation-wide; a tenant role says nothing about it.
         _ => null,
     };
 

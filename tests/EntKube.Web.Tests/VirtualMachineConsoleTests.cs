@@ -36,6 +36,10 @@ public class VirtualMachineConsoleTests : IAsyncLifetime
 
     private const string Alice = "user-alice";     // member of the owning tenant
     private const string Mallory = "user-mallory"; // member of another tenant only
+    private const string Bob = "user-bob";         // member of the owning tenant who may only look at VMs
+
+    private static string VirtualMachines(AccessLevel level) =>
+        TenantRoleService.EncodePermissions(new Dictionary<TenantFeature, AccessLevel> { [TenantFeature.VirtualMachines] = level });
 
     private readonly InterceptingTestDb testDb = new(TestRootKey);
     private readonly Mock<IKubernetesClientFactory> k8s = new();
@@ -67,14 +71,17 @@ public class VirtualMachineConsoleTests : IAsyncLifetime
         });
         db.Users.AddRange(
             new ApplicationUser { Id = Alice, UserName = "alice@example.com", Email = "alice@example.com" },
-            new ApplicationUser { Id = Mallory, UserName = "mallory@example.com", Email = "mallory@example.com" });
-        Guid ownerRole = Guid.NewGuid(), otherRole = Guid.NewGuid();
+            new ApplicationUser { Id = Mallory, UserName = "mallory@example.com", Email = "mallory@example.com" },
+            new ApplicationUser { Id = Bob, UserName = "bob@example.com", Email = "bob@example.com" });
+        Guid ownerRole = Guid.NewGuid(), otherRole = Guid.NewGuid(), viewerRole = Guid.NewGuid();
         db.TenantRoles.AddRange(
-            new TenantRole { Id = ownerRole, TenantId = tenantId, Name = "Member" },
-            new TenantRole { Id = otherRole, TenantId = otherTenant, Name = "Member" });
+            new TenantRole { Id = ownerRole, TenantId = tenantId, Name = "Member", PermissionsJson = VirtualMachines(AccessLevel.Edit) },
+            new TenantRole { Id = otherRole, TenantId = otherTenant, Name = "Member", PermissionsJson = VirtualMachines(AccessLevel.Edit) },
+            new TenantRole { Id = viewerRole, TenantId = tenantId, Name = "Viewer", PermissionsJson = VirtualMachines(AccessLevel.View) });
         db.TenantMemberships.AddRange(
             new TenantMembership { UserId = Alice, TenantId = tenantId, RoleId = ownerRole },
-            new TenantMembership { UserId = Mallory, TenantId = otherTenant, RoleId = otherRole });
+            new TenantMembership { UserId = Mallory, TenantId = otherTenant, RoleId = otherRole },
+            new TenantMembership { UserId = Bob, TenantId = tenantId, RoleId = viewerRole });
         await db.SaveChangesAsync();
 
         VaultService vault = testDb.CreateVaultService();
@@ -97,6 +104,7 @@ public class VirtualMachineConsoleTests : IAsyncLifetime
             .AddScheme<AuthenticationSchemeOptions, HeaderAuth>(HeaderAuth.Scheme, _ => { });
         builder.Services.AddAuthorization();
         builder.Services.AddSingleton(new UserAccessService(testDb.Factory));
+        builder.Services.AddSingleton(new TenantRoleService(testDb.Factory));
         builder.Services.AddSingleton(Service());
 
         app = builder.Build();
@@ -237,6 +245,22 @@ public class VirtualMachineConsoleTests : IAsyncLifetime
         browser.Dispose();
 
         status.Should().Be(HttpStatusCode.NotFound, "whether the tenant exists is not confirmed to a stranger");
+        UpstreamNeverOpened();
+    }
+
+    /// <summary>
+    /// A console is a keyboard on the machine. Being a member is not enough: the role has to let
+    /// them work virtual machines, and one that may only look at them is refused before the
+    /// cluster is asked.
+    /// </summary>
+    [Fact]
+    public async Task A_member_who_may_only_look_at_vms_is_refused_a_console()
+    {
+        (ClientWebSocket browser, HttpStatusCode status) = await OpenAsync(Bob);
+
+        browser.Dispose();
+
+        status.Should().Be(HttpStatusCode.Forbidden);
         UpstreamNeverOpened();
     }
 

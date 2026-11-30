@@ -155,9 +155,13 @@
                                                     <tr>
                                                         <td class="align-middle">
                                                             <i class="bi @f.Icon me-2 text-muted"></i>@f.Label
-                                                            @if (!f.Enforced)
+                                                            @if (f.Enforcement == PermissionEnforcement.None)
                                                             {
                                                                 <span class="badge text-bg-light border ms-1" title="Stored on the role, but nothing checks it yet">not checked yet</span>
+                                                            }
+                                                            else if (f.Enforcement == PermissionEnforcement.Sections)
+                                                            {
+                                                                <span class="badge text-bg-light border ms-1" title="Its pages open only for roles that hold it; the changes made on them are not checked yet">changes not checked yet</span>
                                                             }
                                                             <div class="small text-muted ms-4">@f.Describe(current)</div>
                                                         </td>

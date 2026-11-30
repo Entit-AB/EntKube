@@ -75,7 +75,32 @@ public class ApiTokenScopeGrantTests : BunitContext, IDisposable
         // tickets:write can merge, which the desk keeps at Manage.
         ApiScopes.RoleNeededFor(ApiScopes.TicketsRead).Should().Be((TenantFeature.SupportTickets, AccessLevel.View));
         ApiScopes.RoleNeededFor(ApiScopes.TicketsWrite).Should().Be((TenantFeature.SupportTickets, AccessLevel.Manage));
-        ApiScopes.RoleNeededFor(ApiScopes.FleetRead).Should().BeNull("platform permissions are not checked yet");
+        ApiScopes.RoleNeededFor(ApiScopes.ScimProvision).Should().BeNull("SCIM provisioning is the installation's, not a tenant role's");
+    }
+
+    /// <summary>
+    /// Every scope a tenant token can carry reaches something a role guards, and needs that role.
+    /// A scope with no rule would let any member mint it.
+    /// </summary>
+    [Theory]
+    [InlineData(ApiScopes.FleetRead, TenantFeature.Clusters, AccessLevel.View)]
+    [InlineData(ApiScopes.AppsRead, TenantFeature.Apps, AccessLevel.View)]
+    [InlineData(ApiScopes.AppsWrite, TenantFeature.Deployments, AccessLevel.Edit)]
+    [InlineData(ApiScopes.VmsWrite, TenantFeature.VirtualMachines, AccessLevel.Edit)]
+    [InlineData(ApiScopes.OpsRead, TenantFeature.Monitoring, AccessLevel.View)]
+    [InlineData(ApiScopes.LogsRead, TenantFeature.Monitoring, AccessLevel.View)]
+    [InlineData(ApiScopes.OpsWrite, TenantFeature.Monitoring, AccessLevel.Edit)]
+    [InlineData(ApiScopes.ConfigRead, TenantFeature.Cost, AccessLevel.View)]
+    [InlineData(ApiScopes.ConfigWrite, TenantFeature.Cost, AccessLevel.Manage)]
+    public void Each_platform_scope_needs_the_role_that_reaches_the_same_things(string scope, TenantFeature feature, AccessLevel level)
+    {
+        ApiScopes.RoleNeededFor(scope).Should().Be((feature, level));
+    }
+
+    [Fact]
+    public void Every_scope_but_scim_has_a_rule()
+    {
+        ApiScopes.All.Where(s => s != ApiScopes.ScimProvision).Should().OnlyContain(s => ApiScopes.RoleNeededFor(s) != null);
     }
 
     [Fact]
@@ -86,8 +111,9 @@ public class ApiTokenScopeGrantTests : BunitContext, IDisposable
             [TenantFeature.SupportTickets] = AccessLevel.Edit,
         });
 
+        // fleet:read reaches the clusters, which an agent's role does not.
         ApiScopes.NotGrantableBy(agent, [ApiScopes.TicketsRead, ApiScopes.TicketsWrite, ApiScopes.FleetRead])
-            .Should().Equal(ApiScopes.TicketsWrite);
+            .Should().Equal(ApiScopes.TicketsWrite, ApiScopes.FleetRead);
         ApiScopes.NotGrantableBy(EffectivePermissions.Everything, ApiScopes.All).Should().BeEmpty();
     }
 

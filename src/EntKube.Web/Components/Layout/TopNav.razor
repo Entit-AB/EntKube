@@ -58,24 +58,42 @@
                                         <a class="mega-title" href="@($"tenants/{t.Slug}")">
                                             <i class="bi bi-building"></i> @t.Name
                                         </a>
-                                        <a class="mega-link" href="@($"tenants/{t.Slug}?section=environments")">
-                                            <i class="bi bi-diagram-3-fill"></i> Environments
-                                        </a>
-                                        <a class="mega-link" href="@($"tenants/{t.Slug}?section=clusters")">
-                                            <i class="bi bi-hexagon-fill"></i> Clusters
-                                        </a>
-                                        <a class="mega-link" href="@($"tenants/{t.Slug}?section=overview")">
-                                            <i class="bi bi-speedometer2"></i> Monitoring
-                                        </a>
-                                        <a class="mega-link" href="@($"tenants/{t.Slug}?section=vault")">
-                                            <i class="bi bi-safe2"></i> Vault
-                                        </a>
-                                        <a class="mega-link" href="@($"tenants/{t.Slug}?section=blueprints")">
-                                            <i class="bi bi-diagram-2-fill"></i> Blueprints
-                                        </a>
-                                        <a class="mega-link" href="@($"tenants/{t.Slug}?section=new-cluster")">
-                                            <i class="bi bi-hexagon-fill"></i> New cluster
-                                        </a>
+                                        @if (OpensIn(t, "environments"))
+                                        {
+                                            <a class="mega-link" href="@($"tenants/{t.Slug}?section=environments")">
+                                                <i class="bi bi-diagram-3-fill"></i> Environments
+                                            </a>
+                                        }
+                                        @if (OpensIn(t, "clusters"))
+                                        {
+                                            <a class="mega-link" href="@($"tenants/{t.Slug}?section=clusters")">
+                                                <i class="bi bi-hexagon-fill"></i> Clusters
+                                            </a>
+                                        }
+                                        @if (OpensIn(t, "overview"))
+                                        {
+                                            <a class="mega-link" href="@($"tenants/{t.Slug}?section=overview")">
+                                                <i class="bi bi-speedometer2"></i> Monitoring
+                                            </a>
+                                        }
+                                        @if (OpensIn(t, "vault"))
+                                        {
+                                            <a class="mega-link" href="@($"tenants/{t.Slug}?section=vault")">
+                                                <i class="bi bi-safe2"></i> Vault
+                                            </a>
+                                        }
+                                        @if (OpensIn(t, "blueprints"))
+                                        {
+                                            <a class="mega-link" href="@($"tenants/{t.Slug}?section=blueprints")">
+                                                <i class="bi bi-diagram-2-fill"></i> Blueprints
+                                            </a>
+                                        }
+                                        @if (OpensIn(t, "new-cluster"))
+                                        {
+                                            <a class="mega-link" href="@($"tenants/{t.Slug}?section=new-cluster")">
+                                                <i class="bi bi-hexagon-fill"></i> New cluster
+                                            </a>
+                                        }
                                     </div>
                                 }
                             </div>
@@ -264,6 +282,13 @@
     private List<Data.Customer> customers = [];
     private List<EntKube.Web.Services.TenantPermissions> supportDesks = [];
 
+    // What this person may open on each tenant's page, for the Tenants menu's shortcuts.
+    private Dictionary<Guid, EntKube.Web.Services.EffectivePermissions> platformByTenant = [];
+
+    private bool OpensIn(Data.Tenant t, string section) =>
+        platformByTenant.TryGetValue(t.Id, out EntKube.Web.Services.EffectivePermissions? held)
+        && EntKube.Web.Components.Pages.Tenants.TenantSections.OpensFor(section, held);
+
     // Per tenant whose customers this person may see: the first few by name, and how many there are.
     private List<(Data.Tenant Tenant, List<Data.Customer> Some, int Total)> customerDesks = [];
     private const int CustomersShownPerTenant = 8;
@@ -292,6 +317,8 @@
         tenants = await UserAccessService.GetAccessibleTenantsAsync(userId);
         customers = await CustomerAccessService.GetAccessibleCustomersAsync(userId);
         supportDesks = await TenantRoleService.TenantsHoldingAsync(userId, EntKube.Web.Services.PermissionArea.Support);
+        platformByTenant = (await TenantRoleService.TenantsHoldingAsync(userId, EntKube.Web.Services.PermissionArea.Platform))
+            .ToDictionary(t => t.Tenant.Id, t => t.Permissions);
 
         foreach (EntKube.Web.Services.TenantPermissions held in await TenantRoleService.TenantsHoldingAsync(userId, EntKube.Web.Services.PermissionArea.Customers))
         {
