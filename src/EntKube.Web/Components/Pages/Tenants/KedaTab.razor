@@ -26,7 +26,7 @@
             {
                 <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">none</span>
             }
-            <button class="btn btn-sm btn-success" @onclick="ApplyToClusters" disabled="@(applying || scalers.Count == 0)">
+            <button class="btn btn-sm btn-success" @onclick="ApplyToClusters" disabled="@(applying || scalers.Count == 0 || !CanEdit)">
                 @if (applying) { <span class="spinner-border spinner-border-sm me-1"></span> }
                 else { <i class="bi bi-cloud-upload me-1"></i> }
                 Apply to clusters
@@ -283,7 +283,7 @@
                     }
 
                     <div class="d-flex gap-2 mt-2">
-                        <button class="btn btn-sm btn-primary" @onclick="Save" disabled="@saving">
+                        <button class="btn btn-sm btn-primary" @onclick="Save" disabled="@(saving || !CanEdit)">
                             @if (saving) { <span class="spinner-border spinner-border-sm me-1"></span> }
                             Save
                         </button>
@@ -488,6 +488,12 @@
     private bool loading = true;
     private string? loadError;
     private bool kedaAvailable;
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the changing buttons are worth offering. Courtesy only: each handler asks for itself.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Deployments, AccessLevel.Edit) ?? false;
     private List<KedaScaler> scalers = [];
 
     // A destructive action awaiting user confirmation.
@@ -650,6 +656,13 @@
 
     private async Task Save()
     {
+        // An autoscaler is how an existing deployment scales. Adding or changing one is
+        // everyday work on deployments: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         saving = true;
         saveError = null;
         try
@@ -698,6 +711,13 @@
 
     private async Task DeleteScaler(KedaScaler s)
     {
+        // Removing an autoscaler goes with the next apply and holds no data: Edit, like
+        // adding one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KedaService.DeleteScalerAsync(TenantId, s.Id);
@@ -712,6 +732,12 @@
 
     private async Task ApplyToClusters()
     {
+        // Applying pushes the autoscalers to the environment's clusters: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applying = true;
         applyResults = null;
         try

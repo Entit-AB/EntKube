@@ -4,6 +4,7 @@
 @inject TenantService TenantService
 @inject DeploymentService DeploymentService
 @inject StorageService StorageService
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    GovernanceTab — per-environment governance: resource quotas,
@@ -20,7 +21,7 @@
         <button class="btn btn-sm btn-outline-secondary" @onclick="OpenCopyFrom">
             <i class="bi bi-copy me-1"></i>Copy from env
         </button>
-        <button class="btn btn-sm btn-success" @onclick="ApplyToEnvironmentClusters" disabled="@applying">
+        <button class="btn btn-sm btn-success" @onclick="ApplyToEnvironmentClusters" disabled="@(applying || !CanEdit)">
             @if (applying) { <span class="spinner-border spinner-border-sm me-1"></span> }
             else { <i class="bi bi-cloud-upload me-1"></i> }
             Apply to clusters
@@ -898,6 +899,12 @@ else
     private string? applyOutput;
     private bool applySuccess;
 
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the changing buttons are worth offering. Courtesy only: each handler asks for itself.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Governance, AccessLevel.Edit) ?? false;
+
     protected override async Task OnInitializedAsync()
     {
         await RetryLoad();
@@ -981,6 +988,13 @@ else
 
     private async Task DoCopyFrom()
     {
+        // Copying overwrites this environment's governance with another's. It is governance
+        // of one app, changed: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         copying = true; copyMessage = null;
         try
         {
@@ -999,6 +1013,12 @@ else
 
     private async Task SaveNamespace()
     {
+        // Locking the namespace is governance of the app here: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingNs = true; nsMessage = null;
         await GovernanceService.SaveNamespaceAsync(TenantId, AppId, EnvironmentId, nsValue);
         nsValue = nsValue.Trim().ToLowerInvariant();
@@ -1008,6 +1028,12 @@ else
 
     private async Task ClearNamespace()
     {
+        // Clearing the lock is the same setting, taken back: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.SaveNamespaceAsync(TenantId, AppId, EnvironmentId, null);
         nsValue = ""; nsMessage = null;
         nsCheck = null; nsNameError = null; nsCreateMessage = null;
@@ -1052,6 +1078,13 @@ else
 
     private async Task CreateNamespaceOnCluster(Guid clusterId)
     {
+        // Creating the locked namespace on a cluster makes room for the app's deployments;
+        // it is additive and the app's own: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         creatingNsClusterId = clusterId;
         nsCreateMessage = null;
         StateHasChanged();
@@ -1082,6 +1115,12 @@ else
 
     private async Task CreateNamespaceEverywhere()
     {
+        // The same, on every cluster that lacks it: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (nsCheck is null) return;
 
         var failures = new List<string>();
@@ -1118,6 +1157,12 @@ else
 
     private async Task SaveQuota()
     {
+        // A quota is how much this app may use here: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingQuota = true; quotaMessage = null;
         quota = await GovernanceService.SaveQuotaAsync(TenantId, AppId, EnvironmentId,
             qCpuReq, qCpuLim, qMemReq, qMemLim, qMaxPods, qMaxPvcs);
@@ -1127,6 +1172,12 @@ else
 
     private async Task DeleteQuota()
     {
+        // Removing the stored quota is the same setting, taken back: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteQuotaAsync(TenantId, AppId, EnvironmentId);
         quota = null;
         qCpuReq = qCpuLim = qMemReq = qMemLim = "";
@@ -1137,6 +1188,12 @@ else
 
     private async Task AddNetworkPolicy()
     {
+        // A network policy is part of how this app is governed: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         addingNp = true; npMessage = null;
         try
         {
@@ -1153,6 +1210,12 @@ else
 
     private async Task DeleteNetworkPolicy(Guid id)
     {
+        // Removing one is the same: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteNetworkPolicyAsync(TenantId, id);
         networkPolicies.RemoveAll(p => p.Id == id);
         confirmDeleteNpId = null;
@@ -1162,6 +1225,12 @@ else
 
     private async Task SaveRbac()
     {
+        // The app's service account settings: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingRbac = true; rbacMessage = null;
         rbacPolicy = await GovernanceService.SaveRbacPolicyAsync(TenantId, AppId, EnvironmentId, rbacSaName, rbacAutoMount);
         savingRbac = false; rbacOk = true;
@@ -1170,18 +1239,37 @@ else
 
     private async Task DeleteRbac()
     {
+        // Removing them: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteRbacPolicyAsync(TenantId, AppId, EnvironmentId);
         rbacPolicy = null; rbacSaName = ""; rbacAutoMount = false;
     }
 
     private async Task AddPreset(string apiGroups, string resources, string verbs)
     {
+        // A preset grants the app's service account an RBAC rule; the deny-list still
+        // refuses dangerous grants. Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (rbacPolicy is null) return;
         await AddRuleGuardedAsync(apiGroups, resources, verbs);
     }
 
     private async Task AddRbacRule()
     {
+        // A hand-written RBAC rule for the app's service account: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (rbacPolicy is null) return;
         if (!await AddRuleGuardedAsync(newRuleApiGroups, newRuleResources, newRuleVerbs)) return;
 
@@ -1225,6 +1313,12 @@ else
 
     private async Task DeleteRbacRule(Guid id)
     {
+        // Removing one: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteRbacRuleAsync(TenantId, id);
         rbacPolicy?.Rules.Remove(rbacPolicy.Rules.First(r => r.Id == id));
     }
@@ -1233,6 +1327,13 @@ else
 
     private async Task ApplyToEnvironmentClusters()
     {
+        // Applying saves the form and pushes namespace, quota, RBAC and network policies
+        // to the environment's clusters. It changes how the app is governed, not what exists: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applying = true; applyOutput = null;
         var sb = new System.Text.StringBuilder();
 
@@ -1314,6 +1415,13 @@ else
 
     private async Task AddAllowedDatabase()
     {
+        // Which databases, caches and storage this app may use in the portal is part of
+        // governing it: Edit to allow one and to take it away.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         allowedDbMessage = null;
         AvailableDatabaseOption? opt = availableDbs?.FirstOrDefault(o => o.Id == newDbOptionId);
         if (opt is null) return;
@@ -1333,6 +1441,11 @@ else
 
     private async Task DeleteAllowedDatabase(Guid id)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteAllowedDatabaseAsync(TenantId, id);
         allowedDatabases.RemoveAll(a => a.Id == id);
         confirmDeleteDbId = null;
@@ -1380,6 +1493,11 @@ else
 
     private async Task AddAllowedCache()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         allowedCacheMessage = null;
         addingCache = true;
         try
@@ -1395,6 +1513,11 @@ else
 
     private async Task DeleteAllowedCache(Guid id)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteAllowedCacheAsync(TenantId, id);
         allowedCaches.RemoveAll(a => a.Id == id);
         confirmDeleteCacheId = null;
@@ -1419,6 +1542,11 @@ else
 
     private async Task AddAllowedStorage()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         allowedStorageMessage = null;
         addingStorage = true;
         try
@@ -1434,6 +1562,11 @@ else
 
     private async Task DeleteAllowedStorage(Guid id)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await GovernanceService.DeleteAllowedStorageAsync(TenantId, id);
         allowedStorages.RemoveAll(a => a.Id == id);
         confirmDeleteStorageId = null;
