@@ -3352,8 +3352,9 @@ else
                     // external Keycloak returns as it is stored. Whoever may not see secrets is shown
                     // Keycloak's own mask in its place; saved back, the mask is swapped for the
                     // password the realm holds by the service, so it never reaches this page. The
-                    // service does that only for the same server and user, so the password is
-                    // never handed to a server somebody else names.
+                    // service does that only for the same server and user, reached on the same port
+                    // and still encrypted if it was, so the password is never handed to a server
+                    // somebody else names, nor sent in the clear to the one it belongs to.
                     bool maySeeTheMailPassword = !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
                     KeycloakRealmSettings loaded = await KeycloakService.GetRealmSettingsAsync(TenantId, selectedRealm.Id);
 
