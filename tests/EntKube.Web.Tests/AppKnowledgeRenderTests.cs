@@ -36,6 +36,10 @@ public class AppKnowledgeRenderTests : BunitContext, IDisposable
 
     private readonly Guid tenantId = Guid.NewGuid();
 
+    // What the person may do, as the tenant page hands it down. Everything, unless a test says
+    // otherwise: most of these tests are about what the panel records, not who may record it.
+    private EffectivePermissions permissions = EffectivePermissions.Everything;
+
     /// <summary>The navigator's "Runbook — not written yet" entry.</summary>
     private const string MissingRunbook = @">Runbook</span>\s*<span class=""pane-item-sub""[^>]*>not written yet";
 
@@ -63,6 +67,7 @@ public class AppKnowledgeRenderTests : BunitContext, IDisposable
         TestDbContextFactory factory = new(connection);
         kb = new KnowledgeBaseService(factory);
 
+        Services.AddCascadingValue(_ => permissions);
         Services.AddEveryContext(factory);
         Services.AddSingleton(new KnowledgeService(factory, new ContractService(factory)));
         Services.AddSingleton(kb);
@@ -390,6 +395,69 @@ public class AppKnowledgeRenderTests : BunitContext, IDisposable
         await Click(panel, t => t == "Delete");
 
         panel.WaitForAssertion(() => db.KbAnswers.AsNoTracking().Any(a => a.Id == runbook.Id).Should().BeFalse());
+    }
+
+    // ---- Who may change what is known ---------------------------------------------------
+
+    private static EffectivePermissions Holding(TenantFeature feature, AccessLevel level) =>
+        EffectivePermissions.Granting(new Dictionary<TenantFeature, AccessLevel> { [feature] = level });
+
+    /// <summary>
+    /// The sections are knowledge-base answers: writing them is the knowledge base's Edit, and
+    /// deleting one is its top level. Somebody who may write answers may not delete them.
+    /// </summary>
+    [Fact]
+    public async Task Writing_answers_is_not_enough_to_delete_one()
+    {
+        KbAnswer runbook = await Runbook("Restarting the journal service", "<p>Scale to zero.</p>");
+        permissions = Holding(TenantFeature.KnowledgeBase, AccessLevel.Edit);
+
+        IRenderedComponent<AppKnowledgePanel> panel = RenderPanel();
+        await Click(panel, t => t.Contains("Restarting the journal service", StringComparison.Ordinal));
+        await panel.InvokeAsync(() => panel.Find("button[aria-label='Delete Restarting the journal service']").Click());
+        await Click(panel, t => t == "Delete");
+
+        db.KbAnswers.AsNoTracking().Any(a => a.Id == runbook.Id).Should().BeTrue();
+        Services.GetRequiredService<ToastService>().Toasts.Select(t => t.Message)
+            .Should().Contain(EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.KnowledgeBase, AccessLevel.Manage));
+    }
+
+    /// <summary>The app's classification is recorded about the app: seeing it is not changing it.</summary>
+    [Fact]
+    public async Task Seeing_an_app_is_not_enough_to_record_its_classification()
+    {
+        permissions = Holding(TenantFeature.Apps, AccessLevel.View);
+
+        IRenderedComponent<AppKnowledgePanel> panel = RenderPanel();
+        await panel.InvokeAsync(() => (Task)typeof(AppKnowledgePanel)
+            .GetMethod("SaveProfileAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(panel.Instance, [])!);
+
+        db.AppKnowledgeProfiles.AsNoTracking().Any(p => p.AppId == app.Id).Should().BeFalse();
+        Services.GetRequiredService<ToastService>().Toasts.Select(t => t.Message)
+            .Should().Contain(EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.Apps, AccessLevel.Edit));
+    }
+
+    /// <summary>
+    /// Stamping that the end-of-life notice was given starts the contract's three months. A
+    /// refusal must leave the notice on screen exactly as it was: were it stamped first and
+    /// refused after, the page would show a notice as given that was never recorded.
+    /// </summary>
+    [Fact]
+    public async Task Seeing_an_app_is_not_enough_to_stamp_an_end_of_life_notice_even_on_screen()
+    {
+        permissions = Holding(TenantFeature.Apps, AccessLevel.View);
+        EndOfLifeNotice notice = new() { Id = Guid.NewGuid(), TenantId = tenantId, AppId = app.Id, Component = ".NET 6" };
+
+        IRenderedComponent<AppKnowledgePanel> panel = RenderPanel();
+        await panel.InvokeAsync(() => (Task)typeof(AppKnowledgePanel)
+            .GetMethod("RecordNoticeAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(panel.Instance, [notice])!);
+
+        notice.NoticeGivenAt.Should().BeNull("a refused stamp must not show on the page as given");
+        notice.NoticeGivenBy.Should().BeNull();
+        Services.GetRequiredService<ToastService>().Toasts.Select(t => t.Message)
+            .Should().Contain(EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.Apps, AccessLevel.Edit));
     }
 
     // ---- A whole document, pasted -------------------------------------------------------

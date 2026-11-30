@@ -2,6 +2,7 @@
 @using EntKube.Web.Services
 @inject DeploymentImportService ImportService
 @inject TenantService TenantService
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Import Deployment wizard — adopt a workload already running in a
@@ -546,6 +547,12 @@
     /// </summary>
     [Parameter] public Data.App? TargetApp { get; set; }
 
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the page that opened the wizard — the
+    /// tenant page or a customer's page, which both hand it down.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private enum Step { Cluster, Source, Review, Target, Done }
     private Step step = Step.Source;
 
@@ -606,6 +613,15 @@
 
     private async Task Scan()
     {
+        // The scan changes nothing, but it reads the namespaces' Secrets and holds their decoded
+        // values in this page until the import. Only somebody who may import a deployment, and
+        // may see secret values, has it read them.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         error = null;
         busy = true;
         try
@@ -675,7 +691,39 @@
 
     private async Task RunImport()
     {
+        // Importing brings a new deployment into being: the top level of deployments.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (preview is null || !CanImport)
+        {
+            return;
+        }
+
+        // What else it writes depends on what was chosen in the review. Secrets and registry
+        // credentials go into the vault, which is changing secrets.
+        bool writesToTheVault = preview.Secrets.Any(s => s.ImportToVault && s.Values.Count > 0)
+            || preview.RegistryCredentials.Any(r => r.Import);
+
+        if (writesToTheVault && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // Adopting a Postgres database the workload uses binds it to the app: everyday database
+        // work. Registering the server it lives on brings a new database instance into EntKube,
+        // with the superuser password typed in here: the top level of databases.
+        bool adoptsDatabases = preview.PostgresConnections.Any(p => p.Action != PostgresImportAction.Skip);
+        bool registersInstances = preview.PostgresConnections.Any(p => p.Action == PostgresImportAction.RegisterAndImport);
+
+        if (adoptsDatabases && PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        if (registersInstances && PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
         {
             return;
         }

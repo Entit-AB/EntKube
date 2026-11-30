@@ -1174,7 +1174,8 @@ else
    ══════════════════════════════════════════════════════ *@
 @if (section == "connectivity")
 {
-    <ConnectivityTab AppId="App.Id" EnvironmentId="Environment.Id" TenantId="TenantId" AppName="@App.Name" IsReadOnly="IsPortalView" />
+    <ConnectivityTab AppId="App.Id" EnvironmentId="Environment.Id" TenantId="TenantId" AppName="@App.Name"
+                     IsPortalView="IsPortalView" AccessRole="AccessRole" />
 }
 
 
@@ -1289,7 +1290,7 @@ else
 @if (section == "external-access")
 {
     <AppExternalAccessPanel App="App" TenantId="TenantId" EnvironmentId="Environment.Id" IsPortalView="IsPortalView" />
-    <AppL4RoutesPanel App="App" TenantId="TenantId" EnvironmentId="Environment.Id" IsPortalView="IsPortalView" />
+    <AppL4RoutesPanel App="App" TenantId="TenantId" EnvironmentId="Environment.Id" IsPortalView="IsPortalView" AccessRole="AccessRole" />
 }
 
 @* ══════════════════════════════════════════════════════

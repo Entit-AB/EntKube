@@ -313,7 +313,7 @@ else
             }
             else if (selectedIdentityRealm is not null)
             {
-                <PortalIdentityDetail Realm="selectedIdentityRealm" TenantId="selectedCustomer.TenantId" />
+                <PortalIdentityDetail Realm="selectedIdentityRealm" TenantId="selectedCustomer.TenantId" AccessRole="currentAccessRole" />
             }
             else if (selectedSecrets is not null)
             {
