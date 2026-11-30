@@ -14,10 +14,18 @@
 @if (selectedCluster is not null)
 {
     @* ───────────── Level 3: Cluster Detail ───────────── *@
-    <ClusterDetail Cluster="selectedCluster"
-                   TenantId="TenantId"
-                   OnBack="BackToClusters"
-                   OnDeleted="() => ClusterDeleted()" />
+    @* The cluster's page asks what the tenant page's cluster pane asks: Clusters: View. *@
+    @if (Held.Allows(TenantFeature.Clusters, AccessLevel.View))
+    {
+        <ClusterDetail Cluster="selectedCluster"
+                       TenantId="TenantId"
+                       OnBack="BackToClusters"
+                       OnDeleted="() => ClusterDeleted()" />
+    }
+    else
+    {
+        <div class="alert alert-warning" data-test="tenant-refused"><i class="bi bi-lock me-1"></i>A cluster's page needs <strong>Clusters: View</strong>, which your role in this tenant does not grant.</div>
+    }
 }
 else if (selectedEnv is not null)
 {
@@ -172,10 +180,13 @@ else if (selectedEnv is not null)
     </LoadingPanel>
 
     @* --- Policy Enforcement (tenant-wide for this environment) --- *@
-    <TenantKyvernoPoliciesTab TenantId="TenantId" EnvironmentId="selectedEnv.Id" />
+    @if (Held.Allows(TenantFeature.Governance, AccessLevel.View))
+    {
+        <TenantKyvernoPoliciesTab TenantId="TenantId" EnvironmentId="selectedEnv.Id" />
+    }
 
     @* --- CA & Trust (per cluster in this environment) --- *@
-    @if (envClusters is not null)
+    @if (envClusters is not null && Held.Allows(TenantFeature.Clusters, AccessLevel.View))
     {
         @foreach (KubernetesCluster cluster in envClusters)
         {
@@ -266,6 +277,13 @@ else
 }
 
 @code {
+    // What this person may do in the tenant, handed down by the tenant page. This section embeds
+    // other subjects' pages — a cluster's, the environment's policies, CA trust — and asks for
+    // each one's permission before showing it.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private EffectivePermissions Held => Permissions ?? EffectivePermissions.Nothing;
+
     [Parameter] public Guid TenantId { get; set; }
 
     /// <summary>When set (e.g. from the resource tree's "register cluster" +),

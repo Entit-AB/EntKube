@@ -169,6 +169,13 @@ public class TenantRoleService(IDbContextFactory<IdentityDbContext> dbFactory)
                     {
                         grants[platform] = PermissionCatalog.Describe(platform).Highest;
                     }
+
+                    // Seeing the JIT queue was open to every member; approving (Manage) was always
+                    // checked and is not handed out. So at least View, and nothing above what was held.
+                    if (GetPermission(grants, TenantFeature.JitAccess) < AccessLevel.View)
+                    {
+                        grants[TenantFeature.JitAccess] = AccessLevel.View;
+                    }
                 }
 
                 string json = EncodePermissions(grants);

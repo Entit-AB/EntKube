@@ -144,4 +144,27 @@ public class TenantSectionGateTests : BunitContext, IDisposable
 
         page.FindAll("button[aria-label='Add environment']").Should().ContainSingle();
     }
+
+    [Fact]
+    public void Clusters_are_not_listed_to_a_role_that_cannot_open_them()
+    {
+        SignedInHolding((TenantFeature.Monitoring, AccessLevel.View));
+
+        IRenderedComponent<TenantExplorer> page = Open();
+
+        page.FindAll(".tree-section-label").Select(l => l.TextContent).Should().NotContain(["Clusters", "Platform", "Manage"],
+            "a heading with nothing this role may open under it is not shown");
+        page.FindAll("button[aria-label='New cluster']").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_new_cluster_is_offered_only_at_Manage()
+    {
+        SignedInHolding((TenantFeature.Clusters, AccessLevel.Edit));
+
+        IRenderedComponent<TenantExplorer> page = Open();
+
+        page.FindAll(".tree-section-label").Select(l => l.TextContent).Should().Contain("Clusters");
+        page.FindAll("button[aria-label='New cluster']").Should().BeEmpty("creating a cluster is Clusters: Manage");
+    }
 }

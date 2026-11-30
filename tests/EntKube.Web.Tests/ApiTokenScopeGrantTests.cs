@@ -73,9 +73,9 @@ public class ApiTokenScopeGrantTests : BunitContext, IDisposable
     public void The_ticket_scopes_need_what_the_desk_needs_for_the_same_writes()
     {
         // tickets:write can merge, which the desk keeps at Manage.
-        ApiScopes.RoleNeededFor(ApiScopes.TicketsRead).Should().Be((TenantFeature.SupportTickets, AccessLevel.View));
-        ApiScopes.RoleNeededFor(ApiScopes.TicketsWrite).Should().Be((TenantFeature.SupportTickets, AccessLevel.Manage));
-        ApiScopes.RoleNeededFor(ApiScopes.ScimProvision).Should().BeNull("SCIM provisioning is the installation's, not a tenant role's");
+        ApiScopes.RolesNeededFor(ApiScopes.TicketsRead).Should().Equal((TenantFeature.SupportTickets, AccessLevel.View));
+        ApiScopes.RolesNeededFor(ApiScopes.TicketsWrite).Should().Equal((TenantFeature.SupportTickets, AccessLevel.Manage));
+        ApiScopes.RolesNeededFor(ApiScopes.ScimProvision).Should().BeEmpty("SCIM provisioning is the installation's, not a tenant role's");
     }
 
     /// <summary>
@@ -94,13 +94,21 @@ public class ApiTokenScopeGrantTests : BunitContext, IDisposable
     [InlineData(ApiScopes.ConfigWrite, TenantFeature.Cost, AccessLevel.Manage)]
     public void Each_platform_scope_needs_the_role_that_reaches_the_same_things(string scope, TenantFeature feature, AccessLevel level)
     {
-        ApiScopes.RoleNeededFor(scope).Should().Be((feature, level));
+        ApiScopes.RolesNeededFor(scope).Should().Contain((feature, level));
     }
 
     [Fact]
     public void Every_scope_but_scim_has_a_rule()
     {
-        ApiScopes.All.Where(s => s != ApiScopes.ScimProvision).Should().OnlyContain(s => ApiScopes.RoleNeededFor(s) != null);
+        ApiScopes.All.Where(s => s != ApiScopes.ScimProvision).Should().OnlyContain(s => ApiScopes.RolesNeededFor(s).Count > 0);
+    }
+
+    /// <summary>fleet:read also lists virtual machines, which the page keeps behind their own permission.</summary>
+    [Fact]
+    public void Reading_the_fleet_needs_the_virtual_machines_too()
+    {
+        ApiScopes.RolesNeededFor(ApiScopes.FleetRead).Should().BeEquivalentTo(
+            [(TenantFeature.Clusters, AccessLevel.View), (TenantFeature.VirtualMachines, AccessLevel.View)]);
     }
 
     [Fact]

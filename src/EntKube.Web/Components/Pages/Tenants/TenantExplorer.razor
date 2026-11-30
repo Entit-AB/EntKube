@@ -195,7 +195,11 @@ else
                 }
 
                 @* ── Platform (tenant-wide) ── *@
-                <div class="tree-section-head"><span class="tree-section-label">Platform</span></div>
+                @* A heading with nothing this role may open under it is not shown. *@
+                @if (VisiblePlatform().Count > 0)
+                {
+                    <div class="tree-section-head"><span class="tree-section-label">Platform</span></div>
+                }
                 @foreach (SectionItem item in VisiblePlatform())
                 {
                     <button type="button" class="node leaf indent-1 @(selectedSection == item.Key && selectedServiceEnvId == null ? "selected" : "")" data-section="@item.Key" @onclick="() => SelectSection(item.Key)">
@@ -212,47 +216,54 @@ else
                    tree. The environment rows sit at indent-1 because .node-row.indent-1
                    zeroes its own padding (see the comment in the .css) so a level-1 row
                    lines up with a level-1 leaf. *@
-                <div class="tree-section-head"><span class="tree-section-label">Clusters</span></div>
-                @foreach (Data.Environment env in VisibleEnvironments())
+                @* Clusters are listed to those who may open one (Clusters: View). *@
+                @if (permissions.Allows(TenantFeature.Clusters, AccessLevel.View))
                 {
-                    List<KubernetesCluster> ecls = VisibleClustersInEnv(env);
-                    if (HasFilter && ecls.Count == 0) { continue; }
-                    string ck = $"ops:clusters:{env.Id}";
-                    bool cOpen = GroupOpen(ck);
-                    <div class="node-row indent-1">
-                        <button type="button" class="node group" @onclick="() => ToggleGroup(ck)" aria-expanded="@cOpen">
-                            <span class="caret">@(cOpen ? "▾" : "▸")</span>
-                            <i class="ico bi bi-diagram-3-fill" aria-hidden="true"></i>
-                            <span class="label">@env.Name</span>
-                            <span class="badge-count">@ecls.Count</span>
-                        </button>
-                        <button type="button" class="tree-add" title="New cluster in @env.Name" aria-label="New cluster"
-                                @onclick="() => RegisterClusterInEnv(env.Id)"><i class="bi bi-plus-lg"></i></button>
-                    </div>
-                    @if (cOpen)
+                    <div class="tree-section-head"><span class="tree-section-label">Clusters</span></div>
+                    @foreach (Data.Environment env in VisibleEnvironments())
                     {
-                        @if (ecls.Count == 0)
-                        {
-                            @if (HasFilter)
+                        List<KubernetesCluster> ecls = VisibleClustersInEnv(env);
+                        if (HasFilter && ecls.Count == 0) { continue; }
+                        string ck = $"ops:clusters:{env.Id}";
+                        bool cOpen = GroupOpen(ck);
+                        <div class="node-row indent-1">
+                            <button type="button" class="node group" @onclick="() => ToggleGroup(ck)" aria-expanded="@cOpen">
+                                <span class="caret">@(cOpen ? "▾" : "▸")</span>
+                                <i class="ico bi bi-diagram-3-fill" aria-hidden="true"></i>
+                                <span class="label">@env.Name</span>
+                                <span class="badge-count">@ecls.Count</span>
+                            </button>
+                            @if (permissions.Allows(TenantFeature.Clusters, AccessLevel.Manage))
                             {
-                                <div class="tree-empty" style="padding-left:2rem">—</div>
+                                <button type="button" class="tree-add" title="New cluster in @env.Name" aria-label="New cluster"
+                                        @onclick="() => RegisterClusterInEnv(env.Id)"><i class="bi bi-plus-lg"></i></button>
                             }
-                            else
+                        </div>
+                        @if (cOpen)
+                        {
+                            @if (ecls.Count == 0)
                             {
-                                <button type="button" class="tree-empty btn btn-link btn-sm text-decoration-none p-0" style="padding-left:2rem !important"
-                                        @onclick="() => RegisterClusterInEnv(env.Id)">
-                                    <i class="bi bi-plus-circle me-1"></i>New cluster
+                                @if (HasFilter || !permissions.Allows(TenantFeature.Clusters, AccessLevel.Manage))
+                                {
+                                    <div class="tree-empty" style="padding-left:2rem">—</div>
+                                }
+                                else
+                                {
+                                    <button type="button" class="tree-empty btn btn-link btn-sm text-decoration-none p-0" style="padding-left:2rem !important"
+                                            @onclick="() => RegisterClusterInEnv(env.Id)">
+                                        <i class="bi bi-plus-circle me-1"></i>New cluster
+                                    </button>
+                                }
+                            }
+                            @foreach (KubernetesCluster cl in ecls)
+                            {
+                                <button type="button" class="node leaf indent-2 @(selectedCluster?.Id == cl.Id ? "selected" : "")"
+                                        @onclick="() => SelectCluster(cl)">
+                                    <span class="caret"></span>
+                                    <i class="ico bi bi-hexagon-fill" aria-hidden="true"></i>
+                                    <span class="label">@cl.Name</span>
                                 </button>
                             }
-                        }
-                        @foreach (KubernetesCluster cl in ecls)
-                        {
-                            <button type="button" class="node leaf indent-2 @(selectedCluster?.Id == cl.Id ? "selected" : "")"
-                                    @onclick="() => SelectCluster(cl)">
-                                <span class="caret"></span>
-                                <i class="ico bi bi-hexagon-fill" aria-hidden="true"></i>
-                                <span class="label">@cl.Name</span>
-                            </button>
                         }
                     }
                 }
@@ -262,7 +273,10 @@ else
                    is opened for one environment (SelectEnvService), and the component
                    catalog already calls these panes "Services › …" — the code was treating
                    Services as a top-level name while the tree buried it two deep. *@
-                <div class="tree-section-head"><span class="tree-section-label">Services</span></div>
+                @if (VisibleEnvServices().Count > 0)
+                {
+                    <div class="tree-section-head"><span class="tree-section-label">Services</span></div>
+                }
                 @foreach (Data.Environment env in VisibleEnvironments())
                 {
                     List<SectionItem> esvcs = VisibleEnvServices();
@@ -295,7 +309,10 @@ else
                    /support/{tenant}, where each section asks for its own permission. *@
 
                 @* ── Operations: what an operator does to the platform ── *@
-                <div class="tree-section-head"><span class="tree-section-label">Operations</span></div>
+                @if (OperationsGroups.Any(g => VisibleGroupItems(g).Count > 0))
+                {
+                    <div class="tree-section-head"><span class="tree-section-label">Operations</span></div>
+                }
                 @foreach (TreeGroup g in OperationsGroups)
                 {
                     List<SectionItem> gi = VisibleGroupItems(g);
@@ -321,7 +338,10 @@ else
                 }
 
                 @* ── Observability: what an operator watches ── *@
-                <div class="tree-section-head"><span class="tree-section-label">Observability</span></div>
+                @if (ObservabilityGroups.Any(g => VisibleGroupItems(g).Count > 0))
+                {
+                    <div class="tree-section-head"><span class="tree-section-label">Observability</span></div>
+                }
                 @foreach (TreeGroup g in ObservabilityGroups)
                 {
                     List<SectionItem> gi = VisibleGroupItems(g);
@@ -347,7 +367,10 @@ else
                 }
 
                 @* ── Manage ── *@
-                <div class="tree-section-head"><span class="tree-section-label">Manage</span></div>
+                @if (VisibleManage().Count > 0)
+                {
+                    <div class="tree-section-head"><span class="tree-section-label">Manage</span></div>
+                }
                 @foreach (SectionItem item in VisibleManage())
                 {
                     <button type="button" class="node leaf indent-1 @(selectedSection == item.Key ? "selected" : "")" data-section="@item.Key" @onclick="() => SelectSection(item.Key)">

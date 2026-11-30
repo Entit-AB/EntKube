@@ -47,11 +47,21 @@ having an entry.
 | Virtual machines | virtual machines, and their console (Edit) |
 | API tokens | API tokens |
 | JIT cluster access | JIT access (Manage approves) |
+| Audit Log | none yet — the roles page says "not checked yet" |
+
+A cluster's page and an app's page open with Clusters: View and Apps: View, but their **tabs**
+belong to their own subjects, and ask for those: a cluster's VPN and networking tabs need VPN, its
+workloads Deployments, its logs and monitoring Monitoring, its policies Governance; an app's Vault
+tab needs Secrets & certificates, its Databases tab Databases, and so on
+(`TenantSections.ClusterTabs`, `TenantSections.AppTabs`). Showing a database password on an app's
+page needs Secrets & certificates: View. The Environments section asks Clusters: View before it
+shows a cluster's page or its CA trust, and Governance: View before its policies. In the customer
+portal, which renders an app's page for the customer's own people, the portal's own roles decide.
 
 Beyond the page:
 
 - **API tokens** carry no more than their minter holds. Each scope needs the permission that does
-  the same on the page: `fleet:read` Clusters: View, `apps:read` Apps: View, `apps:write`
+  the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs), `apps:read` Apps: View, `apps:write`
   Deployments: Edit, `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
@@ -70,8 +80,8 @@ members can do everything they could before; administrators tighten afterwards.
 |---|---|---|
 | 1 | support and customer permissions enforced | the most on every new support and customer permission |
 | 2 | knowledge-base categories and deleting moved to Manage | Knowledge base: Edit raised to Manage |
-| 3 | the platform's sections enforced | the most on every platform permission (all but JIT approval) |
+| 3 | the platform's sections enforced | the most on every platform permission but JIT access, which is raised to at least View (approving stays Manage) |
 
 A new tenant starts with three roles: **Administrator** (everything), **Member** (works the
 platform, support and customers; Cost: View; no API tokens, portal access or JIT approval) and
-**Viewer** (views; no secrets, API tokens or support tools).
+**Viewer** (views, including the JIT queue; no secrets, API tokens or support tools).

@@ -110,8 +110,9 @@ public static class PermissionCatalog
     // The platform rows were all stored with the same three levels long before anything read
     // them; they keep all three so that a level already saved still shows as itself. Their pages
     // are checked; the changes made on them are checked area by area as that work lands.
-    private static FeaturePermission Platform(TenantFeature feature, string label, string icon, string things) =>
-        new(feature, PermissionArea.Platform, label, icon, PermissionEnforcement.Sections, new Dictionary<AccessLevel, string>
+    private static FeaturePermission Platform(
+        TenantFeature feature, string label, string icon, string things, PermissionEnforcement enforcement = PermissionEnforcement.Sections) =>
+        new(feature, PermissionArea.Platform, label, icon, enforcement, new Dictionary<AccessLevel, string>
         {
             [AccessLevel.View] = $"See {things}",
             [AccessLevel.Edit] = $"Change {things}",
@@ -140,7 +141,8 @@ public static class PermissionCatalog
         Platform(TenantFeature.Cache, "Cache", "bi-lightning", "caches"),
         Platform(TenantFeature.VPN, "VPN", "bi-shield-shaded", "VPN tunnels"),
         Platform(TenantFeature.Monitoring, "Monitoring", "bi-activity", "monitoring"),
-        Platform(TenantFeature.Audit, "Audit Log", "bi-journal-text", "the audit log"),
+        // No page of the tenant's shows the audit log yet, so nothing checks this row.
+        Platform(TenantFeature.Audit, "Audit Log", "bi-journal-text", "the audit log", PermissionEnforcement.None),
         Platform(TenantFeature.Secrets, "Secrets & certificates", "bi-safe2", "secrets, certificates and their expiry"),
         Platform(TenantFeature.Alerting, "Alerting", "bi-bell", "alerts, alert rules, routing, notifications and maintenance windows"),
         Platform(TenantFeature.Cost, "Cost", "bi-cash-coin", "cost, chargeback and rates"),
@@ -299,8 +301,8 @@ public static class PermissionCatalog
             or TenantFeature.Incidents or TenantFeature.Customers => AccessLevel.Edit,
         TenantFeature.SupportReporting or TenantFeature.SupportRoster or TenantFeature.SupportChannels
             or TenantFeature.ServiceLevels or TenantFeature.CustomerAgreements => AccessLevel.View,
-        TenantFeature.CustomerPortalAccess or TenantFeature.JitAccess or TenantFeature.ApiTokens => AccessLevel.None,
-        TenantFeature.Cost => AccessLevel.View,
+        TenantFeature.CustomerPortalAccess or TenantFeature.ApiTokens => AccessLevel.None,
+        TenantFeature.Cost or TenantFeature.JitAccess => AccessLevel.View,
         _ => AccessLevel.Edit,
     };
 
@@ -312,7 +314,7 @@ public static class PermissionCatalog
             or TenantFeature.Incidents or TenantFeature.Customers => AccessLevel.View,
         TenantFeature.SupportTools or TenantFeature.SupportRoster or TenantFeature.SupportChannels
             or TenantFeature.ServiceLevels or TenantFeature.CustomerAgreements
-            or TenantFeature.CustomerPortalAccess or TenantFeature.JitAccess
+            or TenantFeature.CustomerPortalAccess
             or TenantFeature.Secrets or TenantFeature.ApiTokens => AccessLevel.None,
         _ => AccessLevel.View,
     };

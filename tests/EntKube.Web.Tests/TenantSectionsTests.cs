@@ -91,4 +91,109 @@ public class TenantSectionsTests
         TenantSections.OpensFor("vault", viewer).Should().BeFalse();
         TenantSections.OpensFor("no-such-section", EffectivePermissions.Everything).Should().BeFalse("an unknown key opens for nobody");
     }
+
+    // ───────────────────────────── Tabs inside a cluster's and an app's page ─────────────────────────────
+
+    private static string Source(string file)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, $"../../../../../src/EntKube.Web/Components/Pages/Tenants/{file}");
+        File.Exists(path).Should().BeTrue(path);
+        return File.ReadAllText(path);
+    }
+
+    private static HashSet<string> TabKeys(string source) =>
+        [.. Regex.Matches(source, """section = "([a-z-]+)"|section == "([a-z-]+)"\)""").Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value)];
+
+    /// <summary>
+    /// A cluster's page and an app's page are opened by one permission each, but their tabs belong
+    /// to others — a cluster's VPN tab is the VPN's, an app's Vault tab the secrets'. Every tab the
+    /// page has must name its permission, or it opens to anybody who may open the page.
+    /// </summary>
+    [Fact]
+    public void Every_tab_of_a_clusters_page_names_its_permission()
+    {
+        HashSet<string> tabs = TabKeys(Source("ClusterDetail.razor"));
+
+        tabs.Should().HaveCountGreaterThan(8, "the pattern must still fit the cluster page");
+        tabs.Where(t => !TenantSections.ClusterTabs.ContainsKey(t)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Every_tab_of_an_apps_page_names_its_permission()
+    {
+        HashSet<string> tabs = TabKeys(Source("AppEnvironmentDetail.razor"));
+
+        tabs.Should().HaveCountGreaterThan(12, "the pattern must still fit the app page");
+        tabs.Where(t => !TenantSections.AppTabs.ContainsKey(t)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("networking", TenantFeature.VPN)]
+    [InlineData("vpn", TenantFeature.VPN)]
+    [InlineData("workloads", TenantFeature.Deployments)]
+    [InlineData("logs", TenantFeature.Monitoring)]
+    [InlineData("policies", TenantFeature.Governance)]
+    [InlineData("nodes", TenantFeature.Clusters)]
+    public void A_clusters_tab_belongs_to_its_subjects_permission(string tab, TenantFeature feature)
+    {
+        TenantSections.ClusterTabs[tab].Should().Be(feature);
+    }
+
+    [Theory]
+    [InlineData("vault", TenantFeature.Secrets)]
+    [InlineData("databases", TenantFeature.Databases)]
+    [InlineData("governance", TenantFeature.Governance)]
+    [InlineData("git-access", TenantFeature.GitRepositories)]
+    [InlineData("deployments", TenantFeature.Deployments)]
+    public void An_apps_tab_belongs_to_its_subjects_permission(string tab, TenantFeature feature)
+    {
+        TenantSections.AppTabs[tab].Should().Be(feature);
+    }
+
+    [Fact]
+    public void A_tab_opens_only_with_its_permission_and_an_unknown_tab_never()
+    {
+        EffectivePermissions clusters = EffectivePermissions.Granting(new Dictionary<TenantFeature, AccessLevel> { [TenantFeature.Clusters] = AccessLevel.View });
+
+        TenantSections.TabOpens(TenantSections.ClusterTabs, "nodes", clusters).Should().BeTrue();
+        TenantSections.TabOpens(TenantSections.ClusterTabs, "networking", clusters).Should().BeFalse();
+        TenantSections.TabOpens(TenantSections.ClusterTabs, "no-such-tab", EffectivePermissions.Everything).Should().BeFalse();
+        TenantSections.TabOpens(TenantSections.ClusterTabs, "nodes", null).Should().BeFalse("handed nothing, nothing opens");
+    }
+
+    /// <summary>
+    /// The pages render their tabs behind the map. Rendering either needs some twenty services, so
+    /// this checks the guard is there: the content is gated on the tab, and the tab buttons too.
+    /// </summary>
+    [Theory]
+    [InlineData("ClusterDetail.razor", "TenantSections.ClusterTabs", @"@if \(!TenantSections\.TabOpens\(TenantSections\.ClusterTabs, section, Permissions\)\)\s*\{\s*<div class=""alert alert-warning"" data-test=""cluster-tab-refused"">")]
+    [InlineData("AppEnvironmentDetail.razor", "TenantSections.AppTabs", @"@if \(!TabOpens\(section\)\)\s*\{\s*<div class=""alert alert-warning"" data-test=""app-tab-refused"">")]
+    public void Each_page_asks_the_map_before_showing_a_tab(string file, string map, string contentGate)
+    {
+        string source = Source(file);
+
+        // The tab's content sits behind a refusal when the tab is not this person's, and the map
+        // is what decides (the app page's helper also lets the portal's roles decide in portal mode).
+        source.Should().Contain($"TenantSections.TabOpens({map}");
+        source.Should().MatchRegex(contentGate);
+        Regex.Matches(source, @"TabOpens\(""[a-z-]+""\)").Count.Should().BeGreaterThan(7, "each tab button asks too");
+    }
+
+    /// <summary>The Environments section embeds a cluster's page; it asks what the tenant page's cluster pane asks.</summary>
+    [Fact]
+    public void The_environments_section_opens_a_clusters_page_only_with_Clusters_View()
+    {
+        string source = Source("EnvironmentTab.razor");
+
+        source.Should().MatchRegex(@"Held\.Allows\(TenantFeature\.Clusters, AccessLevel\.View\)\)\s*\{\s*<ClusterDetail",
+            "the embedded cluster page is behind Clusters: View");
+        source.Should().MatchRegex(@"Held\.Allows\(TenantFeature\.Governance, AccessLevel\.View\)\)\s*\{\s*<TenantKyvernoPoliciesTab",
+            "the environment's policies are behind Governance: View");
+    }
+
+    [Fact]
+    public void Audit_has_no_page_yet_and_says_so()
+    {
+        PermissionCatalog.Describe(TenantFeature.Audit).Enforcement.Should().Be(PermissionEnforcement.None);
+    }
 }

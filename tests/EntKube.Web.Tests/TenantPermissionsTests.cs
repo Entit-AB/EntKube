@@ -350,7 +350,9 @@ public class TenantPermissionsTests : IDisposable
         }
 
         Stored(preEnforcement).Should().Contain(TenantFeature.SupportTickets, AccessLevel.Edit, "nothing outside the platform is touched");
-        Stored(preEnforcement).Should().NotContainKey(TenantFeature.JitAccess, "JIT approval was always checked, and is not handed out");
+        // JIT approval (Manage) was always checked and is not handed out; seeing the queue was
+        // open to every member, so that much is kept.
+        Stored(preEnforcement).Should().Contain(TenantFeature.JitAccess, AccessLevel.View);
     }
 
     [Fact]
@@ -372,6 +374,7 @@ public class TenantPermissionsTests : IDisposable
         byName["Member"].Should().Contain(TenantFeature.Clusters, AccessLevel.Edit);
         byName["Member"].Should().Contain(TenantFeature.Cost, AccessLevel.View);
         byName["Member"].Should().NotContainKey(TenantFeature.ApiTokens);
+        byName["Member"].Should().Contain(TenantFeature.JitAccess, AccessLevel.View, "the queue is seen, approving is Manage");
         byName["Viewer"].Should().Contain(TenantFeature.Databases, AccessLevel.View);
         byName["Viewer"].Should().NotContainKey(TenantFeature.Secrets, "a viewer is not shown the vault");
         byName["Viewer"].Should().NotContainKey(TenantFeature.ApiTokens);

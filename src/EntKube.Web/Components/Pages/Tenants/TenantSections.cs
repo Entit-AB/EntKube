@@ -97,6 +97,53 @@ public static class TenantSections
     /// <summary>What opens a cluster's page (<c>?cluster=</c>).</summary>
     public static TenantSectionPermission Cluster { get; } = Sees(TenantFeature.Clusters);
 
+    /// <summary>
+    /// The tabs of a cluster's page, and the permission each belongs to. Opening the page needs
+    /// Clusters: View; its tabs are other subjects' — its VPN tab is the VPN's, its logs Monitoring's.
+    /// </summary>
+    public static IReadOnlyDictionary<string, TenantFeature> ClusterTabs { get; } = new Dictionary<string, TenantFeature>
+    {
+        ["monitoring"] = TenantFeature.Monitoring,
+        ["logs"] = TenantFeature.Monitoring,
+        ["nodes"] = TenantFeature.Clusters,
+        ["components"] = TenantFeature.Clusters,
+        ["bootstrap"] = TenantFeature.Clusters,
+        ["catrust"] = TenantFeature.Clusters,
+        ["workloads"] = TenantFeature.Deployments,
+        ["vpn"] = TenantFeature.VPN,
+        ["networking"] = TenantFeature.VPN,
+        ["policies"] = TenantFeature.Governance,
+    };
+
+    /// <summary>
+    /// The tabs of an app's page (per environment), and the permission each belongs to. Opening
+    /// the page needs Apps: View; its Vault tab is the secrets', its Databases tab the databases'.
+    /// </summary>
+    public static IReadOnlyDictionary<string, TenantFeature> AppTabs { get; } = new Dictionary<string, TenantFeature>
+    {
+        ["deployments"] = TenantFeature.Deployments,
+        ["resources"] = TenantFeature.Deployments,
+        ["autoscaling"] = TenantFeature.Deployments,
+        ["metrics"] = TenantFeature.Monitoring,
+        ["governance"] = TenantFeature.Governance,
+        ["connectivity"] = TenantFeature.Governance,
+        ["external-access"] = TenantFeature.Apps,
+        ["git-access"] = TenantFeature.GitRepositories,
+        ["vault"] = TenantFeature.Secrets,
+        ["registries"] = TenantFeature.ContainerRegistry,
+        ["databases"] = TenantFeature.Databases,
+        ["messaging"] = TenantFeature.Messaging,
+        ["cache"] = TenantFeature.Cache,
+        ["storage"] = TenantFeature.Storage,
+        ["identity"] = TenantFeature.Keycloak,
+        ["vpn"] = TenantFeature.VPN,
+    };
+
+    /// <summary>Whether a tab of a page opens for this person. An unknown tab, or nothing handed down, opens nothing.</summary>
+    public static bool TabOpens(IReadOnlyDictionary<string, TenantFeature> tabs, string? tab, EffectivePermissions? permissions) =>
+        tab is not null && tabs.TryGetValue(tab, out TenantFeature feature)
+        && (permissions ?? EffectivePermissions.Nothing).Allows(feature, AccessLevel.View);
+
     /// <summary>The permission a section asks for, or null if the tenant page has no such section.</summary>
     public static TenantSectionPermission? Find(string? key) =>
         key is not null && All.TryGetValue(key, out TenantSectionPermission? needs) ? needs : null;
