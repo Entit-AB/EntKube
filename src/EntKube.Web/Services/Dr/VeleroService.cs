@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using EntKube.Web.Data;
 using ICatalogApi = EntKube.Contracts.Catalog.ICatalogApi;
 using InstalledComponent = EntKube.Contracts.Catalog.InstalledComponent;
@@ -450,6 +451,20 @@ public class VeleroService(
         _ => VeleroPhase.Unknown,
     };
 
+    /// <summary>What a schedule's name may be, in the words the page shows when one is not.</summary>
+    public const string ScheduleNameRule =
+        "A schedule name is lower-case letters, digits and hyphens, starts and ends with a letter or digit, and is at most 63 characters.";
+
+    // A Kubernetes object name (RFC 1123 label). \z rather than $, because $ also matches just
+    // before a trailing line break, and a line break is exactly what must not get through.
+    private static readonly Regex ScheduleNameShape = new(@"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Whether a schedule name is one Kubernetes accepts as it is, so that what is written into
+    /// the manifest is read back as the very same name.
+    /// </summary>
+    public static bool IsScheduleName(string? name) => name is not null && ScheduleNameShape.IsMatch(name);
+
     /// <summary>
     /// Builds a Velero Schedule manifest.
     ///
@@ -461,6 +476,15 @@ public class VeleroService(
         string name, string cron, int retentionDays,
         IReadOnlyList<string>? includedNamespaces, bool snapshotVolumes, string? storageLocation)
     {
+        // The name goes into the manifest exactly as it was given. Anything other than a name
+        // Kubernetes itself accepts could be read by YAML as a different name — quoted, cut short
+        // by a comment, or spilling onto a line of its own — and the schedule applied would then
+        // not be the one the person asked for, or the one the page checked before applying it.
+        if (!IsScheduleName(name))
+        {
+            throw new ArgumentException(ScheduleNameRule, nameof(name));
+        }
+
         System.Text.StringBuilder yaml = new();
         yaml.Append("apiVersion: velero.io/v1\n");
         yaml.Append("kind: Schedule\n");

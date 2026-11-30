@@ -316,9 +316,21 @@
             return;
         }
 
-        // But Velero applies a schedule by name, so a name that already exists REPLACES that
-        // schedule — and a shorter retention then ages its existing backups out. Replacing one is
-        // the top level. Someone who holds that level need not wait for the cluster to be asked.
+        // The name is written into the schedule just as it was typed. A name that is not one
+        // Kubernetes accepts — quoted, followed by a comment, spread over two lines — could be read
+        // as the name of a schedule that already exists, slipping past the check below. Only a
+        // plain Kubernetes name goes any further, so the name checked is the name applied.
+        if (!VeleroService.IsScheduleName(form.Name))
+        {
+            messageOk = false;
+            message = VeleroService.ScheduleNameRule;
+            return;
+        }
+
+        // Adding is day-to-day, but Velero applies a schedule by name, so a name that already
+        // exists REPLACES that schedule — and a shorter retention then ages its existing backups
+        // out. Replacing one is the top level. Someone who holds that level need not wait for the
+        // cluster to be asked.
         bool mayReplace = Permissions?.Allows(TenantFeature.Backups, AccessLevel.Manage) ?? false;
 
         if (!mayReplace && await ScheduleExistsAsync(status.ClusterId, form.Name)

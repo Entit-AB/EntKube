@@ -188,6 +188,55 @@ public class DisasterRecoveryTests
             .Should().Contain("ttl: 24h0m0s");
     }
 
+    // ── Schedule names ──
+
+    /// <summary>
+    /// The name is written into the manifest as it was typed. A name YAML reads as something else —
+    /// quoted, followed by a comment, with a line break — would apply a schedule under a name the
+    /// person never typed: one that already exists, which replacing needs the top level to do.
+    /// Only a name Kubernetes itself accepts reaches the manifest.
+    /// </summary>
+    [Theory]
+    [InlineData("\"daily\"")]
+    [InlineData("'daily'")]
+    [InlineData("daily # a new one")]
+    [InlineData("daily\n")]
+    [InlineData("daily\n  namespace: kube-system")]
+    [InlineData(" daily")]
+    [InlineData("Daily")]
+    [InlineData("-daily")]
+    [InlineData("daily-")]
+    [InlineData("daily.backup")]
+    [InlineData("")]
+    public void A_schedule_name_Kubernetes_would_not_accept_never_reaches_the_manifest(string name)
+    {
+        VeleroService.IsScheduleName(name).Should().BeFalse();
+
+        Action build = () => VeleroService.BuildScheduleManifest(name, "0 2 * * *", 30, null, true, null);
+
+        build.Should().Throw<ArgumentException>().WithMessage("A schedule name is lower-case letters*");
+    }
+
+    [Fact]
+    public void A_schedule_name_is_at_most_sixty_three_characters()
+    {
+        VeleroService.IsScheduleName(new string('a', 63)).Should().BeTrue();
+        VeleroService.IsScheduleName(new string('a', 64)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("daily")]
+    [InlineData("d")]
+    [InlineData("nightly-2")]
+    [InlineData("0-weekly")]
+    public void A_kubernetes_name_is_written_as_the_schedule_s_name(string name)
+    {
+        VeleroService.IsScheduleName(name).Should().BeTrue();
+
+        VeleroService.BuildScheduleManifest(name, "0 2 * * *", 30, null, true, null)
+            .Should().Contain($"  name: {name}\n");
+    }
+
     // ── Readiness judgement ──
 
     private static ClusterDrStatus Status(

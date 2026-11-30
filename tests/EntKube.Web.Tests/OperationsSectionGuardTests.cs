@@ -102,6 +102,7 @@ public class OperationsSectionGuardTests : BunitContext, IDisposable
         Services.AddSingleton(new DashboardService(factory));
         Services.AddSingleton(rules);
         Services.AddSingleton(new SyntheticCheckService(factory, rules, config));
+        Services.AddSingleton(new SloService(factory, rules));
         JSInterop.Mode = JSRuntimeMode.Loose;
     }
 
@@ -541,6 +542,88 @@ public class OperationsSectionGuardTests : BunitContext, IDisposable
         page.WaitForAssertion(() => page.Markup.Should().Contain("home"));
 
         page.Find("input[aria-label=Enabled]").HasAttribute("disabled").Should().BeTrue();
+    }
+
+    // ───────────────────────────── Service level objectives ─────────────────────────────
+
+    private Guid StoreObjectiveWithMeasuredDays()
+    {
+        Guid id = Guid.NewGuid();
+        db.ServiceLevelObjectives.Add(new ServiceLevelObjective
+        {
+            Id = id,
+            TenantId = tenantId,
+            Name = "checkout",
+            Kind = SloKind.ServiceAvailability,
+            TargetPercent = 99.9,
+            WindowDays = 30,
+            ClusterId = clusterId,
+            Service = "checkout",
+        });
+        db.SloDailyTallies.Add(new SloDailyTally
+        {
+            SloId = id,
+            Day = DateOnly.FromDateTime(DateTime.UtcNow),
+            Good = 10,
+            Total = 10,
+            ComputedAt = DateTime.UtcNow,
+        });
+        db.SaveChanges();
+
+        return id;
+    }
+
+    [Fact]
+    public async Task Pointing_an_objective_at_another_service_is_not_editing_it()
+    {
+        // Saving an objective against another service forgets every day it has measured, and the
+        // raw data behind those days is gone: someone who may only change settings is refused.
+        permissions = Holding((TenantFeature.Monitoring, AccessLevel.Edit));
+        Guid id = StoreObjectiveWithMeasuredDays();
+
+        IRenderedComponent<ServiceLevelObjectives> page = Render<ServiceLevelObjectives>(p => p.Add(c => c.TenantId, tenantId));
+        page.WaitForAssertion(() => page.Markup.Should().Contain("checkout availability"));
+        await ClickAsync(page, "Edit");
+        page.Find("#slo-service").Change("payments");
+        await ClickAsync(page, "Save");
+
+        page.WaitForAssertion(() => WasToldItNeeds(TenantFeature.Monitoring, AccessLevel.Manage).Should().BeTrue());
+        db.ServiceLevelObjectives.AsNoTracking().Single(s => s.Id == id).Service.Should().Be("checkout");
+        db.SloDailyTallies.AsNoTracking().Count(t => t.SloId == id).Should().Be(1, "a refused save must keep the measured days");
+    }
+
+    [Fact]
+    public async Task Renaming_an_objective_keeps_its_measured_days_and_is_day_to_day()
+    {
+        permissions = Holding((TenantFeature.Monitoring, AccessLevel.Edit));
+        Guid id = StoreObjectiveWithMeasuredDays();
+
+        IRenderedComponent<ServiceLevelObjectives> page = Render<ServiceLevelObjectives>(p => p.Add(c => c.TenantId, tenantId));
+        page.WaitForAssertion(() => page.Markup.Should().Contain("checkout availability"));
+        await ClickAsync(page, "Edit");
+        page.Find("#slo-name").Change("checkout promise");
+        await ClickAsync(page, "Save");
+
+        page.WaitForAssertion(() => db.ServiceLevelObjectives.AsNoTracking().Single(s => s.Id == id).Name.Should().Be("checkout promise"));
+        toasts.Toasts.Should().BeEmpty();
+        db.SloDailyTallies.AsNoTracking().Count(t => t.SloId == id).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Someone_who_holds_the_top_level_may_point_an_objective_at_another_service()
+    {
+        permissions = Holding((TenantFeature.Monitoring, AccessLevel.Manage));
+        Guid id = StoreObjectiveWithMeasuredDays();
+
+        IRenderedComponent<ServiceLevelObjectives> page = Render<ServiceLevelObjectives>(p => p.Add(c => c.TenantId, tenantId));
+        page.WaitForAssertion(() => page.Markup.Should().Contain("checkout availability"));
+        await ClickAsync(page, "Edit");
+        page.Find("#slo-service").Change("payments");
+        await ClickAsync(page, "Save");
+
+        page.WaitForAssertion(() => db.ServiceLevelObjectives.AsNoTracking().Single(s => s.Id == id).Service.Should().Be("payments"));
+        toasts.Toasts.Should().BeEmpty();
+        db.SloDailyTallies.AsNoTracking().Count(t => t.SloId == id).Should().Be(0, "those days measured another service");
     }
 
     // ───────────────────────────── Dashboards ─────────────────────────────

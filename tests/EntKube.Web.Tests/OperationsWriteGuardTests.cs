@@ -67,6 +67,10 @@ public class OperationsWriteGuardTests
         // own, and removing one resolves that rule's open incidents — but the rule is the check's
         // or the objective's, so their own Monitoring level decides. Bringing one into being or
         // taking it away is the top level; changing or pausing an existing one is day-to-day.
+        // Except that pointing an existing objective at something else to measure — another kind,
+        // check, service, cluster or latency threshold — forgets every day it has measured, and
+        // the raw data those days came from is gone: that save is the top level too
+        // (OperationsSectionGuardTests holds it, since the table cannot tell the two saves apart).
         new("Tenants/SyntheticChecks.razor", "SaveAsync", TenantFeature.Monitoring, AccessLevel.Manage),
         new("Tenants/SyntheticChecks.razor", "SaveAsync", TenantFeature.Monitoring, AccessLevel.Edit),
         new("Tenants/SyntheticChecks.razor", "ToggleAsync", TenantFeature.Monitoring, AccessLevel.Edit),
@@ -147,7 +151,9 @@ public class OperationsWriteGuardTests
 
         // Taking a backup now, or adding a schedule, protects more. Replacing a schedule that
         // already exists can shorten its retention so existing backups age out, and deleting one
-        // stops protection: both are the top level.
+        // stops protection: both are the top level. A schedule name must be a plain Kubernetes
+        // name before it is checked, so YAML cannot read it as an existing schedule's name
+        // (DisasterRecoveryTests holds that).
         new("Tenants/DisasterRecoveryTab.razor", "BackupNowAsync", TenantFeature.Backups, AccessLevel.Edit),
         new("Tenants/DisasterRecoveryTab.razor", "SaveScheduleAsync", TenantFeature.Backups, AccessLevel.Edit),
         new("Tenants/DisasterRecoveryTab.razor", "SaveScheduleAsync", TenantFeature.Backups, AccessLevel.Manage),

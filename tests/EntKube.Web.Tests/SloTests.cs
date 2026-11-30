@@ -165,6 +165,7 @@ public sealed class SloServiceTests : IDisposable
     private readonly Guid strangerId = Guid.NewGuid();
     private readonly Guid clusterId = Guid.NewGuid();
     private readonly Guid strangerClusterId = Guid.NewGuid();
+    private readonly Guid secondClusterId = Guid.NewGuid();
     private readonly Guid checkId = Guid.NewGuid();
     private readonly Guid strangerCheckId = Guid.NewGuid();
     private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -186,6 +187,7 @@ public sealed class SloServiceTests : IDisposable
             db.SaveChanges();
             db.KubernetesClusters.AddRange(
                 new KubernetesCluster { Id = clusterId, TenantId = tenantId, EnvironmentId = env, Name = "c", ApiServerUrl = "https://a" },
+                new KubernetesCluster { Id = secondClusterId, TenantId = tenantId, EnvironmentId = env, Name = "c2", ApiServerUrl = "https://a2" },
                 new KubernetesCluster { Id = strangerClusterId, TenantId = strangerId, EnvironmentId = strangerEnv, Name = "d", ApiServerUrl = "https://b" });
             db.SyntheticChecks.AddRange(
                 new SyntheticCheck { Id = checkId, TenantId = tenantId, ClusterId = clusterId, Name = "home", Url = "https://8.8.8.8/" },
@@ -298,6 +300,68 @@ public sealed class SloServiceTests : IDisposable
         await service.SaveAsync(tenantId, slo);
         (await service.ComputedDaysAsync(slo.Id)).Should().BeEmpty("those days measured another service");
     }
+
+    /// <summary>
+    /// The page asks this before it saves, to know whether the save is a change of settings or the
+    /// loss of every measured day — which needs a higher level. It must give the same answer the
+    /// save itself acts on, or a save that forgets the history would pass as a rename.
+    /// </summary>
+    [Fact]
+    public async Task The_page_is_told_beforehand_whether_a_save_would_forget_the_measured_days()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+        await service.SetTallyAsync(tenantId, slo.Id, Today, 10, 10);
+
+        slo.Name = "renamed";
+        slo.TargetPercent = 99.5;
+        slo.AlertAtBudgetSpentPercent = null;
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, slo)).Should().BeFalse("only how it is judged changed");
+
+        slo.Service = "payments";
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, slo)).Should().BeTrue("another service is something else to measure");
+        (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle("asking forgets nothing");
+
+        await service.SaveAsync(tenantId, slo);
+        (await service.ComputedDaysAsync(slo.Id)).Should().BeEmpty("the save acts on the same answer");
+    }
+
+    [Fact]
+    public async Task Any_change_to_what_is_measured_would_forget_the_measured_days()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+
+        ServiceLevelObjective otherKind = Copy(slo);
+        otherKind.Kind = SloKind.ServiceLatency;
+        otherKind.LatencyThresholdMs = 300;
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, otherKind)).Should().BeTrue();
+
+        ServiceLevelObjective otherCluster = Copy(slo);
+        otherCluster.ClusterId = secondClusterId;
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, otherCluster)).Should().BeTrue();
+
+        ServiceLevelObjective otherCheck = Copy(slo);
+        otherCheck.CheckId = checkId;
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, otherCheck)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_new_objective_or_another_tenant_s_has_no_measured_days_to_forget()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+
+        ServiceLevelObjective fresh = Availability("fresh");
+        (await service.WouldForgetMeasuredDaysAsync(tenantId, fresh)).Should().BeFalse();
+
+        slo.Service = "payments";
+        (await service.WouldForgetMeasuredDaysAsync(strangerId, slo)).Should().BeFalse("the stranger's save would be refused as no longer existing");
+    }
+
+    private static ServiceLevelObjective Copy(ServiceLevelObjective s) => new()
+    {
+        Id = s.Id, Name = s.Name, Kind = s.Kind, TargetPercent = s.TargetPercent, WindowDays = s.WindowDays,
+        CheckId = s.CheckId, ClusterId = s.ClusterId, Service = s.Service, LatencyThresholdMs = s.LatencyThresholdMs,
+        AlertAtBudgetSpentPercent = s.AlertAtBudgetSpentPercent, Severity = s.Severity,
+    };
 
     [Fact]
     public async Task Deleting_takes_the_rule_and_the_tallies()

@@ -210,17 +210,28 @@ else if (rows.Count > 0)
             return;
         }
 
+        // The check list holds the chosen check as text. It is read into the objective first, so
+        // the question below and the save both see the check the person actually chose. This only
+        // copies what the list already shows; nothing on screen changes.
+        editing.CheckId = Guid.TryParse(checkIdStr, out Guid checkId) ? checkId : null;
+
         // A new objective starts measuring a service against a promise, and may bring an alert
         // rule with it: bringing one into being is the top level. Changing an existing one —
-        // including adding or clearing its alert, which is the objective's own rule — is day-to-day.
-        if (editing.Id == Guid.Empty
+        // its name, target, window, or adding or clearing its alert, which is the objective's own
+        // rule — is day-to-day. But pointing an existing objective at something else to measure
+        // (another kind, check, service, cluster or latency threshold) makes it forget every day
+        // it has measured, and the raw data those days were counted from is long gone: that
+        // takes the top level too.
+        bool isNew = editing.Id == Guid.Empty;
+        bool changesWhatIsMeasured = !isNew && await Slos.WouldForgetMeasuredDaysAsync(TenantId, editing);
+
+        if ((isNew || changesWhatIsMeasured)
             ? PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts)
             : PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
         {
             return;
         }
 
-        editing.CheckId = Guid.TryParse(checkIdStr, out Guid checkId) ? checkId : null;
         problem = await Slos.SaveAsync(TenantId, editing);
 
         if (problem is null)
