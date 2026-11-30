@@ -5,6 +5,7 @@
 @inject TelemetryAlertRuleService Rules
 @inject RumSiteService RumSites
 @inject IDbContextFactory<TelemetryDbContext> DbFactory
+@inject ToastService Toasts
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
@@ -155,6 +156,7 @@ else if (rules.Count > 0)
                         <td>
                             <div class="form-check form-switch mb-0">
                                 <input class="form-check-input" type="checkbox" checked="@r.IsEnabled"
+                                       disabled="@(!(Permissions?.Allows(TenantFeature.Alerting, AccessLevel.Edit) ?? false))"
                                        @onchange="e => ToggleAsync(r, (bool)e.Value!)" />
                             </div>
                         </td>
@@ -171,6 +173,10 @@ else if (rules.Count > 0)
 
 @code {
     [Parameter] public required Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private List<TelemetryAlertRule> rules = [];
     private List<ClusterOption> clusters = [];
@@ -208,7 +214,18 @@ else if (rules.Count > 0)
 
     private async Task SaveAsync()
     {
-        if (editing is null) return;
+        if (editing is null)
+        {
+            return;
+        }
+
+        // An alert rule tunes what raises an incident. Adding or changing one carries the same
+        // weight as a silence: day-to-day alerting work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         editing.TenantId = TenantId;
         if (IsRum)
         {
@@ -228,12 +245,25 @@ else if (rules.Count > 0)
 
     private async Task ToggleAsync(TelemetryAlertRule r, bool enabled)
     {
+        // Pausing a rule is day-to-day. The switch is disabled below this level too, because a
+        // refused change would otherwise leave it showing the wrong state.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Rules.SetEnabledAsync(TenantId, r.Id, enabled);
         await Reload();
     }
 
     private async Task DeleteAsync(TelemetryAlertRule r)
     {
+        // Removing a rule resolves its open incidents but loses no telemetry: day-to-day.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Rules.DeleteAsync(TenantId, r.Id);
         await Reload();
     }

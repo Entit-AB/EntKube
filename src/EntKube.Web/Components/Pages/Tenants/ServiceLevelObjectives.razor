@@ -4,6 +4,7 @@
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<TelemetryDbContext> DbFactory
 @inject SloService Slos
+@inject ToastService Toasts
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
@@ -157,6 +158,10 @@ else if (rows.Count > 0)
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private static readonly System.Globalization.CultureInfo Invariant = System.Globalization.CultureInfo.InvariantCulture;
 
     private List<SloRow> rows = [];
@@ -200,7 +205,20 @@ else if (rows.Count > 0)
 
     private async Task SaveAsync()
     {
-        if (editing is null) return;
+        if (editing is null)
+        {
+            return;
+        }
+
+        // A new objective starts measuring a service against a promise, and may bring an alert
+        // rule with it: bringing one into being is the top level. Changing an existing one —
+        // including adding or clearing its alert, which is the objective's own rule — is day-to-day.
+        if (editing.Id == Guid.Empty
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
 
         editing.CheckId = Guid.TryParse(checkIdStr, out Guid checkId) ? checkId : null;
         problem = await Slos.SaveAsync(TenantId, editing);
@@ -214,6 +232,12 @@ else if (rows.Count > 0)
 
     private async Task DeleteAsync(ServiceLevelObjective s)
     {
+        // Deleting an objective takes away its history of measured days and its alert rule: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await Slos.DeleteAsync(TenantId, s.Id);
         await ReloadAsync();
     }

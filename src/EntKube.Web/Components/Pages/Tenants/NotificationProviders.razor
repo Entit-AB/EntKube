@@ -238,6 +238,13 @@ else
         finally { confirmBusy = false; pendingConfirm = null; }
     }
 
+    // What the person is told when a saved secret would have to travel somewhere new.
+    private const string SmtpPasswordNeeded =
+        "The host, port, username or SSL setting differs from what is saved, so the saved password is not sent there. Please type the password to use these settings.";
+
+    private const string GraphSecretNeeded =
+        "The directory or client id differs from what is saved, so the saved secret is not sent there. Please type the client secret to use these settings.";
+
     // SMTP state
     private NotificationProviderConfig? smtpConfig;
     private string smtpHost = "";
@@ -263,6 +270,13 @@ else
     private string? teamsSuccess;
 
     [Parameter] public required Guid TenantId { get; set; }
+
+
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
@@ -304,6 +318,13 @@ else
 
     private async Task SaveSmtp()
     {
+        // Changing the mail server the tenant's channels send through is day-to-day: the stored
+        // password is only ever kept for the server it was saved for (below).
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         smtpError = null;
         smtpSuccess = null;
         if (string.IsNullOrWhiteSpace(smtpHost))
@@ -315,11 +336,15 @@ else
         smtpBusy = true;
         try
         {
-            string password = smtpPassword;
-            if (string.IsNullOrEmpty(password) && smtpConfig is not null)
+            // A blank box keeps the saved password, but only for the server it was saved for.
+            string? password = string.IsNullOrEmpty(smtpPassword)
+                ? NotificationProviderConfigService.StoredSmtpPasswordFor(smtpConfig, smtpHost, smtpPort, smtpUsername, smtpEnableSsl)
+                : smtpPassword;
+
+            if (password is null)
             {
-                using JsonDocument existing = JsonDocument.Parse(smtpConfig.ConfigurationJson);
-                password = existing.RootElement.TryGetProperty("password", out var pw) ? pw.GetString() ?? "" : "";
+                smtpError = SmtpPasswordNeeded;
+                return;
             }
 
             string configJson = JsonSerializer.Serialize(new
@@ -348,6 +373,12 @@ else
 
     private async Task TestSmtp()
     {
+        // A test sends one real e-mail through the settings on screen: the same level as saving them.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         smtpError = null;
         smtpSuccess = null;
         if (string.IsNullOrWhiteSpace(smtpTestRecipient))
@@ -359,11 +390,15 @@ else
         smtpBusy = true;
         try
         {
-            string password = smtpPassword;
-            if (string.IsNullOrEmpty(password) && smtpConfig is not null)
+            // A blank box keeps the saved password, but only for the server it was saved for.
+            string? password = string.IsNullOrEmpty(smtpPassword)
+                ? NotificationProviderConfigService.StoredSmtpPasswordFor(smtpConfig, smtpHost, smtpPort, smtpUsername, smtpEnableSsl)
+                : smtpPassword;
+
+            if (password is null)
             {
-                using JsonDocument existing = JsonDocument.Parse(smtpConfig.ConfigurationJson);
-                password = existing.RootElement.TryGetProperty("password", out var pw) ? pw.GetString() ?? "" : "";
+                smtpError = SmtpPasswordNeeded;
+                return;
             }
 
             string configJson = JsonSerializer.Serialize(new
@@ -391,6 +426,12 @@ else
 
     private async Task DeleteSmtp()
     {
+        // Removing the mail server silences every e-mail channel of the tenant: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         smtpBusy = true;
         smtpError = null;
         smtpSuccess = null;
@@ -415,6 +456,13 @@ else
 
     private async Task SaveTeams()
     {
+        // Changing the Graph registration Teams channels send through is day-to-day: the stored
+        // client secret is only ever kept for the directory and app it was saved for (below).
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         teamsError = null;
         teamsSuccess = null;
         if (string.IsNullOrWhiteSpace(teamsTenantId) || string.IsNullOrWhiteSpace(teamsClientId))
@@ -426,11 +474,15 @@ else
         teamsBusy = true;
         try
         {
-            string secret = teamsClientSecret;
-            if (string.IsNullOrEmpty(secret) && teamsConfig is not null)
+            // A blank box keeps the saved secret, but only for the directory and app it was saved for.
+            string? secret = string.IsNullOrEmpty(teamsClientSecret)
+                ? NotificationProviderConfigService.StoredGraphSecretFor(teamsConfig, teamsTenantId, teamsClientId)
+                : teamsClientSecret;
+
+            if (secret is null)
             {
-                using JsonDocument existing = JsonDocument.Parse(teamsConfig.ConfigurationJson);
-                secret = existing.RootElement.TryGetProperty("clientSecret", out var s) ? s.GetString() ?? "" : "";
+                teamsError = GraphSecretNeeded;
+                return;
             }
 
             if (string.IsNullOrEmpty(secret))
@@ -462,6 +514,12 @@ else
 
     private async Task TestTeams()
     {
+        // A test asks Azure AD for a token with the settings on screen: the same level as saving them.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         teamsError = null;
         teamsSuccess = null;
         if (string.IsNullOrWhiteSpace(teamsTenantId) || string.IsNullOrWhiteSpace(teamsClientId))
@@ -473,11 +531,15 @@ else
         teamsBusy = true;
         try
         {
-            string secret = teamsClientSecret;
-            if (string.IsNullOrEmpty(secret) && teamsConfig is not null)
+            // A blank box keeps the saved secret, but only for the directory and app it was saved for.
+            string? secret = string.IsNullOrEmpty(teamsClientSecret)
+                ? NotificationProviderConfigService.StoredGraphSecretFor(teamsConfig, teamsTenantId, teamsClientId)
+                : teamsClientSecret;
+
+            if (secret is null)
             {
-                using JsonDocument existing = JsonDocument.Parse(teamsConfig.ConfigurationJson);
-                secret = existing.RootElement.TryGetProperty("clientSecret", out var s) ? s.GetString() ?? "" : "";
+                teamsError = GraphSecretNeeded;
+                return;
             }
 
             if (string.IsNullOrEmpty(secret))
@@ -508,6 +570,12 @@ else
 
     private async Task DeleteTeams()
     {
+        // Removing the Graph registration silences every Teams channel of the tenant: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         teamsBusy = true;
         teamsError = null;
         teamsSuccess = null;

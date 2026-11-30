@@ -3,6 +3,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ErrorTrackingService Issues
 @inject AuthenticationStateProvider Auth
+@inject ToastService Toasts
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div>
@@ -109,6 +110,10 @@ else
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<ErrorIssue> issues = [];
     private ErrorIssue? selected;
     private string statusFilter = nameof(ErrorIssueStatus.Open);
@@ -126,7 +131,17 @@ else
 
     private async Task SetStatusAsync(ErrorIssueStatus status)
     {
-        if (selected is null) return;
+        if (selected is null)
+        {
+            return;
+        }
+
+        // Resolving, ignoring or reopening an issue is triage: it changes how an issue is shown
+        // and whether it alerts again, and loses none of the errors behind it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
 
         string? actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
         await Issues.SetStatusAsync(TenantId, selected.Id, status, actor);

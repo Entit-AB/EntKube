@@ -3,6 +3,7 @@
 @using EntKube.Web.Services.Dr
 @inject VeleroService Velero
 @inject DrScanCache ScanCache
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Disaster recovery — what could actually be restored, per cluster.
@@ -249,6 +250,10 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private sealed class ScheduleForm
     {
         public string Name { get; set; } = "daily";
@@ -304,6 +309,24 @@
     private async Task SaveScheduleAsync(ClusterDrStatus status)
     {
         ScheduleForm form = NewSchedule(status);
+
+        // Adding a backup schedule protects more, so it is day-to-day.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Backups, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // But Velero applies a schedule by name, so a name that already exists REPLACES that
+        // schedule — and a shorter retention then ages its existing backups out. Replacing one is
+        // the top level. Someone who holds that level need not wait for the cluster to be asked.
+        bool mayReplace = Permissions?.Allows(TenantFeature.Backups, AccessLevel.Manage) ?? false;
+
+        if (!mayReplace && await ScheduleExistsAsync(status.ClusterId, form.Name)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Backups, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         loading = true;
         try
         {
@@ -326,6 +349,12 @@
 
     private async Task DeleteScheduleAsync(ClusterDrStatus status, string name)
     {
+        // Deleting a schedule stops the tenant's protection on that cluster: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Backups, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         loading = true;
         try
         {
@@ -345,6 +374,12 @@
 
     private async Task BackupNowAsync(ClusterDrStatus status)
     {
+        // Taking a backup now only adds protection: day-to-day.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Backups, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         loading = true;
         try
         {
@@ -366,6 +401,31 @@
         finally
         {
             loading = false;
+        }
+    }
+
+    /// <summary>
+    /// Whether the cluster already has a schedule by this name. Asked of the cluster itself rather
+    /// than the status on screen, which may be an hour old. When the cluster cannot say, the answer
+    /// is yes: not knowing whether something would be replaced is treated as replacing it.
+    /// </summary>
+    private async Task<bool> ScheduleExistsAsync(Guid clusterId, string name)
+    {
+        try
+        {
+            List<ClusterDrStatus> live = await Velero.GetTenantStatusAsync(TenantId);
+            ClusterDrStatus? cluster = live.FirstOrDefault(s => s.ClusterId == clusterId);
+
+            if (cluster is null || !string.IsNullOrEmpty(cluster.Error))
+            {
+                return true;
+            }
+
+            return cluster.Schedules.Any(s => string.Equals(s.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 

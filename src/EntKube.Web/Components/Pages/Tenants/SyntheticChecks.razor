@@ -4,6 +4,7 @@
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<TelemetryDbContext> DbFactory
 @inject SyntheticCheckService Checks
+@inject ToastService Toasts
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
@@ -113,7 +114,8 @@ else if (rows.Count > 0)
                         <td class="text-nowrap">@(c.LastRunAt?.ToString("yyyy-MM-dd HH:mm") ?? "not yet")</td>
                         <td>
                             <div class="form-check form-switch mb-0">
-                                <input class="form-check-input" type="checkbox" aria-label="Enabled" checked="@c.IsEnabled" @onchange="e => ToggleAsync(c, (bool)e.Value!)" />
+                                <input class="form-check-input" type="checkbox" aria-label="Enabled" checked="@c.IsEnabled"
+                                       disabled="@(!(Permissions?.Allows(TenantFeature.Monitoring, AccessLevel.Edit) ?? false))" @onchange="e => ToggleAsync(c, (bool)e.Value!)" />
                             </div>
                         </td>
                         <td class="text-end text-nowrap">
@@ -129,6 +131,10 @@ else if (rows.Count > 0)
 
 @code {
     [Parameter] public required Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private List<SyntheticCheckRow> rows = [];
     private List<ClusterOption> clusters = [];
@@ -169,7 +175,20 @@ else if (rows.Count > 0)
 
     private async Task SaveAsync()
     {
-        if (editing is null) return;
+        if (editing is null)
+        {
+            return;
+        }
+
+        // A new check makes EntKube request a URL on a schedule and file incidents when it fails,
+        // so bringing one into being is the top level. Changing an existing one is day-to-day.
+        // The check's own alert rule is written with it and needs nothing more: it is the check's.
+        if (editing.Id == Guid.Empty
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
 
         problem = await Checks.SaveAsync(TenantId, editing);
 
@@ -182,6 +201,13 @@ else if (rows.Count > 0)
 
     private async Task ToggleAsync(SyntheticCheck c, bool enabled)
     {
+        // Pausing or resuming a check that exists is day-to-day. The switch is disabled below this
+        // level too, because a refused change would otherwise leave it showing the wrong state.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         StartEdit(c);
         editing!.IsEnabled = enabled;
         problem = await Checks.SaveAsync(TenantId, editing);
@@ -191,6 +217,13 @@ else if (rows.Count > 0)
 
     private async Task DeleteAsync(SyntheticCheck c)
     {
+        // Deleting a check takes it away together with its alert rule, resolving that rule's open
+        // incidents: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await Checks.DeleteAsync(TenantId, c.Id);
         await ReloadAsync();
     }
