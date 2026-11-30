@@ -25,6 +25,11 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
     private readonly InterceptingTestDb testDb = new(TestRootKey);
     private readonly ScrapedClusterFake cluster = new();
     private readonly RecordingMonitors monitors = new();
+    private readonly ToastService toasts = new();
+
+    // What the person looking at the panel may do. Everybody may do everything unless a test says
+    // otherwise: the panels' own behaviour is what most of these tests are about.
+    private EffectivePermissions permissions = EffectivePermissions.Everything;
 
     public MonitoringPanelRenderTests()
     {
@@ -35,12 +40,8 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         Services.AddSingleton(cluster.Prometheus);
         Services.AddSingleton<IDbContextFactory<DataServicesDbContext>>(testDb.Factory);
         Services.AddSingleton<IScrapeMonitors>(monitors);
-
-        // The tenant page hands its permissions down; these tests are about what the panels do
-        // for someone who may do it, so they hold everything (DatabaseMonitoringPanelGuardTests
-        // asks about someone who may not).
-        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
-        Services.AddSingleton(new ToastService());
+        Services.AddSingleton(toasts);
+        Services.AddCascadingValue(_ => permissions);
         Services.AddSingleton(new RabbitMQService(
             testDb.Factory, TestServices.NoClusterAccess, vault, catalog, delivery));
 
