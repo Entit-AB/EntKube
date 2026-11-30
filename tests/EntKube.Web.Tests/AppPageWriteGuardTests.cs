@@ -51,6 +51,12 @@ public partial class AppPageWriteGuardTests
         new(AppPage, "SaveHelmValues", TenantFeature.Deployments, AccessLevel.Edit),
         new(AppPage, "InstallOrUpgradeHelm", TenantFeature.Deployments, AccessLevel.Edit),
 
+        // A stored Secret manifest holds its values in the clear. Saving over one replaces them,
+        // and saving a Secret's YAML into any manifest writes new ones — changing a secret, as it
+        // would be in the vault. On the tenant page that also asks Secrets: Edit, on top of the
+        // Deployments: Edit every manifest save asks.
+        new(AppPage, "SaveManifest", TenantFeature.Secrets, AccessLevel.Edit),
+
         // ── Git access ──
         // The repository URL policies are an allow-list: they decide which repositories this
         // customer may deploy from at all. Adding or removing one is a security decision, so it is

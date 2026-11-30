@@ -1,4 +1,7 @@
 using System.Text;
+using System.Text.RegularExpressions;
+using EntKube.Web.Data;
+using EntKube.Web.Services;
 
 namespace EntKube.Web.Components.Pages.Shared;
 
@@ -7,7 +10,7 @@ namespace EntKube.Web.Components.Pages.Shared;
 /// may not see secret values: every value blanked, every key kept, so a person can see what the
 /// Secret holds without seeing what it is.
 /// </summary>
-public static class SecretYaml
+public static partial class SecretYaml
 {
     // kubectl's client-side apply keeps the whole object it applied — the Secret's data included —
     // in this annotation, as JSON. EntKube applies manifests that way, so its Secrets carry it.
@@ -21,6 +24,7 @@ public static class SecretYaml
     public static string Redact(string yaml)
     {
         bool inDataSection = false;
+        int? dataKeyIndent = null;
         int? skippingDeeperThan = null;
         StringBuilder sb = new();
 
@@ -50,35 +54,87 @@ public static class SecretYaml
                 continue;
             }
 
-            string trimmed = line.TrimEnd();
-
-            if (trimmed is "data:" or "binaryData:" or "stringData:")
+            // Inside the data: every value is blanked and only the keys are kept.
+            if (inDataSection)
             {
-                inDataSection = true;
-                sb.Append(line).Append('\n');
-            }
-            else if (inDataSection && line.Length > 0 && (line[0] == ' ' || line[0] == '\t'))
-            {
-                int colon = line.IndexOf(':');
-                sb.Append(colon >= 0 ? line[..(colon + 1)] + " [REDACTED]" : line).Append('\n');
-            }
-            else
-            {
-                if (line.Length > 0 && line[0] != ' ' && line[0] != '\t')
+                // A blank line does not end the data, and neither does a comment in the first
+                // column — in YAML the indented values after it still belong to the data. A
+                // comment there may well name a value, so it is left out.
+                if (body.Length == 0)
                 {
-                    inDataSection = false;
+                    sb.Append(line).Append('\n');
+                    continue;
                 }
 
-                sb.Append(line).Append('\n');
+                if (body.StartsWith('#'))
+                {
+                    continue;
+                }
+
+                if (indent > 0)
+                {
+                    // The first key sets how far in the keys are. A line further in than that is
+                    // the rest of the value above it — a key or certificate pasted as a block —
+                    // and is left out whole.
+                    dataKeyIndent ??= indent;
+
+                    if (indent > dataKeyIndent)
+                    {
+                        continue;
+                    }
+
+                    int colon = line.IndexOf(':');
+                    sb.Append(colon >= 0 ? line[..(colon + 1)] + " [REDACTED]" : line[..indent] + "[REDACTED]").Append('\n');
+                    continue;
+                }
+
+                // A key in the first column is the next part of the object: the data has ended.
+                inDataSection = false;
             }
+
+            // A data key in the first column, with nothing after it but perhaps a comment, starts
+            // the data. It is shown without the comment, which may name a value.
+            string header = WithoutComment(line).TrimEnd();
+
+            if (header is "data:" or "binaryData:" or "stringData:")
+            {
+                inDataSection = true;
+                dataKeyIndent = null;
+                sb.Append(header).Append('\n');
+                continue;
+            }
+
+            sb.Append(line).Append('\n');
         }
 
         return sb.ToString();
     }
 
+    // A YAML comment starts at a # at the beginning of the line or after a space.
+    private static string WithoutComment(string line)
+    {
+        for (int i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '#' && (i == 0 || line[i - 1] is ' ' or '\t'))
+            {
+                return line[..i];
+            }
+        }
+
+        return line;
+    }
+
+    /// <summary>
+    /// What is shown in place of a Secret manifest whose values cannot be blanked one by one, to
+    /// somebody who may not see them: that it is there, and what would show it.
+    /// </summary>
+    public static string HiddenSecretManifest =>
+        $"# A Secret manifest: its values are hidden. Seeing them needs {PermissionCatalog.Describe(TenantFeature.Secrets).Label}: View.\n";
+
     /// <summary>
     /// A manifest EntKube stores for a deployment, as the Manifests tab may show it: a Secret's
-    /// values blanked for somebody who may not see secret values, anything else as stored.
+    /// values blanked for somebody who may not see secret values — or, when the Secret is written
+    /// in a shape the blanking cannot read, not shown at all — and anything else as stored.
     /// </summary>
     public static string ManifestAsShown(string kind, string yaml, bool maySeeSecretValues)
     {
@@ -89,14 +145,65 @@ public static class SecretYaml
             return yaml;
         }
 
-        // Everybody else sees the Secret with its values blanked.
-        return Redact(yaml);
+        // A Secret written as JSON (or as one flow mapping in braces) has no lines of values to
+        // blank one by one, so none of it is shown.
+        string start = yaml.TrimStart();
+
+        if (start.StartsWith('{') || start.StartsWith('['))
+        {
+            return HiddenSecretManifest;
+        }
+
+        // Everybody else sees the Secret with its values blanked — but the blanking knows one
+        // shape: a data key in the first column with its values on the lines below. A person
+        // pastes whatever they were given, so the blanked copy is checked before it is shown: if
+        // a data key is still there in any other shape — its values written on the same line,
+        // its name in quotes, or indented under something else — its values may still be in it,
+        // and the manifest is not shown at all. When in doubt, hide.
+        string redacted = Redact(yaml);
+
+        if (StillHoldsValues(redacted))
+        {
+            return HiddenSecretManifest;
+        }
+
+        return redacted;
     }
 
+    private static bool StillHoldsValues(string redacted)
+    {
+        foreach (string raw in redacted.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+
+            if (DataKey().IsMatch(line) && !BlankedDataKey().IsMatch(line))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // A data, stringData or binaryData key anywhere on a line, quoted or not, in YAML or JSON.
+    [GeneratedRegex(@"(?:^|[\s{,\-])[""']?(?:data|stringData|binaryData)[""']?[ \t]*:")]
+    private static partial Regex DataKey();
+
+    // The one shape the blanking reads: the key in the first column, nothing after it but a comment.
+    [GeneratedRegex(@"^(?:data|stringData|binaryData):[ \t]*(?:#.*)?$")]
+    private static partial Regex BlankedDataKey();
+
+    // "kind: Secret" anywhere — indented under a List's items, or as JSON — but not SecretStore.
+    [GeneratedRegex(@"(?:^|[\s{,\-])[""']?kind[""']?[ \t]*:[ \t]*[""']?Secret[""']?(?![\w-])", RegexOptions.Multiline)]
+    private static partial Regex SecretKind();
+
     /// <summary>
-    /// Whether a stored manifest is a Kubernetes Secret. The kind recorded beside it is typed by
-    /// whoever added it, while the YAML is what is applied to the cluster, so it is a Secret when
-    /// either says so: the recorded kind, or a <c>kind: Secret</c> at the top level of the YAML.
+    /// Whether a stored manifest is a Kubernetes Secret, or holds one. The kind recorded beside it
+    /// is typed by whoever added it, while the YAML is what is applied to the cluster, so it is a
+    /// Secret when either says so: the recorded kind, or a <c>kind: Secret</c> anywhere in the
+    /// YAML — at the top, in a List's items, or written as JSON. A <c>kind: Secret</c> that is not
+    /// the object's own makes it count as one too: better a manifest hidden that need not be than
+    /// a Secret shown.
     /// </summary>
     public static bool IsSecretManifest(string kind, string yaml)
     {
@@ -105,25 +212,6 @@ public static class SecretYaml
             return true;
         }
 
-        // Only a line that starts in the first column is the object's own kind; a "kind:" further
-        // in belongs to something the object refers to.
-        foreach (string raw in yaml.Split('\n'))
-        {
-            string line = raw.TrimEnd('\r', ' ', '\t');
-
-            if (!line.StartsWith("kind:", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            string declared = line["kind:".Length..].Trim().Trim('"', '\'');
-
-            if (declared == "Secret")
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return SecretKind().IsMatch(yaml);
     }
 }

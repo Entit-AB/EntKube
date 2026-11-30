@@ -2646,6 +2646,10 @@ else
     private Guid? editingManifestId, confirmDeleteManifestId;
     private string editManifestYaml = "";
 
+    // Which of the loaded manifests are Secrets, decided from the manifests as they are stored —
+    // the copy kept in the page may be blanked or hidden and no longer say so.
+    private HashSet<Guid> secretManifestIds = [];
+
     // Helm
     private string helmValuesYaml = "";
     private bool savingHelmValues, helmValuesSaved, installingHelm;
@@ -3189,9 +3193,14 @@ else
 
         List<DeploymentManifest> stored = await DeploymentService.GetManifestsAsync(TenantId, selectedDeployment.Id);
 
+        // Which of them are Secrets is noted first, from the YAML as it is stored, so the editor
+        // and the save below can still tell after the copy in the page has been blanked.
+        secretManifestIds = [.. stored.Where(m => SecretYaml.IsSecretManifest(m.Kind, m.YamlContent)).Select(m => m.Id)];
+
         // A stored Secret manifest holds its values in the clear, and opening deployments is not
         // the same as being allowed to see secret values. On the tenant page, somebody without
-        // Secrets: View is shown every Secret manifest with its values blanked — decided here,
+        // Secrets: View is shown every Secret manifest with its values blanked (or, written in a
+        // shape the blanking cannot read, not shown at all) — decided here,
         // before the manifests are kept in the page, so the values never reach it. The portal is
         // unchanged: the customer's role already decides what they see there.
         bool maySeeSecretValues = IsPortalView
@@ -3235,7 +3244,7 @@ else
         // editing would put the blanks in the editor, and saving would write them over the real
         // values — so on the tenant page a Secret manifest opens for editing only with Secrets: View.
         if (!IsPortalView
-            && SecretYaml.IsSecretManifest(m.Kind, m.YamlContent)
+            && (secretManifestIds.Contains(m.Id) || SecretYaml.IsSecretManifest(m.Kind, m.YamlContent))
             && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
         {
             return;
@@ -3256,9 +3265,35 @@ else
             return;
         }
 
+        // A stored Secret manifest holds its values in the clear. Saving over one replaces them,
+        // and saving a Secret's YAML into any manifest writes new ones: either is changing a
+        // secret, as it would be in the vault, so on the tenant page it also takes Secrets: Edit.
+        // Opening deployments is not enough — a save can be sent by hand without the editor ever
+        // having been opened. The portal is unchanged: the customer's Admin edits manifests there.
+        if (!IsPortalView
+            && SavesSecretValues(id, editManifestYaml)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingManifest = true;
         try { await DeploymentService.UpdateManifestAsync(TenantId, id, editManifestYaml); editingManifestId = null; await LoadManifests(); }
         finally { savingManifest = false; }
+    }
+
+    /// <summary>
+    /// Whether saving this YAML into this manifest writes secret values: the manifest is a Secret,
+    /// or the YAML is one. A manifest this page has not loaded cannot be told apart, so it counts
+    /// as a Secret — refused rather than guessed.
+    /// </summary>
+    private bool SavesSecretValues(Guid id, string yaml)
+    {
+        bool loadedHere = manifests is not null && manifests.Any(m => m.Id == id);
+
+        return !loadedHere
+            || secretManifestIds.Contains(id)
+            || SecretYaml.IsSecretManifest("", yaml);
     }
 
     private async Task DeleteManifest(Guid id)
