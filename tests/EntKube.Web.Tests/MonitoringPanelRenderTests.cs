@@ -35,6 +35,12 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         Services.AddSingleton(cluster.Prometheus);
         Services.AddSingleton<IDbContextFactory<DataServicesDbContext>>(testDb.Factory);
         Services.AddSingleton<IScrapeMonitors>(monitors);
+
+        // The tenant page hands its permissions down; these tests are about what the panels do
+        // for someone who may do it, so they hold everything (DatabaseMonitoringPanelGuardTests
+        // asks about someone who may not).
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
+        Services.AddSingleton(new ToastService());
         Services.AddSingleton(new RabbitMQService(
             testDb.Factory, TestServices.NoClusterAccess, vault, catalog, delivery));
 
@@ -90,7 +96,7 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         cluster.ServeDatabasePods("web", "shop");
 
         IRenderedComponent<DatabaseMonitoringPanel> cut = Render<DatabaseMonitoringPanel>(
-            ps => ps.Add(p => p.ClusterId, cluster.ClusterId));
+            ps => ps.Add(p => p.TenantId, cluster.TenantId).Add(p => p.ClusterId, cluster.ClusterId));
         cut.WaitForAssertion(() => cut.FindAll("[data-database]").Should().HaveCount(2));
         return cut;
     }
