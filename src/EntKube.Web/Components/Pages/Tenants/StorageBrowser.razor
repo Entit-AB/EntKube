@@ -61,14 +61,17 @@
             <div class="d-flex gap-1 flex-shrink-0">
                 @if (!showNewFolderInput)
                 {
-                    <button class="btn btn-sm btn-outline-secondary" @onclick="ShowNewFolderInput" title="New folder">
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="ShowNewFolderInput" title="New folder" disabled="@(!CanEdit)">
                         <i class="bi bi-folder-plus me-1"></i><span class="d-none d-sm-inline">New Folder</span>
                     </button>
                 }
-                <label class="btn btn-sm btn-outline-primary mb-0" title="Upload file(s)" style="cursor:pointer">
-                    <i class="bi bi-upload me-1"></i><span class="d-none d-sm-inline">Upload</span>
-                    <InputFile OnChange="HandleFileUpload" class="d-none" multiple />
-                </label>
+                @if (CanEdit)
+                {
+                    <label class="btn btn-sm btn-outline-primary mb-0" title="Upload file(s)" style="cursor:pointer">
+                        <i class="bi bi-upload me-1"></i><span class="d-none d-sm-inline">Upload</span>
+                        <InputFile OnChange="HandleFileUpload" class="d-none" multiple />
+                    </label>
+                }
             </div>
         </div>
 
@@ -150,7 +153,7 @@
                                 <td class="d-none d-lg-table-cell text-muted small">—</td>
                                 <td class="text-end">
                                     <button class="btn btn-sm btn-outline-danger border-0 py-0"
-                                            @onclick="() => RequestDeleteFolder(folder, folderName)"
+                                            @onclick="() => RequestDeleteFolder(folder, folderName)" disabled="@(!CanManage)"
                                             title="Delete folder and all contents"
                                             aria-label="@($"Delete folder {folderName} and all contents")">
                                         <i class="bi bi-trash"></i>
@@ -192,7 +195,7 @@
                                     </button>
                                     <button class="btn btn-sm btn-outline-secondary border-0 py-0"
                                             @onclick="() => GenerateLink(fileKey, fileName)"
-                                            disabled="@(generatingLinkKey == fileKey)"
+                                            disabled="@(generatingLinkKey == fileKey || !CanEdit)"
                                             title="Get shareable link">
                                         @if (generatingLinkKey == fileKey)
                                         {
@@ -204,7 +207,7 @@
                                         }
                                     </button>
                                     <button class="btn btn-sm btn-outline-danger border-0 py-0"
-                                            @onclick="() => RequestDeleteObject(fileKey, fileName)"
+                                            @onclick="() => RequestDeleteObject(fileKey, fileName)" disabled="@(!CanManage)"
                                             title="Delete"
                                             aria-label="@($"Delete file {fileName}")">
                                         <i class="bi bi-trash"></i>
@@ -228,7 +231,7 @@
                 <div class="mt-2">
                     <button class="btn btn-sm btn-outline-danger"
                             @onclick="RequestDeleteSelected"
-                            disabled="@deleting">
+                            disabled="@(deleting || !CanManage)">
                         @if (deleting)
                         {
                             <span class="spinner-border spinner-border-sm me-1"></span>
@@ -282,6 +285,18 @@
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public StorageLink Link { get; set; } = null!;
     [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>
+    /// What the person may do in this tenant, handed down from the tenant page through the
+    /// Storage section. Every handler that changes the bucket asks it first; the buttons a role
+    /// cannot use are disabled as a courtesy.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this browser asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Storage, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Storage, AccessLevel.Manage) ?? false;
 
     private string currentPrefix = "";
     private List<BreadcrumbItem> breadcrumbs = new();
@@ -381,6 +396,13 @@
 
     private async Task HandleFileUpload(InputFileChangeEventArgs e)
     {
+        // Uploading adds objects to an existing bucket, and may replace one of the same name: day-to-day
+        // work, not something a viewer does.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         uploadingFile = true;
         error = null;
         StateHasChanged();
@@ -406,6 +428,13 @@
 
     private async Task CreateFolder()
     {
+        // A new folder is a marker object in an existing bucket: day-to-day work. Pressing Enter in the
+        // name box comes here too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(newFolderName)) return;
         creatingFolder = true;
         error = null;
@@ -435,8 +464,24 @@
 
     private async Task OnFolderNameKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter") await CreateFolder();
-        else if (e.Key == "Escape") CancelNewFolder();
+        if (e.Key == "Escape")
+        {
+            CancelNewFolder();
+            return;
+        }
+
+        if (e.Key != "Enter")
+        {
+            return;
+        }
+
+        // Enter makes the folder, so it asks what the Create button asks, before it gets there.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await CreateFolder();
     }
 
     private async Task DownloadFile(string key, string fileName)
@@ -462,6 +507,14 @@
 
     private async Task GenerateLink(string key, string fileName)
     {
+        // A presigned link hands the object to anyone who holds it for the next hour, outside EntKube's
+        // own checks. Sharing data out of the bucket is not for someone who may only look, so it asks for
+        // Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         generatingLinkKey = key;
         sharedUrl = null;
         linkCopied = false;
@@ -498,21 +551,44 @@
     private PendingConfirm? pendingConfirm;
     private bool confirmBusy;
 
-    private void RequestDeleteObject(string key, string fileName) =>
+    // Deleting destroys stored data for good, so it takes the permission's top level. Each request
+    // asks before it opens the confirmation, so nobody is shown a question they may not answer;
+    // the delete itself asks again, because a confirmation can outlive the role that opened it.
+    private void RequestDeleteObject(string key, string fileName)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         pendingConfirm = new PendingConfirm(
             $"Delete file \"{fileName}\"? This cannot be undone.",
             "Delete file",
             () => DeleteObject(key, fileName));
+    }
 
-    private void RequestDeleteFolder(string prefix, string folderName) =>
+    private void RequestDeleteFolder(string prefix, string folderName)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         pendingConfirm = new PendingConfirm(
             $"Delete folder \"{folderName}/\" and ALL of its contents? This cannot be undone.",
             "Delete folder",
             () => DeleteFolder(prefix, folderName));
+    }
 
     private void RequestDeleteSelected()
     {
         if (selectedKeys.Count == 0) return;
+
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         pendingConfirm = new PendingConfirm(
             $"Delete {selectedKeys.Count} selected item(s)? Folders are removed with all their contents. This cannot be undone.",
             "Delete selected",
@@ -536,6 +612,12 @@
 
     private async Task DeleteObject(string key, string fileName)
     {
+        // Deleting an object destroys stored data for good, so it takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -551,6 +633,12 @@
 
     private async Task DeleteFolder(string prefix, string folderName)
     {
+        // Deleting a folder destroys everything under it for good.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -566,6 +654,12 @@
 
     private async Task DeleteSelected()
     {
+        // Deleting a selection destroys every object and folder in it for good.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedKeys.Count == 0) return;
         deleting = true;
         error = null;

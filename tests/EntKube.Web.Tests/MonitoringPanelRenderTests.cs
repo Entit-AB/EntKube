@@ -363,8 +363,11 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
     private IRenderedComponent<RabbitMQMonitoringPanel> Brokers(params RabbitMQCluster[] brokers)
     {
         Seed([.. brokers]);
+        // Applying monitors asks Monitoring: Edit; these stories are about what the panel shows
+        // and does for someone who may, so it is handed a role that may do everything.
         IRenderedComponent<RabbitMQMonitoringPanel> cut = Render<RabbitMQMonitoringPanel>(ps => ps
-            .Add(p => p.ClusterId, cluster.ClusterId).Add(p => p.TenantId, cluster.TenantId));
+            .Add(p => p.ClusterId, cluster.ClusterId).Add(p => p.TenantId, cluster.TenantId)
+            .AddCascadingValue(EffectivePermissions.Everything));
         cut.WaitForAssertion(() => cut.Markup.Should().NotContain("Loading RabbitMQ metrics"));
         return cut;
     }

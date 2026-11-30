@@ -135,7 +135,7 @@ else
                         {
                             <div class="mt-2 d-flex align-items-center flex-wrap gap-2" data-apply>
                                 <button class="btn btn-sm btn-primary"
-                                        @onclick="() => ApplyMonitorsAsync(b)" disabled="@b.Busy">
+                                        @onclick="() => ApplyMonitorsAsync(b)" disabled="@(b.Busy || !CanApplyMonitors)">
                                     <span class="bi bi-arrow-repeat me-1"></span>Apply monitors now
                                 </button>
                                 <span class="text-muted">
@@ -377,6 +377,15 @@ else
     /// </summary>
     [Parameter] public required Guid TenantId { get; set; }
 
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page through the Messaging
+    /// section or the cluster page's monitoring tab. Applying monitors asks it first.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the apply button is offered at all; the handler asks again.
+    private bool CanApplyMonitors => Permissions?.Allows(TenantFeature.Monitoring, AccessLevel.Edit) ?? false;
+
     private const int TopQueues = 15;
 
     private List<BrokerView> brokers = [];
@@ -558,6 +567,16 @@ else
     /// </summary>
     private async Task ApplyMonitorsAsync(BrokerView b)
     {
+        // Applying writes the scrape monitors of every database and component on this Kubernetes
+        // cluster, not only this broker's: that is monitoring configuration, so it takes
+        // Monitoring: Edit wherever the panel is shown — under a broker or on the cluster page.
+        // The panel has no toasts; the refusal is said beside the button, where a result goes.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit))
+        {
+            b.Applied = MonitorsApplied.Failed(PermissionGuard.RefusalFor(TenantFeature.Monitoring, AccessLevel.Edit));
+            return;
+        }
+
         b.Busy = true;
         b.Applied = null;
         try
