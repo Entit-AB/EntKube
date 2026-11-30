@@ -44,4 +44,18 @@ public static class SecretFormFields
     /// </summary>
     public static Dictionary<string, string> Savable(IReadOnlyDictionary<string, string> values, IReadOnlySet<string> notLoaded) =>
         values.Where(v => !notLoaded.Contains(v.Key)).ToDictionary(v => v.Key, v => v.Value);
+
+    /// <summary>
+    /// Which vault-backed password fields must open empty because the vault already holds their
+    /// password. The form starts every field at its catalog default, and a password is never read
+    /// back from the vault into the page — so without this a password with a default (Grafana's
+    /// "admin") would still hold it at save time, and the save would write it over the real one.
+    /// Emptied, the field means "keep what is stored". A password nothing was stored for keeps its
+    /// default, so the first save still puts it in the vault, as it always has.
+    /// </summary>
+    public static IReadOnlySet<string> StoredPasswords(IEnumerable<ComponentFormField> fields, IReadOnlySet<string> storedSecretNames) =>
+        fields
+            .Where(f => f.StoreAsSecret && f.Type == FormFieldType.Password && storedSecretNames.Contains(f.SecretName ?? f.Key))
+            .Select(f => f.Key)
+            .ToHashSet();
 }

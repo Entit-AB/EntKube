@@ -1,4 +1,5 @@
 using EntKube.Web.Data;
+using FluentAssertions;
 
 namespace EntKube.Web.Tests;
 
@@ -173,4 +174,21 @@ public class PlatformWriteGuardTests
 
     [Fact]
     public void Nothing_in_these_pages_writes_without_asking_first() => WriteGuardSource.AssertComplete(Components, Writes, NotWrites);
+
+    [Fact]
+    public void The_rollout_panel_says_a_push_installs_what_is_missing()
+    {
+        // The panel used to say a push only upgraded components in place. It does more: the
+        // bootstrap update on each cluster installs every missing component and provisions every
+        // missing CNPG, Redis and RabbitMQ instance, which is why starting one takes Manage. The
+        // person about to press the button should read what it will do.
+        string source = WriteGuardSource.Read("Tenants/BlueprintRolloutPanel.razor");
+
+        source.Should().NotContain("upgraded in place",
+            "a push does not only upgrade; it installs what the cluster is missing");
+        source.Should().MatchRegex(@"[Mm]issing components are installed",
+            "the copy names the installs a push performs");
+        source.Should().MatchRegex(@"missing CNPG/Redis/RabbitMQ instances (are )?provisioned",
+            "the copy names the instances a push provisions");
+    }
 }

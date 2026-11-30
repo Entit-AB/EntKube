@@ -11,8 +11,9 @@
 <div class="border-top mt-3 pt-3">
     <h6><i class="bi bi-rocket-takeoff me-2"></i>Push update to clusters</h6>
     <p class="small text-muted mb-2">
-        Re-apply this blueprint to clusters already bootstrapped from it. Components are upgraded in place;
-        existing CNPG/Redis/RabbitMQ instances are left unchanged. Clusters are updated one at a time.
+        Re-apply this blueprint to clusters already bootstrapped from it. Missing components are installed and
+        missing CNPG/Redis/RabbitMQ instances provisioned; existing ones are left unchanged. Clusters are updated
+        one at a time.
     </p>
 
     @if (error is not null)

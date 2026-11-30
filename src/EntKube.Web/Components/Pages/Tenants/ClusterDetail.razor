@@ -2690,9 +2690,30 @@ else if (section == "components")
 
             InitEditFormFields(comp);
 
+            // A vault-backed password now holds its catalog default too (Grafana's "admin"), and
+            // the vault load below never fills a password back in, so a save would write that
+            // default over the real password. For a password the vault already holds, the field
+            // is emptied instead: an empty secret field means "keep what is stored". A password
+            // nothing was stored for keeps its default, so the first save still creates it.
+            CatalogEntry? secretCatalog = ResolveCatalog(comp);
+
+            if (secretCatalog is not null
+                && secretCatalog.FormFields.Any(f => f.StoreAsSecret && f.Type == FormFieldType.Password))
+            {
+                IReadOnlySet<string> storedSecretNames = (await VaultService.GetComponentSecretsAsync(TenantId, componentId))
+                    .Select(s => s.Name)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                foreach (string storedPasswordKey in SecretFormFields.StoredPasswords(secretCatalog.FormFields, storedSecretNames))
+                {
+                    editFormFieldValues[storedPasswordKey] = "";
+                }
+            }
+
             // Reload secret-backed field values from the vault so they re-populate the
             // form when reopening the component (e.g. wg-easy's gateway / hostname).
-            // Password fields are left blank — we never echo secrets back into the UI.
+            // Password fields are not read back — we never echo secrets into the UI (and a stored
+            // one was emptied above).
             //
             // They are vault values, so they are loaded only for someone who may see the vault
             // (Secrets: View). For anyone else they are not loaded at all — but InitEditFormFields
@@ -2700,7 +2721,6 @@ else if (section == "components")
             // secret field to the vault. So we remember which ones were not loaded, empty them here
             // (the form shows them as hidden), and the save leaves exactly those alone: the person
             // may change the component without ever overwriting a secret they were not shown.
-            CatalogEntry? secretCatalog = ResolveCatalog(comp);
             bool maySeeSecrets = !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
 
             if (secretCatalog is not null)

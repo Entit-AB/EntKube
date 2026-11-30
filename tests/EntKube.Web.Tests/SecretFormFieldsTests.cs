@@ -104,4 +104,74 @@ public class SecretFormFieldsTests
         // Assert — the per-component save helpers see no opinion about a secret they were not shown.
         savable.Should().BeEquivalentTo(new Dictionary<string, string> { ["replicas"] = "3" });
     }
+
+    // ───────────────────────────── Passwords already in the vault ─────────────────────────────
+    //
+    // The same hole, open for everyone, not only for those without Secrets: View. The form starts
+    // every field at its catalog default, and a vault-backed password is never loaded back from the
+    // vault (secrets are not echoed into the page). So Grafana's password field still said "admin"
+    // when the form was saved, and the save wrote "admin" over the password in the vault.
+
+    private static readonly ComponentFormField GrafanaPassword = new()
+    {
+        Key = "grafana-password",
+        Label = "Grafana Admin Password",
+        YamlPath = "grafana.adminPassword",
+        Type = FormFieldType.Password,
+        DefaultValue = "admin",
+        StoreAsSecret = true,
+        SecretName = "GRAFANA_ADMIN_PASSWORD"
+    };
+
+    private static readonly ComponentFormField WireGuardHost = new()
+    {
+        Key = "wg-host",
+        Label = "Public host",
+        YamlPath = "",
+        Type = FormFieldType.Text,
+        DefaultValue = "vpn.example.com",
+        StoreAsSecret = true,
+        SecretName = "WG_HOST"
+    };
+
+    [Fact]
+    public void StoredPasswords_APasswordAlreadyInTheVault_IsBlanked()
+    {
+        // Arrange — the vault holds Grafana's password under its secret name, not its field key.
+        HashSet<string> stored = new(StringComparer.OrdinalIgnoreCase) { "GRAFANA_ADMIN_PASSWORD" };
+
+        // Act
+        IReadOnlySet<string> blanked = SecretFormFields.StoredPasswords([GrafanaPassword, WireGuardHost], stored);
+
+        // Assert — the field opens empty, and an empty secret field keeps the stored password.
+        blanked.Should().BeEquivalentTo(new[] { "grafana-password" });
+    }
+
+    [Fact]
+    public void StoredPasswords_APasswordNothingWasStoredFor_KeepsItsDefault()
+    {
+        // Arrange — a component registered without its password ever reaching the vault: the
+        // first save is what puts the default there, as it always did.
+        HashSet<string> stored = new(StringComparer.OrdinalIgnoreCase);
+
+        // Act
+        IReadOnlySet<string> blanked = SecretFormFields.StoredPasswords([GrafanaPassword], stored);
+
+        // Assert
+        blanked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void StoredPasswords_AVaultBackedFieldThatIsNotAPassword_IsLeftToTheVaultLoad()
+    {
+        // Arrange — a stored WG host is loaded back into the form from the vault, so it never
+        // holds a stale default at save time; it is not this rule's to blank.
+        HashSet<string> stored = new(StringComparer.OrdinalIgnoreCase) { "WG_HOST" };
+
+        // Act
+        IReadOnlySet<string> blanked = SecretFormFields.StoredPasswords([WireGuardHost], stored);
+
+        // Assert
+        blanked.Should().BeEmpty();
+    }
 }

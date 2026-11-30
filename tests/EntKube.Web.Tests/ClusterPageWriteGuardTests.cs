@@ -322,6 +322,23 @@ public class ClusterPageWriteGuardTests
             "every per-component save step is handed the form without the secrets it did not load");
     }
 
+    [Fact]
+    public void A_save_never_writes_a_password_default_over_the_stored_password()
+    {
+        // Pre-existing on main, and for everyone: InitEditFormFields starts every field at its
+        // catalog default, and the vault load skips passwords (secrets are not echoed back). So a
+        // vault-backed password with a default — Grafana's "admin" — still held it at save time,
+        // and SaveSecretFieldsToVault wrote it over the real password. Right after the defaults
+        // are set, the load now asks which passwords are already stored (SecretFormFieldsTests
+        // holds the rule) and blanks those; an empty secret field keeps the stored value. One with
+        // nothing stored keeps its default, so a first save still creates it.
+        string load = MethodOf(Detail, "LoadComponentDetailAsync").Body;
+
+        load.Should().MatchRegex(
+            @"InitEditFormFields\(\s*comp\s*\)\s*;[\s\S]*?GetComponentSecretsAsync\([\s\S]*?foreach\s*\(\s*string\s+\w+\s+in\s+SecretFormFields\.StoredPasswords\([^)]*\)\s*\)\s*\{\s*editFormFieldValues\[\w+\]\s*=\s*""""",
+            "every stored password is emptied before the form is shown or saved");
+    }
+
     [Theory]
     [InlineData("SaveRouteTimeout")]
     [InlineData("SaveRouteAffinityMode")]
