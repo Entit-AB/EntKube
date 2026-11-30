@@ -20,9 +20,14 @@
         <h5 class="mb-0">Certificates</h5>
         <small class="text-muted">Serving/TLS certificates delivered to specific apps and/or tenant-wide to all namespaces.</small>
     </div>
-    <button class="btn btn-sm btn-primary ms-auto" @onclick="() => showAddCert = !showAddCert">
-        <i class="bi bi-plus-circle me-1"></i>Add certificate
-    </button>
+    @* Adding, replacing and delivering a certificate is Secrets: Edit, deleting one is Manage; the
+       buttons follow, and every handler asks again. *@
+    @if (CanEdit)
+    {
+        <button class="btn btn-sm btn-primary ms-auto" @onclick="() => showAddCert = !showAddCert">
+            <i class="bi bi-plus-circle me-1"></i>Add certificate
+        </button>
+    }
 </div>
 
 @if (showAddCert)
@@ -99,15 +104,18 @@ else
                                 <span class="badge bg-primary ms-1">@tc</span>
                             }
                         </button>
-                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => StartEditCert(c)" disabled="@busy">
-                            <i class="bi bi-pencil"></i>
-                        </button>
+                        @if (CanEdit)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => StartEditCert(c)" disabled="@busy">
+                                <i class="bi bi-pencil"></i>
+                            </button>
+                        }
                         @if (confirmDeleteCertId == c.Id)
                         {
                             <button class="btn btn-sm btn-danger" @onclick="() => DeleteCertificate(c.Id)" disabled="@busy">Confirm</button>
                             <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmDeleteCertId = null">Cancel</button>
                         }
-                        else
+                        else if (CanManage)
                         {
                             <button class="btn btn-sm btn-outline-danger" @onclick="() => confirmDeleteCertId = c.Id" disabled="@busy">
                                 <i class="bi bi-trash"></i>
@@ -134,9 +142,12 @@ else
                     <hr />
                     <div class="d-flex align-items-center justify-content-between mb-2">
                         <div class="fw-semibold small">Delivery targets</div>
-                        <button class="btn btn-sm btn-outline-primary" @onclick="() => ToggleAddTarget(c.Id)">
-                            <i class="bi bi-plus-circle me-1"></i>Add target
-                        </button>
+                        @if (CanEdit)
+                        {
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => ToggleAddTarget(c.Id)">
+                                <i class="bi bi-plus-circle me-1"></i>Add target
+                            </button>
+                        }
                     </div>
 
                     @if (showAddTargetFor == c.Id)
@@ -235,12 +246,15 @@ else
                                         </td>
                                         <td class="small text-muted">@(t.LastSyncedAt?.ToString("yyyy-MM-dd HH:mm") ?? "never")</td>
                                         <td class="text-end">
-                                            <button class="btn btn-sm btn-success" @onclick="() => ApplyTarget(t.Id)" disabled="@busy">
-                                                <i class="bi bi-cloud-upload me-1"></i>Apply
-                                            </button>
-                                            <button class="btn btn-sm btn-outline-danger border-0" @onclick="() => DeleteTarget(c.Id, t.Id)" disabled="@busy">
-                                                <i class="bi bi-trash"></i>
-                                            </button>
+                                            @if (CanEdit)
+                                            {
+                                                <button class="btn btn-sm btn-success" @onclick="() => ApplyTarget(t.Id)" disabled="@busy">
+                                                    <i class="bi bi-cloud-upload me-1"></i>Apply
+                                                </button>
+                                                <button class="btn btn-sm btn-outline-danger border-0" @onclick="() => DeleteTarget(c.Id, t.Id)" disabled="@busy">
+                                                    <i class="bi bi-trash"></i>
+                                                </button>
+                                            }
                                         </td>
                                     </tr>
                                 }
@@ -255,6 +269,14 @@ else
 
 @code {
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. Seeing the
+    // certificates is the section's own Secrets: View; changing them asks below.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.Manage) ?? false;
 
     private bool loading = true;
     private string? loadError;
@@ -337,6 +359,12 @@ else
 
     private async Task AddCertificate()
     {
+        // Adding a certificate to the tenant's store is day-to-day work on secrets: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -352,6 +380,13 @@ else
 
     private async Task StartEditCert(TenantCertificateInfo c)
     {
+        // Opening a certificate to replace it loads its private key into the form, which is only
+        // for whoever could save the replacement: Edit, asked before the key is loaded.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         editCertId = c.Id;
         editCertName = c.Name;
         editCertBundle = await VaultService.GetCertificateBundleByIdAsync(TenantId, c.Id) ?? new();
@@ -359,6 +394,12 @@ else
 
     private async Task SaveEditCert(TenantCertificateInfo c)
     {
+        // Replacing a certificate's material is changing a secret: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -374,6 +415,13 @@ else
 
     private async Task DeleteCertificate(Guid certId)
     {
+        // Deleting a certificate is permanent and also clears its copies from every namespace it
+        // was delivered to: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -420,6 +468,12 @@ else
 
     private async Task AddTarget(TenantCertificateInfo c)
     {
+        // Choosing where an existing certificate is delivered is its configuration: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -445,6 +499,13 @@ else
 
     private async Task ApplyTarget(Guid targetId)
     {
+        // Delivering the certificate (and its key, when the target asks for it) into namespaces
+        // is a sync: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -460,6 +521,12 @@ else
 
     private async Task DeleteTarget(Guid certId, Guid targetId)
     {
+        // Removing a delivery target stops one delivery; the target can be added again: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {

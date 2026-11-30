@@ -21,7 +21,10 @@
             <h4 class="mb-1"><i class="bi bi-hexagon-fill me-2 text-primary"></i>Clusters</h4>
             <div class="text-muted small">Registered Kubernetes clusters across this tenant's environments.</div>
         </div>
-        @if (!loading && envNames.Count > 0 && !showRegister)
+        @* Both ways in bring a cluster into being — provisioning a new one, or registering one that
+           already runs — so they are offered only at Clusters: Manage, like the tree's "+". The
+           new-cluster section and the register handler each ask again. *@
+        @if (!loading && envNames.Count > 0 && !showRegister && CanCreateClusters)
         {
             <div class="d-flex gap-2">
                 @* Provisioning comes first: a cluster can be created here from OpenStack
@@ -97,7 +100,7 @@
             {
                 <div class="small">Create an <a href="tenants/@TenantSlug?section=environments">environment</a> first, then register a cluster into it.</div>
             }
-            else
+            else if (CanCreateClusters)
             {
                 <div class="small">
                     <a href="tenants/@TenantSlug?section=new-cluster">Provision one on OpenStack</a>
@@ -152,6 +155,11 @@
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public string TenantSlug { get; set; } = "";
 
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanCreateClusters => Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Manage) ?? false;
+
     private List<KubernetesCluster> clusters = [];
     private Dictionary<Guid, string> envNames = [];
     private bool loading = true;
@@ -204,7 +212,19 @@
 
     private async Task RegisterCluster()
     {
-        if (registerEnvId is null || selection is null || registerName.Trim().Length == 0) return;
+        // Registering a cluster brings one into being and stores its admin kubeconfig in the
+        // vault, so it takes the top level of Clusters — asked before anything else, so a page
+        // left open while the role was lowered cannot register one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (registerEnvId is null || selection is null || registerName.Trim().Length == 0)
+        {
+            return;
+        }
+
         registering = true;
         registerError = null;
         try
