@@ -170,7 +170,12 @@ public class ClusterUnregisterTests : IDisposable
             await ctx.SaveChangesAsync();
         }
 
-        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId);
+        // The app on the other cluster loses its Elasticsearch link, so the plan lists it and the
+        // person confirms it along with everything else the dialog showed.
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+        plan!.LinksFromElsewhere.Should().ContainSingle();
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, plan.RemovalIds.ToList());
 
         result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
 
@@ -367,7 +372,293 @@ public class ClusterUnregisterTests : IDisposable
         (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
     }
 
+    /// <summary>
+    /// A request for just-in-time access that nobody has decided on yet has no access on the
+    /// cluster to revoke. It is answered by an approver's Deny or the requester's withdrawal, so
+    /// that is what the refusal tells the person to do.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WithAPendingJitRequest_SaysToDenyOrWithdrawIt()
+    {
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.JitGrants.Add(new JitGrant
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, CustomerId = customerId, AppId = appId, EnvironmentId = envId,
+                KubernetesClusterId = clusterId, Namespace = "journal", UserId = userId, Reason = "Incident",
+                RequestedBy = "ops@entit.se", RequestedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Blocked);
+        result.Message.Should().Contain("Deny or withdraw the request first.");
+        result.Message.Should().NotContain("Revoke");
+    }
+
+    // ── Apps on other clusters that use a service here ────────────────────────
+
+    /// <summary>
+    /// Unregistering a cluster takes the data services on it with it — and with them every link an
+    /// app has to one of those services, including apps that run on OTHER clusters. A cluster that
+    /// only hosts shared services has no deployments of its own, so before this the dialog showed
+    /// a plain "Unregister" and the links vanished unseen. The plan now names each one: the app,
+    /// where it runs, and the service it loses. An app that was only allowed to use a service here
+    /// loses that permission too, and is listed the same way.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterClusterPlan_ListsTheLinksOfAppsOnOtherClustersToServicesHere()
+    {
+        SeededLink seeded = await SeedAppElsewhereUsingRedisHereAsync();
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+
+        plan.Should().NotBeNull();
+        plan!.Deployments.Should().BeEmpty("nothing targets the cluster itself");
+        plan.LinksFromElsewhere.Select(l => l.Id).Should().BeEquivalentTo([seeded.BindingId, seeded.AllowanceId]);
+
+        ServiceLinkFromElsewhere binding = plan.LinksFromElsewhere.Single(l => l.Id == seeded.BindingId);
+        binding.AppName.Should().Be("journal");
+        binding.EnvironmentName.Should().Be("production");
+        binding.DeploymentName.Should().Be("journal-prod");
+        binding.DeploymentCluster.Should().Be("prod-b");
+        binding.Service.Should().Contain("Redis").And.Contain("sessions");
+
+        ServiceLinkFromElsewhere allowance = plan.LinksFromElsewhere.Single(l => l.Id == seeded.AllowanceId);
+        allowance.AppName.Should().Be("journal");
+        allowance.DeploymentName.Should().BeNull("an allowance is the app's, not one deployment's");
+        allowance.Service.Should().Contain("sessions");
+    }
+
+    [Fact]
+    public async Task UnregisterCluster_WhenAppsElsewhereUseAServiceHere_WithoutConfirmingTheirLinks_Refuses()
+    {
+        SeededLink seeded = await SeedAppElsewhereUsingRedisHereAsync();
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.LinksFromElsewhere);
+        result.Message.Should().Contain("2 links");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+        (await check.CacheBindings.AnyAsync(b => b.Id == seeded.BindingId)).Should().BeTrue();
+        (await check.AppAllowedCaches.AnyAsync(a => a.Id == seeded.AllowanceId)).Should().BeTrue();
+    }
+
+    /// <summary>The confirmation covers the links the person saw. One that appeared since refuses it again.</summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenALinkAppearedAfterTheDialogOpened_RefusesWithTheFreshList()
+    {
+        SeededLink seeded = await SeedAppElsewhereUsingRedisHereAsync();
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [seeded.BindingId]);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.LinksFromElsewhere);
+        result.Plan.LinksFromElsewhere.Select(l => l.Id).Should().Contain(seeded.AllowanceId);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Confirmed, the links go with the cluster — and only they: the app's deployment on the other
+    /// cluster stays, and another tenant's cluster, cache and link are not touched.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WithTheLinksConfirmed_RemovesThemAndLeavesTheDeploymentsAndOtherTenantsAlone()
+    {
+        SeededLink seeded = await SeedAppElsewhereUsingRedisHereAsync();
+        (Guid theirClusterId, Guid theirDeploymentId) = await SeedAnotherTenantWithADeploymentAsync();
+        Guid theirBindingId = await SeedRedisWithBindingAsync(theirClusterId, theirDeploymentId, await TenantOfClusterAsync(theirClusterId));
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, plan!.RemovalIds.ToList());
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeFalse();
+        (await check.CacheBindings.AnyAsync(b => b.Id == seeded.BindingId)).Should().BeFalse();
+        (await check.AppAllowedCaches.AnyAsync(a => a.Id == seeded.AllowanceId)).Should().BeFalse();
+        (await check.AppDeployments.AnyAsync(d => d.Id == seeded.DeploymentId)).Should().BeTrue();
+
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == theirClusterId)).Should().BeTrue();
+        (await check.AppDeployments.AnyAsync(d => d.Id == theirDeploymentId)).Should().BeTrue();
+        (await check.CacheBindings.AnyAsync(b => b.Id == theirBindingId)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A link from ANOTHER tenant's deployment to a service here is not this tenant's to remove,
+    /// nor to name: the unregister is refused, saying only that another tenant uses a service on
+    /// the cluster. Nothing is deleted.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenAnotherTenantsDeploymentUsesAServiceHere_IsRefusedWithoutNamingIt()
+    {
+        (Guid theirClusterId, Guid theirDeploymentId) = await SeedAnotherTenantWithADeploymentAsync();
+        Guid theirBindingId = await SeedRedisWithBindingAsync(clusterId, theirDeploymentId, tenantId);
+
+        ClusterUnregisterPlan? plan = await tenants.GetClusterUnregisterPlanAsync(tenantId, clusterId);
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, plan!.RemovalIds.ToList());
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Blocked);
+        result.Message.Should().Contain("another tenant");
+        result.Message.Should().NotContain("Annan");
+        plan.LinksFromElsewhere.Should().BeEmpty("another tenant's app is not listed by name");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == theirClusterId)).Should().BeTrue();
+        (await check.CacheBindings.AnyAsync(b => b.Id == theirBindingId)).Should().BeTrue();
+    }
+
+    // ── When the database refuses ─────────────────────────────────────────────
+
+    /// <summary>
+    /// The reported crash class: a constraint nobody mapped. Here the database itself refuses the
+    /// cluster's delete (a trigger stands in for a reference nobody has cleared). The unregister
+    /// comes back Failed with the database's own words, and the transaction rolls back — the
+    /// deployment records removed a moment earlier are back, and nothing was recorded as done.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_WhenTheDatabaseRefusesTheDelete_ComesBackFailedAndRollsEverythingBack()
+    {
+        Guid deploymentId = await SeedDeploymentAsync("journal-prod", clusterId);
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            await ctx.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER refuse_cluster_delete BEFORE DELETE ON KubernetesClusters " +
+                "BEGIN SELECT RAISE(ABORT, 'held by a reference nobody mapped'); END;");
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [deploymentId], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
+        result.Message.Should().Contain("held by a reference nobody mapped");
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.KubernetesClusters.AnyAsync(c => c.Id == clusterId)).Should().BeTrue();
+        (await check.AppDeployments.AnyAsync(d => d.Id == deploymentId)).Should().BeTrue();
+        (await check.AuditEvents.AnyAsync(e => e.Action == "UnregisterCluster")).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// The unregister runs serializable, so a concurrent change to what it read makes Postgres
+    /// abort it (40001). That is not a broken reference but bad timing, and the person is told to
+    /// try again rather than shown a database error.
+    /// </summary>
+    [Fact]
+    public void A_serialization_failure_is_answered_with_try_again()
+    {
+        ClusterUnregisterResult conflict = ClusterUnregisterResult.FromDatabaseRefusal(
+            ClusterUnregisterPlan.Empty, new DbUpdateException("wrapped", new FakeDbException("could not serialize access", "40001")));
+        ClusterUnregisterResult broken = ClusterUnregisterResult.FromDatabaseRefusal(
+            ClusterUnregisterPlan.Empty, new FakeDbException("violates foreign key constraint", "23503"));
+
+        conflict.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
+        conflict.Message.Should().Contain("try again");
+        broken.Outcome.Should().Be(ClusterUnregisterOutcome.Failed);
+        broken.Message.Should().Contain("violates foreign key constraint");
+        broken.Message.Should().NotContain("try again");
+    }
+
+    // ── The audit trail ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Unregistering leaves a trace: who did it, which cluster, and which deployment records went
+    /// with it. And the history of those deployments is kept — their audit events used to go with
+    /// them by cascade; now they stay, no longer attached to a deployment that does not exist.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterCluster_RecordsWhoDidItAndKeepsTheRemovedDeploymentsHistory()
+    {
+        Guid deploymentId = await SeedDeploymentAsync("journal-prod", clusterId);
+        Guid earlierEventId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.AuditEvents.Add(new AuditEvent
+            {
+                Id = earlierEventId, DeploymentId = deploymentId, Action = "RestartWorkload", ResourceKind = "Deployment",
+                ResourceName = "journal", PerformedBy = "someone@entit.se",
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(tenantId, clusterId, [deploymentId], "ops@entit.se");
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+
+        AuditEvent unregistered = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == "UnregisterCluster");
+        unregistered.PerformedBy.Should().Be("ops@entit.se");
+        unregistered.ResourceKind.Should().Be("KubernetesCluster");
+        unregistered.ResourceName.Should().Be("prod-a");
+        unregistered.Details.Should().Contain(clusterId.ToString()).And.Contain(deploymentId.ToString()).And.Contain("journal-prod");
+
+        AuditEvent earlier = await check.AuditEvents.AsNoTracking().SingleAsync(e => e.Id == earlierEventId);
+        earlier.DeploymentId.Should().BeNull();
+        earlier.Action.Should().Be("RestartWorkload");
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private sealed record SeededLink(Guid DeploymentId, Guid BindingId, Guid AllowanceId);
+
+    /// <summary>
+    /// Redis "sessions" on the cluster being unregistered, used by the app's deployment on the
+    /// OTHER cluster (a cache binding), and the app allowed to use it in production.
+    /// </summary>
+    private async Task<SeededLink> SeedAppElsewhereUsingRedisHereAsync()
+    {
+        Guid deploymentId = await SeedDeploymentAsync("journal-prod", otherClusterId);
+        Guid bindingId = await SeedRedisWithBindingAsync(clusterId, deploymentId, tenantId);
+        Guid allowanceId = Guid.NewGuid();
+
+        await using ApplicationDbContext ctx = db.CreateContext();
+        Guid redisId = await ctx.CacheBindings.Where(b => b.Id == bindingId).Select(b => b.RedisClusterId).SingleAsync();
+        ctx.AppAllowedCaches.Add(new AppAllowedCache { Id = allowanceId, AppId = appId, EnvironmentId = envId, RedisClusterId = redisId });
+        await ctx.SaveChangesAsync();
+
+        return new SeededLink(deploymentId, bindingId, allowanceId);
+    }
+
+    private async Task<Guid> SeedRedisWithBindingAsync(Guid onCluster, Guid deploymentId, Guid owner)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        RedisCluster redis = new()
+        {
+            Id = Guid.NewGuid(), TenantId = owner, KubernetesClusterId = onCluster, Name = "sessions",
+            Namespace = "redis", RedisVersion = "7.2", StorageSize = "1Gi",
+        };
+        ctx.RedisClusters.Add(redis);
+        await ctx.SaveChangesAsync();
+
+        Guid bindingId = Guid.NewGuid();
+        ctx.CacheBindings.Add(new CacheBinding
+        {
+            Id = bindingId, TenantId = owner, RedisClusterId = redis.Id, AppDeploymentId = deploymentId, KubernetesSecretName = "journal-redis",
+        });
+        await ctx.SaveChangesAsync();
+        return bindingId;
+    }
+
+    private async Task<Guid> TenantOfClusterAsync(Guid id)
+    {
+        await using ApplicationDbContext ctx = db.CreateContext();
+        return await ctx.KubernetesClusters.Where(c => c.Id == id).Select(c => c.TenantId).SingleAsync();
+    }
+
+    /// <summary>A database error with a SQLSTATE, the way Npgsql reports one.</summary>
+    private sealed class FakeDbException(string message, string sqlState) : System.Data.Common.DbException(message)
+    {
+        public override string SqlState { get; } = sqlState;
+    }
 
     private async Task<Guid> SeedDeploymentAsync(string name, Guid onCluster, Guid? parentId = null)
     {

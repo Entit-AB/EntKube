@@ -138,6 +138,128 @@ public class TenantPurgeReferenceGapsTests : IDisposable
         foreign.AppId.Should().BeNull("the app it named was removed with its tenant, but the ticket is theirs");
     }
 
+    /// <summary>
+    /// A work authorisation says what the customer approved. With neither a ticket nor an app it
+    /// is the customer's go-ahead for the whole month — and with no hours, without a ceiling.
+    /// So when the ticket or app an authorisation was given for goes with the purged tenant, the
+    /// authorisation goes too. Clearing its links instead would quietly turn another tenant's
+    /// narrow "yes, for this ticket" into a blanket "yes, for everything this month".
+    ///
+    /// <para>How a tenant comes to hold an authorisation for this tenant's ticket: the ticket was
+    /// filed with them and moved here. A move rewrites the ticket's own tenant and customer, and
+    /// nothing else.</para>
+    /// </summary>
+    [Fact]
+    public async Task DeleteTenant_WhenAnotherTenantAuthorisedWorkOnOneOfItsTicketsOrApps_DeletesThatAuthorisationRatherThanWideningIt()
+    {
+        Seeded ours = await SeedTenantWithEverythingAsync("Acme", "acme", ticketNumber: 1);
+        Seeded theirs = await SeedTenantWithEverythingAsync("Other", "other", ticketNumber: 2);
+        Guid forOurTicket = Guid.NewGuid();
+        Guid forOurApp = Guid.NewGuid();
+        Guid theirBlanket = Guid.NewGuid();
+        DateTime month = new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            // Their customer approved, without a ceiling, work on a ticket that has since moved to
+            // us, and work on one of our apps; and separately gave a blanket go-ahead of 10 hours.
+            ctx.WorkAuthorisations.AddRange(
+                new WorkAuthorisation
+                {
+                    Id = forOurTicket, TenantId = theirs.TenantId, CustomerId = theirs.CustomerId,
+                    TicketId = ours.TicketId, Month = month, ApprovedBy = "their customer",
+                },
+                new WorkAuthorisation
+                {
+                    Id = forOurApp, TenantId = theirs.TenantId, CustomerId = theirs.CustomerId,
+                    AppId = ours.AppId, Month = month, ApprovedBy = "their customer",
+                },
+                new WorkAuthorisation
+                {
+                    Id = theirBlanket, TenantId = theirs.TenantId, CustomerId = theirs.CustomerId,
+                    Month = month, Hours = 10m, ApprovedBy = "their customer",
+                });
+            await ctx.SaveChangesAsync();
+        }
+
+        bool removed = await tenants.DeleteTenantAsync(ours.TenantId);
+
+        removed.Should().BeTrue();
+
+        await using ApplicationDbContext check = db.CreateContext();
+
+        // The two narrow approvals went with what they were given for.
+        (await check.WorkAuthorisations.AnyAsync(w => w.Id == forOurTicket)).Should().BeFalse();
+        (await check.WorkAuthorisations.AnyAsync(w => w.Id == forOurApp)).Should().BeFalse();
+
+        // Their blanket approval is exactly as it was, and it is still the only blanket one.
+        List<WorkAuthorisation> blanket = await check.WorkAuthorisations.AsNoTracking()
+            .Where(w => w.TenantId == theirs.TenantId && w.TicketId == null && w.AppId == null)
+            .ToListAsync();
+        blanket.Should().ContainSingle();
+        blanket[0].Id.Should().Be(theirBlanket);
+        blanket[0].Hours.Should().Be(10m);
+    }
+
+    /// <summary>
+    /// A ticket moved from one tenant to another keeps its attachments, issue links and
+    /// highlights — but those rows keep the tenant they were written in, because a move rewrites
+    /// only the ticket's own columns. Purging the tenant the ticket LEFT used to delete them by
+    /// that column, stripping a ticket that now lives somewhere else. They belong to the ticket,
+    /// so they go only with a ticket that is going; a row with no ticket at all (a draft for a
+    /// new ticket) still goes with its tenant.
+    /// </summary>
+    [Fact]
+    public async Task DeleteTenant_WhenOneOfItsTicketsMovedToAnotherTenant_LeavesThatTicketItsAttachmentsAndLinks()
+    {
+        Seeded ours = await SeedTenantWithEverythingAsync("Acme", "acme", ticketNumber: 1);
+        Seeded theirs = await SeedTenantWithEverythingAsync("Other", "other", ticketNumber: 2);
+        Guid attachmentId = Guid.NewGuid();
+        Guid issueLinkId = Guid.NewGuid();
+        Guid highlightId = Guid.NewGuid();
+        Guid newTicketDraftId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            // Their ticket was filed with us first: what was written on it then carries our tenant.
+            TicketEvent comment = new() { Id = Guid.NewGuid(), TicketId = theirs.TicketId, Kind = TicketEventKind.Note, Detail = "Logs attached." };
+            ctx.TicketEvents.Add(comment);
+            await ctx.SaveChangesAsync();
+
+            ctx.TicketAttachments.Add(new TicketAttachment
+            {
+                Id = attachmentId, TenantId = ours.TenantId, TicketId = theirs.TicketId, FileName = "error.log",
+            });
+            ctx.TicketIssueLinks.Add(new TicketIssueLink
+            {
+                Id = issueLinkId, TenantId = ours.TenantId, TicketId = theirs.TicketId,
+                Url = "https://issues.example.invalid/1", Reference = "BUG-1",
+            });
+            ctx.TicketHighlights.Add(new TicketHighlight
+            {
+                Id = highlightId, TenantId = ours.TenantId, EventId = comment.Id, Text = "Logs attached.",
+            });
+
+            // And a draft of a new ticket in our tenant, which belongs to no ticket at all.
+            ctx.TicketDrafts.Add(new TicketDraft { Id = newTicketDraftId, TenantId = ours.TenantId, Kind = TicketDraftKind.SharedNewTicket, Title = "Half-written" });
+            await ctx.SaveChangesAsync();
+        }
+
+        bool removed = await tenants.DeleteTenantAsync(ours.TenantId);
+
+        removed.Should().BeTrue();
+
+        await using ApplicationDbContext check = db.CreateContext();
+
+        // Their ticket keeps what is written on it.
+        (await check.TicketAttachments.AnyAsync(a => a.Id == attachmentId)).Should().BeTrue();
+        (await check.TicketIssueLinks.AnyAsync(l => l.Id == issueLinkId)).Should().BeTrue();
+        (await check.TicketHighlights.AnyAsync(h => h.Id == highlightId)).Should().BeTrue();
+
+        // Our draft of a new ticket went with us.
+        (await check.TicketDrafts.AnyAsync(d => d.Id == newTicketDraftId)).Should().BeFalse();
+    }
+
     private sealed record Seeded(Guid TenantId, Guid CustomerId, Guid AppId, Guid TicketId);
 
     /// <summary>
