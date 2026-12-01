@@ -25,4 +25,33 @@ public sealed class SupportApi(IDbContextFactory<SupportDbContext> dbFactory) : 
                 t.CustomerId, t.AppId, t.TargetPercent, t.MeasurementWindowDays))
             .ToListAsync(ct);
     }
+
+    public async Task<IReadOnlyList<OnCallContact>> GetOnCallNowAsync(
+        Guid tenantId, DateTime at, CancellationToken ct = default)
+    {
+        await using SupportDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // The roster is the tenant's own: the filter on the schedule's tenant comes first, and
+        // nothing below it widens the question.
+
+        List<OnCallContact> shifts = await db.OnCallShifts
+            .Where(shift => shift.Schedule.TenantId == tenantId
+                         && shift.Schedule.IsEnabled
+                         && shift.StartsAt <= at
+                         && shift.EndsAt > at
+                         && shift.AssigneeEmail != null
+                         && shift.AssigneeEmail != "")
+            .OrderBy(shift => shift.Schedule.Name)
+            .Select(shift => new OnCallContact(shift.AssigneeName, shift.AssigneeEmail!))
+            .ToListAsync(ct);
+
+        // One person can be on two schedules, or on both sides of a handover. They get one page.
+
+        return
+        [
+            .. shifts
+                .DistinctBy(contact => contact.Email.Trim().ToLowerInvariant())
+                .Select(contact => contact with { Email = contact.Email.Trim() }),
+        ];
+    }
 }

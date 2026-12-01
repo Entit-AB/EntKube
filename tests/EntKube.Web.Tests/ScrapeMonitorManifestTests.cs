@@ -64,6 +64,23 @@ public class ScrapeMonitorManifestTests
             .Should().Equal(planned.Select(p => p.Manifest.ToJsonString()));
     }
 
+    /// <summary>
+    /// The RabbitMQQueueNoConsumers alert reads per-queue depth and consumer counts, which the broker
+    /// serves only when asked for those families by name. The question has to reach the monitor.
+    /// </summary>
+    [Fact]
+    public void The_RabbitMQ_monitor_asks_the_broker_for_its_per_queue_figures()
+    {
+        JsonObject rabbit = AWideSet().Single(p => p.Manifest["metadata"]!["name"]!.GetValue<string>() == "events-metrics").Manifest;
+
+        List<JsonNode?> detailed = [.. rabbit["spec"]!["endpoints"]!.AsArray()
+            .Where(e => e!["path"]!.GetValue<string>() == "/metrics/detailed")];
+
+        detailed.Should().HaveCount(2, "one for a plain broker and one for a broker with TLS, like the aggregated scrape");
+        detailed[0]!["params"]!["family"]!.AsArray().Select(f => f!.GetValue<string>())
+            .Should().Equal("queue_coarse_metrics", "queue_consumer_count");
+    }
+
     /// <summary>A database called "true" has a label whose value is the word, not the truth value.</summary>
     [Fact]
     public void A_value_that_looks_like_something_else_stays_a_string()

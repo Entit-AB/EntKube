@@ -133,6 +133,21 @@ public static partial class ScrapeMonitorManifest
         else json["targetPort"] = endpoint.ContainerPort;
 
         json["path"] = endpoint.Path;
+
+        if (endpoint.Params is { Count: > 0 } asked)
+        {
+            JsonObject query = [];
+
+            foreach ((string name, IReadOnlyList<string> values) in asked)
+            {
+                JsonArray list = [];
+                foreach (string value in values) list.Add(value);
+                query[name] = list;
+            }
+
+            json["params"] = query;
+        }
+
         json["scheme"] = overTls ? "https" : "http";
 
         if (overTls) json["tlsConfig"] = new JsonObject { ["insecureSkipVerify"] = true };

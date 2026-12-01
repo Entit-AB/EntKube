@@ -92,6 +92,16 @@ public static class ProductionBaseline
             ]),
 
         new BaselineCapability(
+            "self-healing",
+            "Self-healing",
+            "Restarts scale-from-zero workloads the Kubernetes deployment controller has stopped acting on, "
+            + "and raises an alert when it had to.",
+            "bi-bandaid",
+            [
+                new BaselineStep("entkube-selfheal"),
+            ]),
+
+        new BaselineCapability(
             BackupsKey,
             "Backups",
             "Velero cluster backup/restore to an S3 target (pairs with CubeFS object storage).",

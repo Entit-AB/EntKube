@@ -39,6 +39,15 @@ public sealed record ResolvedTargets(
 /// </summary>
 public static class ScrapedEndpoints
 {
+    /// <summary>
+    /// Whether one of our own endpoints scrapes what the port serves by itself. One that puts a
+    /// question to the port (RabbitMQ's per-queue families) gets other series, so it is left out of
+    /// "where would our monitor scrape" exactly as such an endpoint on somebody else's monitor is
+    /// left out of "where does theirs" — see <see cref="ServesItsOwnMetrics"/>.
+    /// </summary>
+    private static bool AsksForThePortsOwnMetrics(ScrapeEndpointSpec endpoint)
+        => ServesItsOwnMetrics(endpoint.Path, endpoint.Params is { Count: > 0 });
+
     /// <summary>Where one of EntKube's own monitors would scrape.</summary>
     public static ResolvedTargets Of(MonitorSpec monitor, LiveNamespace ns)
     {
@@ -47,7 +56,7 @@ public static class ScrapedEndpoints
             List<V1Pod> selected = [.. RunningPods(ns).Where(p => monitor.Selector.Matches(Labels(p)) is true)];
 
             return new ResolvedTargets(selected, Distinct(
-                from endpoint in monitor.Endpoints
+                from endpoint in monitor.Endpoints.Where(AsksForThePortsOwnMetrics)
                 from pod in selected
                 from port in DeclaredPorts(pod)
                 where endpoint.Port is not null ? port.Name == endpoint.Port : port.ContainerPort == endpoint.ContainerPort
@@ -58,7 +67,7 @@ public static class ScrapedEndpoints
 
         List<(ScrapedEndpoint Endpoint, string Service)> reached =
         [
-            .. from endpoint in monitor.Endpoints
+            .. from endpoint in monitor.Endpoints.Where(AsksForThePortsOwnMetrics)
                from service in services
                from port in service.Spec?.Ports ?? []
                where port.Name == endpoint.Port

@@ -25,6 +25,13 @@ public sealed record SlaTargetSummary(
     int MeasurementWindowDays);
 
 /// <summary>
+/// Somebody the on-call roster says can be reached right now, and where to reach them.
+/// </summary>
+/// <param name="Name">Who it is, for the log and for the message's greeting.</param>
+/// <param name="Email">Where a page is sent. Never empty: a shift with no address is not a contact.</param>
+public sealed record OnCallContact(string Name, string Email);
+
+/// <summary>
 /// What the rest of the product may ask of Support.
 ///
 /// <para>Support owns the commercial layer — contracts, tickets, time, the service-level
@@ -74,4 +81,17 @@ public interface ISupportApi
     /// </summary>
     Task<IReadOnlyList<SlaTargetSummary>> GetSlaTargetsAsync(
         Guid tenantId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Whoever the tenant's on-call roster has at a given moment, with an address to reach them at.
+    ///
+    /// <para>Support owns the roster; Telemetry owns the alerts. Until this existed the two never
+    /// met: a critical alert went to notification channels only, and on 2026-11-30 that meant six
+    /// hours in which the person on call was never told. Telemetry asks this to know who to page.</para>
+    ///
+    /// <para>Disabled schedules are left out, as is anybody without an address, and a person on two
+    /// overlapping shifts is named once.</para>
+    /// </summary>
+    Task<IReadOnlyList<OnCallContact>> GetOnCallNowAsync(
+        Guid tenantId, DateTime at, CancellationToken ct = default);
 }

@@ -693,8 +693,25 @@ public class ComponentLifecycleService(
 
         if (component.ComponentType == "Manifest")
         {
-            string manifestYaml = await SubstituteManifestPlaceholdersAsync(
-                component.HelmValues ?? "", component, ct);
+            CatalogEntry? manifestCatalog =
+                ComponentCatalog.ResolveForComponent(component.Name, component.HelmChartName);
+
+            // A workload EntKube publishes itself is applied from the catalog, not from the copy
+            // stored when it was registered: its manifest carries the image version, so the stored
+            // copy would put the old version back on every apply. See ManifestFollowsCatalog.
+            string storedOrCatalog = manifestCatalog is { ManifestFollowsCatalog: true, DefaultValues: not null }
+                ? manifestCatalog.DefaultValues
+                : component.HelmValues ?? "";
+
+            string manifestYaml = await SubstituteManifestPlaceholdersAsync(storedOrCatalog, component, ct);
+
+            // Its image comes from EntKube's private registry, and it is the cluster's kubelet that
+            // pulls it. The credential has to be in the namespace before the pod is — otherwise the
+            // component is reported as installed and sits in ImagePullBackOff.
+            if (manifestCatalog?.ImageRegistryHost is not null)
+            {
+                await EnsureImagePullSecretAsync(tenantId, component, manifestCatalog, ct);
+            }
 
             // Refuse a manifest with nothing in it, here, rather than letting kubectl say
             // "error: no objects passed to apply" — which is true, unhelpful, and names neither the
@@ -1000,6 +1017,10 @@ public class ComponentLifecycleService(
         if (component.HelmChartName == "kube-prometheus-stack")
         {
             valuesYaml = YamlFormMerger.EnsurePrometheusScrapeDefaults(valuesYaml ?? "", valuesCatalog?.DefaultValues);
+
+            // EntKube's own alert rules follow the catalog on every apply, so a rule corrected
+            // after an incident reaches the clusters that already exist. See PlatformAlertRules.
+            valuesYaml = YamlFormMerger.EnsurePlatformAlertRules(valuesYaml ?? "", valuesCatalog?.DefaultValues);
         }
 
         // SeaweedFS: its NetworkPolicies close the metrics port to everyone but its own pods, so the cluster's
