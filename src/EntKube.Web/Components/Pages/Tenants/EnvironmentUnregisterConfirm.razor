@@ -1,0 +1,302 @@
+@using EntKube.Web.Components.Pages.Shared
+@using EntKube.Web.Data
+@using EntKube.Web.Services
+@inject TenantService TenantService
+@inject ToastService Toasts
+@inject CurrentActor Actor
+
+@* ═══════════════════════════════════════════════════════════════════
+   The environments list's "Unregister" confirmation.
+
+   Before anyone confirms, it asks what unregistering would mean: what
+   refuses it (clusters still registered in it, a deployment of it on a
+   cluster elsewhere, its storage, access that may be live, a git
+   repository or another environment using something of it), what goes
+   with it (each app's and customer's settings for it), and the secrets
+   bound to it. It shows that, offers the matching button, and shows
+   whatever the unregister answers — a refusal or a failure stays on the
+   page instead of escaping as "an error has occurred".
+
+   The decision itself is TenantService.UnregisterEnvironmentAsync; this
+   component only shows it.
+   ═══════════════════════════════════════════════════════════════════ *@
+
+<div class="mt-2 p-2 bg-body-secondary rounded small" data-test="unregister-confirm" @onclick:stopPropagation="true">
+    @if (loading)
+    {
+        <span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span>Checking what unregistering would mean…</span>
+    }
+    else if (!MayUnregister)
+    {
+        @* Nothing is read for somebody who may not unregister: the plan names secrets, clusters and
+           people, which this section's own permission does not cover. *@
+        <div class="d-flex align-items-center justify-content-between" data-test="unregister-refused">
+            <span class="text-muted"><i class="bi bi-lock me-1"></i>@UnregisterNeeds</span>
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Close</button>
+        </div>
+    }
+    else if (unregistered)
+    {
+        @* Done — only the page's refresh afterwards went wrong (the error below says so). *@
+        <div class="d-flex align-items-center justify-content-between">
+            <span><i class="bi bi-check-circle me-1"></i><strong>@EnvironmentName</strong> was unregistered.</span>
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Close</button>
+        </div>
+    }
+    else if (plan is null)
+    {
+        @* The environment went away while the page was open, or the plan could not be read (the error below says which). *@
+        <div class="d-flex align-items-center justify-content-between">
+            <span class="text-muted">Nothing to unregister.</span>
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Close</button>
+        </div>
+    }
+    else
+    {
+        <p class="mb-2">
+            Unregistering <strong>@EnvironmentName</strong> makes EntKube forget it. Nothing on any cluster is touched.
+        </p>
+
+        @if (plan.Blockers.Count > 0)
+        {
+            <div class="alert alert-warning py-2 mb-2" data-test="unregister-blockers">
+                <strong>It cannot be unregistered yet:</strong>
+                <ul class="mb-0 ps-3">
+                    @foreach (string blocker in plan.Blockers)
+                    {
+                        <li>@blocker</li>
+                    }
+                </ul>
+            </div>
+        }
+        else
+        {
+            @if (plan.Settings.Count > 0 || plan.OtherTenantsRecords > 0)
+            {
+                <div class="mb-2" data-test="unregister-settings">
+                    <strong>These go with it:</strong>
+                    <ul class="mb-0 ps-3">
+                        @foreach (string setting in plan.Settings)
+                        {
+                            <li>@setting</li>
+                        }
+
+                        @if (plan.OtherTenantsRecords > 0)
+                        {
+                            <li>@OtherTenantsInWords</li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            @if (plan.Credentials.Count > 0)
+            {
+                <div class="mb-2">
+                    <strong>Secrets bound to it.</strong>
+                    They cannot stay behind: unbound, a secret would be shared with every environment of its app.
+                    They go only if you ask for that below.
+                    <table class="table table-sm mb-1 mt-1" data-test="unregister-credentials">
+                        <thead>
+                            <tr><th>Secret</th><th>Belongs to</th><th>Kind</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (EnvironmentCredential credential in plan.Credentials)
+                            {
+                                <tr>
+                                    <td>@credential.Name</td>
+                                    <td>@credential.Owner</td>
+                                    <td>@KindInWords(credential.Kind)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (plan.Credentials.Count > 0 && !MayRemoveSecrets)
+            {
+                <div class="text-muted mb-2">@SecretsNeed</div>
+            }
+        }
+
+        <div class="d-flex flex-wrap gap-1">
+            @if (plan.Blockers.Count == 0)
+            {
+                @if (plan.Credentials.Count > 0)
+                {
+                    @* Disabled rather than hidden, with the reason above, so the person knows what it would take. *@
+                    <button class="btn btn-sm btn-danger" data-test="unregister-with-secrets"
+                            disabled="@(busy || !MayRemoveSecrets)" @onclick="() => UnregisterAsync(removeCredentials: true)">
+                        @EnvironmentUnregisterWording.RemoveSecretsButton(plan.Credentials.Count)
+                    </button>
+                }
+                else
+                {
+                    <button class="btn btn-sm btn-secondary" data-test="unregister-plain"
+                            disabled="@busy" @onclick="() => UnregisterAsync(removeCredentials: false)">
+                        Unregister
+                    </button>
+                }
+            }
+
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" disabled="@busy" @onclick="OnCancel">Cancel</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <div class="alert alert-danger py-1 px-2 mt-2 mb-0" data-test="unregister-error">@error</div>
+    }
+</div>
+
+@code {
+    [Parameter] public Guid TenantId { get; set; }
+    [Parameter] public Guid EnvironmentId { get; set; }
+    [Parameter] public string EnvironmentName { get; set; } = "";
+    [Parameter] public EventCallback OnCancel { get; set; }
+    [Parameter] public EventCallback OnUnregistered { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. Handed nothing means
+    // no access: a forgotten wiring refuses instead of allowing.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool loading = true;
+    private bool busy;
+    private bool unregistered;
+    private EnvironmentUnregisterPlan? plan;
+    private string? error;
+
+    private EffectivePermissions Held => Permissions ?? EffectivePermissions.Nothing;
+
+    /// <summary>Making EntKube forget an environment is the environment's Manage.</summary>
+    private bool MayUnregister => Held.Allows(TenantFeature.Environments, AccessLevel.Manage);
+
+    /// <summary>Removing the secrets bound to it needs both: the environment's Manage and the secrets'.</summary>
+    private bool MayRemoveSecrets => MayUnregister && Held.Allows(TenantFeature.Secrets, AccessLevel.Manage);
+
+    private const string UnregisterNeeds = "Unregistering an environment needs Environments: Manage.";
+
+    private const string SecretsNeed =
+        "Removing the secrets bound to it needs Environments: Manage and Secrets: Manage. Ask somebody who has both.";
+
+    /// <summary>Another tenant's records are counted, never named.</summary>
+    private string OtherTenantsInWords => plan!.OtherTenantsRecords == 1
+        ? "1 record of another tenant"
+        : $"{plan.OtherTenantsRecords} records of another tenant";
+
+    private static string KindInWords(EnvironmentCredentialKind kind) => kind switch
+    {
+        EnvironmentCredentialKind.VaultSecret => "App secret",
+        EnvironmentCredentialKind.RegistryCredential => "Registry credential",
+        EnvironmentCredentialKind.GitCredential => "Git credential",
+        _ => kind.ToString(),
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Somebody who may not unregister is told so, and the plan is not read: it names secrets,
+        // clusters and the people holding just-in-time access.
+        if (!MayUnregister)
+        {
+            loading = false;
+            return;
+        }
+
+        // The confirmation opens by reading the plan. If even that fails, the page says so rather
+        // than offering a button whose outcome nobody could predict.
+        try
+        {
+            plan = await TenantService.GetEnvironmentUnregisterPlanAsync(TenantId, EnvironmentId);
+
+            if (plan is null)
+            {
+                error = EnvironmentUnregisterResult.NotFound().Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = $"Could not check what unregistering would mean: {ex.Message}";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task UnregisterAsync(bool removeCredentials)
+    {
+        // A second click that reached the server before the disabled button reached the browser.
+        if (busy)
+        {
+            return;
+        }
+
+        error = null;
+
+        // The permissions are asked here in the handler, not only where the buttons are drawn: a
+        // Blazor event runs on the server whatever the page showed. Forgetting an environment is
+        // the environment's Manage; removing the secrets bound to it is the secrets' Manage too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Environments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (removeCredentials && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        EnvironmentUnregisterResult result;
+
+        try
+        {
+            // The plan carried along is exactly what the person was shown — no more. Anything that
+            // arrived since makes the service refuse with the fresh plan.
+            string actor = await Actor.NameAsync();
+
+            result = await TenantService.UnregisterEnvironmentAsync(TenantId, EnvironmentId, plan, removeCredentials, actor);
+        }
+        catch (Exception ex)
+        {
+            // Whatever the service threw stays on the page instead of taking it down.
+            error = $"Unregistering the environment failed: {ex.Message}";
+            return;
+        }
+        finally
+        {
+            busy = false;
+        }
+
+        if (!result.Succeeded)
+        {
+            // Refused or failed. The person reads why, and the confirmation redraws from the plan
+            // the service decided on, so the lists and the buttons are current. A block is already
+            // spelled out in that list, so it is not repeated underneath. An environment that is
+            // gone has nothing left to confirm.
+            // A failure keeps what was shown: the database may have refused before the plan was
+            // read again, and an empty plan would make the environment look as if it took nothing along.
+            error = result.Outcome == EnvironmentUnregisterOutcome.Blocked ? null : result.Message;
+            plan = result.Outcome switch
+            {
+                EnvironmentUnregisterOutcome.NotFound => null,
+                EnvironmentUnregisterOutcome.Failed => plan,
+                _ => result.Plan,
+            };
+            return;
+        }
+
+        // Unregistered and committed. Telling the page is a separate step: if its refresh fails,
+        // the person must not read that unregistering failed and try again.
+        unregistered = true;
+
+        try
+        {
+            await OnUnregistered.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = $"The environment was unregistered, but the list could not be refreshed: {ex.Message}";
+        }
+    }
+}

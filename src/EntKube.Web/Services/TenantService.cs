@@ -266,32 +266,580 @@ public class TenantService(
         return environment;
     }
 
-    /// <param name="tenantId">
-    /// Whose environment. The <c>ExecuteDeleteAsync</c> below drops every
-    /// <c>CustomerEnvironment</c> for the id, so an unscoped delete removes another tenant's
-    /// deployment stage and every customer's membership of it.
-    /// </param>
-    public async Task<bool> DeleteEnvironmentAsync(
+    /// <summary>
+    /// What unregistering this environment would do, for the confirmation to show before anything
+    /// is touched. Read-only. Null when the tenant has no such environment — another tenant's
+    /// included, which is answered exactly like one that does not exist.
+    /// </summary>
+    public async Task<EnvironmentUnregisterPlan?> GetEnvironmentUnregisterPlanAsync(
         Guid tenantId, Guid id, CancellationToken ct = default)
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
-        Data.Environment? environment = await db.Environments
-            .FirstOrDefaultAsync(e => e.Id == id && e.TenantId == tenantId, ct);
+        bool ours = await db.Environments.AnyAsync(e => e.Id == id && e.TenantId == tenantId, ct);
 
-        if (environment is null)
+        if (!ours)
         {
-            return false;
+            return null;
         }
 
-        // Customer memberships are held by a Restrict FK, and carry no data of their
-        // own, so they go with the environment rather than blocking its deletion.
-        await db.CustomerEnvironments.Where(ce => ce.EnvironmentId == id).ExecuteDeleteAsync(ct);
-
-        db.Environments.Remove(environment);
-        await db.SaveChangesAsync(ct);
-        return true;
+        EnvironmentPlanReading reading = await PlanEnvironmentUnregisterAsync(db, tenantId, id, ct);
+        return reading.Plan;
     }
+
+    /// <summary>
+    /// Unregisters an environment: EntKube forgets the deployment stage, and nothing on any cluster
+    /// is touched.
+    ///
+    /// <para>An environment is the place every app's per-stage settings hang from, so a plain
+    /// delete trips over all of them — eighteen tables hold it by a Restrict key — and two let go
+    /// in a way that is worse than failing: an app secret or registry credential whose environment
+    /// is set to nothing becomes one <i>shared by every environment of the app</i>. So the plan is
+    /// read first, and the unregister carries out exactly that plan or nothing at all.</para>
+    /// </summary>
+    /// <param name="tenantId">Whose environment. Another tenant's is answered as not found.</param>
+    /// <param name="seen">
+    /// The plan the person was shown. If what would go with the environment is not what they saw,
+    /// the unregister refuses with the fresh plan. Null means they were shown nothing, which only
+    /// an environment that takes nothing along can be unregistered on.
+    /// </param>
+    /// <param name="removeCredentials">
+    /// Whether the person asked for the secrets bound to the environment to be removed with it.
+    /// </param>
+    /// <param name="performedBy">Who is unregistering it, for the audit trail.</param>
+    public async Task<EnvironmentUnregisterResult> UnregisterEnvironmentAsync(
+        Guid tenantId, Guid id, EnvironmentUnregisterPlan? seen, bool removeCredentials = false,
+        string? performedBy = null, CancellationToken ct = default)
+    {
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        EnvironmentUnregisterPlan plan = EnvironmentUnregisterPlan.Empty;
+
+        try
+        {
+            // Everything happens in one serializable transaction, and the plan is read inside it,
+            // so what we decide on is what we delete: anything added between our reading and our
+            // deleting makes the database abort one of us rather than letting the delete take it
+            // along unseen.
+            await using Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx =
+                await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+
+            // First, is this the tenant's environment at all — asked inside the transaction, so
+            // two unregisters of one environment (a double click, two people) cannot both get
+            // past it. Another tenant's environment is answered exactly like one that does not exist.
+            string? environmentName = await db.Environments
+                .Where(e => e.Id == id && e.TenantId == tenantId)
+                .Select(e => e.Name)
+                .FirstOrDefaultAsync(ct);
+
+            if (environmentName is null)
+            {
+                return EnvironmentUnregisterResult.NotFound();
+            }
+
+            EnvironmentPlanReading reading = await PlanEnvironmentUnregisterAsync(db, tenantId, id, ct);
+            plan = reading.Plan;
+
+            // Anything that refuses the unregister outright is reported, and nothing is touched.
+            if (plan.Blockers.Count > 0)
+            {
+                return EnvironmentUnregisterResult.Blocked(plan);
+            }
+
+            // What goes along must be what the person saw. A setting added since the dialog
+            // opened was never shown, so we hand back the fresh plan instead of removing it.
+            if (!plan.IsWhatWasShown(seen))
+            {
+                return EnvironmentUnregisterResult.PlanChanged(plan);
+            }
+
+            // Secrets bound to the environment go only with the person's explicit say-so. They
+            // cannot stay behind either: unbinding one would share it with every environment.
+            if (plan.Credentials.Count > 0 && !removeCredentials)
+            {
+                return EnvironmentUnregisterResult.CredentialsNotConfirmed(plan);
+            }
+
+            // The unregister goes into the trail first: who, which environment, and what went with
+            // it. Written in this transaction, so a failed unregister leaves no record of success.
+            db.AuditEvents.Add(new AuditEvent
+            {
+                Id = Guid.NewGuid(),
+                Action = "UnregisterEnvironment",
+                ResourceKind = "Environment",
+                ResourceName = environmentName,
+                Details = DescribeEnvironmentUnregister(tenantId, id, plan),
+                PerformedBy = performedBy,
+                OccurredAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync(ct);
+
+            // The just-in-time grants the plan judged to be history. Only those: a grant that
+            // appeared since was never judged, so it is left to hold the environment, and the
+            // delete below fails rather than forget access that may be live.
+            List<Guid> historicalGrantIds = [.. reading.HistoricalGrantIds];
+            await db.JitGrants.Where(g => historicalGrantIds.Contains(g.Id)).ExecuteDeleteAsync(ct);
+
+            // The secrets bound to it. Each is deleted, never unbound. A git credential takes its
+            // vaulted password or key along by cascade; a secret takes its version history.
+            await db.VaultSecrets.Where(s => s.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.DockerRegistryCredentials.Where(c => c.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.CustomerGitCredentials.Where(c => c.EnvironmentId == id).ExecuteDeleteAsync(ct);
+
+            // Each app's and customer's settings for this environment. They mean nothing once the
+            // environment is gone, and every one of them would otherwise hold it by its key.
+            await db.AppQuotas.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppRbacPolicies.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppNetworkPolicies.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppServicePorts.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.ConnectivityRules.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.ExternalDependencies.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.KedaScalers.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.KyvernoPolicies.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppAllowedCaches.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppAllowedDatabases.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppAllowedStorages.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.CustomerGitRepoPolicies.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+
+            // Three settings name the environment with no key at all. Nothing would trip on them,
+            // but they would point at an environment that no longer exists.
+            await db.CertificateDistributions.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.OutboundMtlsCredentials.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.BlueprintVariableValues.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+
+            // Then the links of apps and customers to it, and the environment itself.
+            await db.CustomerEnvironments.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            await db.AppEnvironments.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
+            int removed = await db.Environments.Where(e => e.Id == id && e.TenantId == tenantId).ExecuteDeleteAsync(ct);
+
+            // Somebody else's unregister got there first. Leaving the transaction uncommitted
+            // rolls ours back, so the trail records one unregister, not two.
+            if (removed == 0)
+            {
+                return EnvironmentUnregisterResult.NotFound();
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException)
+        {
+            // A reference nobody mapped yet, or a concurrent change the serializable transaction
+            // would not let through. The transaction rolls back, nothing is half-deleted, and the
+            // person is told what happened instead of seeing the page crash.
+            return EnvironmentUnregisterResult.FromDatabaseRefusal(plan, ex);
+        }
+
+        return EnvironmentUnregisterResult.Unregistered(plan);
+    }
+
+    /// <summary>The audit trail's account of an environment's unregister.</summary>
+    private static string DescribeEnvironmentUnregister(Guid tenantId, Guid environmentId, EnvironmentUnregisterPlan plan)
+    {
+        // This tenant's settings and secrets by name, another tenant's records as a count — the
+        // same rule as the dialog.
+        string settings = plan.Settings.Count == 0 ? "none" : string.Join("; ", plan.Settings);
+        string secrets = plan.Credentials.Count == 0
+            ? "none"
+            : string.Join("; ", plan.Credentials.Select(c => $"{c.Name} of {c.Owner} ({c.Kind}, {c.Id})"));
+        string others = plan.OtherTenantsRecords == 0 ? "" : $" Records of another tenant removed: {plan.OtherTenantsRecords}.";
+
+        return EnvironmentUnregisterWording.FitAuditDetails(
+            $"Environment {environmentId} of tenant {tenantId} unregistered; nothing on any cluster was touched. " +
+            $"Settings removed: {settings}. Secrets removed: {secrets}.{others}");
+    }
+
+    /// <summary>
+    /// What the plan reading found: the plan the person sees, and the just-in-time grants it judged
+    /// to be history — the only ones the unregister may delete.
+    /// </summary>
+    private sealed record EnvironmentPlanReading(EnvironmentUnregisterPlan Plan, IReadOnlyList<Guid> HistoricalGrantIds);
+
+    /// <summary>A record that names the environment: whose it is, and what the person knows it as.</summary>
+    private sealed record EnvironmentRow(Guid TenantId, string Name);
+
+    /// <summary>A secret of the environment that something outside it uses: whose that is, and what.</summary>
+    private sealed record EnvironmentSecretUse(Guid TenantId, string Secret, string Kind, string User);
+
+    /// <summary>
+    /// Reads what unregistering the environment would do. Every query asks by the environment
+    /// alone, not by tenant, because the delete does the same: a record of another tenant that
+    /// names this environment would go too, so it is counted here, and never named.
+    /// </summary>
+    private static async Task<EnvironmentPlanReading> PlanEnvironmentUnregisterAsync(
+        ApplicationDbContext db, Guid tenantId, Guid id, CancellationToken ct)
+    {
+        List<string> blockers = [];
+        List<string> settings = [];
+        int otherTenantsRecords = 0;
+
+        // ── What refuses it ──────────────────────────────────────────────────
+
+        // The clusters registered in it. Each cluster's own unregister is where its deployments,
+        // links and settings are shown and decided on, so the person is sent there first.
+        List<EnvironmentRow> clusters = await db.KubernetesClusters
+            .Where(c => c.EnvironmentId == id)
+            .Select(c => new EnvironmentRow(c.TenantId, c.Name))
+            .ToListAsync(ct);
+
+        if (clusters.Count > 0)
+        {
+            blockers.Add(
+                $"Clusters registered in it: {NamesAndOthers(clusters, tenantId)}. " +
+                "Unregister each first; its own confirmation shows what goes with it.");
+        }
+
+        // A deployment of this environment on a cluster registered elsewhere. No cluster's
+        // unregister would take it, so it is named here.
+        List<AppDeployment> strayDeployments = await db.AppDeployments.AsNoTracking()
+            .Include(d => d.App).ThenInclude(a => a.Customer)
+            .Include(d => d.Cluster)
+            .Where(d => d.EnvironmentId == id && d.Cluster.EnvironmentId != id)
+            .ToListAsync(ct);
+
+        foreach (AppDeployment deployment in strayDeployments.Where(d => d.App.Customer.TenantId == tenantId).OrderBy(d => d.Name, StringComparer.Ordinal))
+        {
+            blockers.Add(
+                $"Deployment {deployment.App.Name}/{deployment.Name} on cluster {deployment.Cluster.Name} belongs to this environment. " +
+                "Remove it from the app first.");
+        }
+
+        int othersDeployments = strayDeployments.Count(d => d.App.Customer.TenantId != tenantId);
+
+        if (othersDeployments > 0)
+        {
+            blockers.Add($"{othersDeployments} deployment(s) of another tenant belong to this environment.");
+        }
+
+        // Storage. A storage link names a bucket and carries its credentials, and data services
+        // anywhere may back up to it; deleting the environment would cascade it away and leave
+        // those backups with no target. It is removed deliberately, on its own page.
+        List<EnvironmentRow> storage = await db.StorageLinks
+            .Where(l => l.EnvironmentId == id)
+            .Select(l => new EnvironmentRow(l.TenantId, l.Name))
+            .ToListAsync(ct);
+
+        if (storage.Count > 0)
+        {
+            blockers.Add(
+                $"Storage that belongs to this environment: {NamesAndOthers(storage, tenantId)}. " +
+                "Remove it on the Storage page first; data services may back up to it.");
+        }
+
+        // Just-in-time access. A grant waiting for a decision, or approved and not torn down, may
+        // have a Role and RoleBinding live on a cluster — or be about to. Status is derived from
+        // timestamps, so each grant is asked rather than the database. Every other grant is history.
+        DateTime now = DateTime.UtcNow;
+        List<JitGrant> grants = await db.JitGrants.AsNoTracking()
+            .Include(g => g.App)
+            .Where(g => g.EnvironmentId == id)
+            .ToListAsync(ct);
+        List<Guid> historicalGrantIds = [];
+        int ourHistory = 0;
+
+        foreach (JitGrant grant in grants)
+        {
+            JitGrantStatus status = grant.StatusAt(now);
+            bool ended = grant.RevokedAt is not null || grant.DeniedAt is not null || grant.TornDownAt is not null;
+            bool mayHaveAccess = !ended && (status == JitGrantStatus.Pending || grant.ApprovedAt is not null);
+
+            if (!mayHaveAccess)
+            {
+                historicalGrantIds.Add(grant.Id);
+
+                if (grant.TenantId == tenantId)
+                {
+                    ourHistory++;
+                }
+                else
+                {
+                    otherTenantsRecords++;
+                }
+
+                continue;
+            }
+
+            if (grant.TenantId != tenantId)
+            {
+                blockers.Add("Just-in-time access of another tenant may be live in this environment.");
+                continue;
+            }
+
+            // A request nobody has decided on has no access to revoke yet: an approver denies it,
+            // or the requester withdraws it. An approved one is revoked, which takes its access off
+            // the cluster while EntKube can still reach it.
+            string instruction = status == JitGrantStatus.Pending
+                ? "Deny or withdraw the request first."
+                : "Revoke it first, so its access is removed from the cluster while EntKube can still reach it.";
+
+            blockers.Add(
+                $"Just-in-time access for {grant.RequestedBy} to {grant.App.Name} ({grant.Namespace}) is {status.ToString().ToLowerInvariant()}. " +
+                instruction);
+        }
+
+        // A git repository that signs in with a git credential of this environment. Removing the
+        // credential would set the repository's link to nothing, and its next clone would fail.
+        List<GitRepository> repositoriesSigningIn = await db.GitRepositories.AsNoTracking()
+            .Include(r => r.CustomerGitCredential)
+            .Where(r => r.CustomerGitCredential != null && r.CustomerGitCredential.EnvironmentId == id)
+            .ToListAsync(ct);
+
+        foreach (GitRepository repository in repositoriesSigningIn.OrderBy(r => r.Name, StringComparer.Ordinal))
+        {
+            blockers.Add(repository.TenantId == tenantId
+                ? $"Git repository {repository.Name} signs in with the git credential {repository.CustomerGitCredential!.Name}, " +
+                  "which belongs to this environment. Give the repository another credential first."
+                : "A git repository of another tenant signs in with a git credential of this environment.");
+        }
+
+        // A secret bound to this environment that something outside it uses: a certificate
+        // distribution or an outbound mTLS credential for another environment, or for every one.
+        // Removing the secret would leave that pointing at nothing.
+        List<EnvironmentSecretUse> secretUses = await (
+                from d in db.CertificateDistributions
+                join s in db.VaultSecrets on d.VaultSecretId equals s.Id
+                where s.EnvironmentId == id && (d.EnvironmentId == null || d.EnvironmentId != id)
+                select new EnvironmentSecretUse(d.TenantId, s.Name, "certificate distribution", d.Name))
+            .ToListAsync(ct);
+        secretUses.AddRange(await (
+                from m in db.OutboundMtlsCredentials
+                join s in db.VaultSecrets on m.VaultSecretId equals s.Id
+                where s.EnvironmentId == id && (m.EnvironmentId == null || m.EnvironmentId != id)
+                select new EnvironmentSecretUse(m.TenantId, s.Name, "outbound mTLS credential", m.Name))
+            .ToListAsync(ct));
+
+        // A mail server that signs people in through an app's OAuth client registration, picked by
+        // the secret's id. Removing the secret would leave the server on issuer and audience values
+        // nobody could derive again.
+        secretUses.AddRange(await (
+                from c in db.StalwartComponentConfigs
+                join s in db.VaultSecrets on c.OidcAppRegistrationSecretId equals (Guid?)s.Id
+                where s.EnvironmentId == id
+                select new EnvironmentSecretUse(c.TenantId, s.Name, "mail server", c.Hostname))
+            .ToListAsync(ct));
+
+        foreach (EnvironmentSecretUse use in secretUses.OrderBy(u => u.Secret, StringComparer.Ordinal).ThenBy(u => u.User, StringComparer.Ordinal))
+        {
+            blockers.Add(use.TenantId == tenantId
+                ? $"The secret {use.Secret} is used by the {use.Kind} {use.User}, outside this environment. Point it at another secret first."
+                : $"A secret of this environment is used by a {use.Kind} of another tenant.");
+        }
+
+        // ── What goes with it ────────────────────────────────────────────────
+
+        // Each kind is one line of this tenant's records by name; another tenant's are counted.
+        void Add(string kind, IEnumerable<EnvironmentRow> rows)
+        {
+            List<EnvironmentRow> all = [.. rows];
+            List<string> ours = [.. all.Where(r => r.TenantId == tenantId).Select(r => r.Name)];
+            otherTenantsRecords += all.Count - ours.Count;
+
+            if (ours.Count > 0)
+            {
+                settings.Add($"{kind}: {Grouped(ours)}");
+            }
+        }
+
+        Add("App links", await db.AppEnvironments
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name))
+            .ToListAsync(ct));
+
+        Add("Customer memberships", await db.CustomerEnvironments
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.Customer.TenantId, x.Customer.Name))
+            .ToListAsync(ct));
+
+        Add("Resource quotas", await db.AppQuotas
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name))
+            .ToListAsync(ct));
+
+        Add("RBAC policies", await db.AppRbacPolicies
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name + "/" + x.ServiceAccountName))
+            .ToListAsync(ct));
+
+        Add("Network policies", await db.AppNetworkPolicies
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name + "/" + x.Name))
+            .ToListAsync(ct));
+
+        // Ports and dependencies carry a number, which is put into words here rather than asked of
+        // the database.
+        List<AppServicePort> ports = await db.AppServicePorts.AsNoTracking()
+            .Include(x => x.App).ThenInclude(a => a.Customer)
+            .Where(x => x.EnvironmentId == id)
+            .ToListAsync(ct);
+        Add("Service ports", ports.Select(x => new EnvironmentRow(x.App.Customer.TenantId, $"{x.App.Name}/{x.ServiceName}:{x.Port}")));
+
+        Add("Connectivity rules", await db.ConnectivityRules
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name))
+            .ToListAsync(ct));
+
+        List<ExternalDependency> dependencies = await db.ExternalDependencies.AsNoTracking()
+            .Include(x => x.App).ThenInclude(a => a.Customer)
+            .Where(x => x.EnvironmentId == id)
+            .ToListAsync(ct);
+        Add("External dependencies", dependencies.Select(x => new EnvironmentRow(x.App.Customer.TenantId, $"{x.App.Name} → {x.Host}:{x.Port}")));
+
+        Add("KEDA scalers", await db.KedaScalers
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.TenantId, x.App.Name + "/" + x.Name))
+            .ToListAsync(ct));
+
+        // A Kyverno policy may have no name of its own; its kind names it then.
+        List<KyvernoPolicy> kyverno = await db.KyvernoPolicies.AsNoTracking()
+            .Where(x => x.EnvironmentId == id)
+            .ToListAsync(ct);
+        Add("Kyverno policies", kyverno.Select(x => new EnvironmentRow(x.TenantId, x.Name ?? x.PolicyType.ToString())));
+
+        // Which databases, caches and storage an app may use in this environment: one line for all three.
+        List<EnvironmentRow> allowances = [];
+        allowances.AddRange(await db.AppAllowedDatabases
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name))
+            .ToListAsync(ct));
+        allowances.AddRange(await db.AppAllowedCaches
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name))
+            .ToListAsync(ct));
+        allowances.AddRange(await db.AppAllowedStorages
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.App.Customer.TenantId, x.App.Name))
+            .ToListAsync(ct));
+        Add("Service allowances", allowances);
+
+        Add("Git repository policies", await db.CustomerGitRepoPolicies
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.Customer.TenantId, x.Customer.Name + ": " + x.UrlPattern))
+            .ToListAsync(ct));
+
+        Add("Certificate distributions", await db.CertificateDistributions
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.TenantId, x.Name))
+            .ToListAsync(ct));
+
+        // An outbound mTLS credential holds its app by id alone, so the app's name is looked up.
+        Add("Outbound mTLS", await (
+                from m in db.OutboundMtlsCredentials
+                join a in db.Apps on m.AppId equals a.Id into apps
+                from a in apps.DefaultIfEmpty()
+                where m.EnvironmentId == id
+                select new EnvironmentRow(m.TenantId, (a != null ? a.Name : "an app") + "/" + m.Name))
+            .ToListAsync(ct));
+
+        Add("Blueprint variable values", await db.BlueprintVariableValues
+            .Where(x => x.EnvironmentId == id)
+            .Select(x => new EnvironmentRow(x.Variable.Blueprint.TenantId, x.Variable.Name))
+            .ToListAsync(ct));
+
+        if (ourHistory > 0)
+        {
+            settings.Add($"Just-in-time access history: {ourHistory} {(ourHistory == 1 ? "grant" : "grants")}");
+        }
+
+        // ── Secrets bound to it ──────────────────────────────────────────────
+
+        // Named by what they are and whose; the app's name is looked up by id, as a secret may
+        // belong to no app at all.
+        List<EnvironmentCredential> credentials = [];
+        int otherTenantsSecrets = 0;
+
+        List<VaultSecret> secrets = await db.VaultSecrets.AsNoTracking()
+            .Include(s => s.Vault)
+            .Include(s => s.App)
+            .Where(s => s.EnvironmentId == id)
+            .ToListAsync(ct);
+        List<DockerRegistryCredential> registryCredentials = await db.DockerRegistryCredentials.AsNoTracking()
+            .Include(c => c.Vault)
+            .Include(c => c.App)
+            .Where(c => c.EnvironmentId == id)
+            .ToListAsync(ct);
+        List<CustomerGitCredential> gitCredentials = await db.CustomerGitCredentials.AsNoTracking()
+            .Include(c => c.Customer)
+            .Where(c => c.EnvironmentId == id)
+            .ToListAsync(ct);
+
+        foreach (VaultSecret secret in secrets)
+        {
+            if (secret.Vault.TenantId == tenantId)
+            {
+                credentials.Add(new EnvironmentCredential(secret.Id, EnvironmentCredentialKind.VaultSecret, secret.Name, secret.App?.Name ?? "the tenant"));
+            }
+            else
+            {
+                otherTenantsSecrets++;
+            }
+        }
+
+        foreach (DockerRegistryCredential credential in registryCredentials)
+        {
+            if (credential.Vault.TenantId == tenantId)
+            {
+                credentials.Add(new EnvironmentCredential(credential.Id, EnvironmentCredentialKind.RegistryCredential, credential.Name, credential.App?.Name ?? "the tenant"));
+            }
+            else
+            {
+                otherTenantsSecrets++;
+            }
+        }
+
+        foreach (CustomerGitCredential credential in gitCredentials)
+        {
+            if (credential.TenantId == tenantId)
+            {
+                credentials.Add(new EnvironmentCredential(credential.Id, EnvironmentCredentialKind.GitCredential, credential.Name, credential.Customer.Name));
+            }
+            else
+            {
+                otherTenantsSecrets++;
+            }
+        }
+
+        // Another tenant's secret bound to this environment. Secrets go only when somebody who may
+        // remove them asks, and nobody in this tenant may decide for another one, so it refuses —
+        // counted, never named.
+        if (otherTenantsSecrets > 0)
+        {
+            blockers.Add(
+                $"{(otherTenantsSecrets == 1 ? "1 secret" : $"{otherTenantsSecrets} secrets")} of another tenant " +
+                $"{(otherTenantsSecrets == 1 ? "is" : "are")} bound to this environment. They are not this tenant's to remove; " +
+                "ask an EntKube administrator to look into it.");
+        }
+
+        EnvironmentUnregisterPlan plan = new(
+            blockers,
+            settings,
+            [.. credentials.OrderBy(c => c.Kind).ThenBy(c => c.Owner, StringComparer.Ordinal).ThenBy(c => c.Name, StringComparer.Ordinal)])
+        {
+            OtherTenantsRecords = otherTenantsRecords,
+        };
+
+        return new EnvironmentPlanReading(plan, historicalGrantIds);
+    }
+
+    /// <summary>This tenant's names, in order, and how many more belong to another tenant.</summary>
+    private static string NamesAndOthers(IEnumerable<EnvironmentRow> rows, Guid tenantId)
+    {
+        List<EnvironmentRow> all = [.. rows];
+        string ours = string.Join(", ", all.Where(r => r.TenantId == tenantId).Select(r => r.Name).Order(StringComparer.Ordinal));
+        int others = all.Count(r => r.TenantId != tenantId);
+
+        if (others == 0)
+        {
+            return ours;
+        }
+
+        return ours.Length == 0 ? $"{others} of another tenant" : $"{ours} and {others} of another tenant";
+    }
+
+    /// <summary>Names in order, a name that occurs more than once said once with its count.</summary>
+    private static string Grouped(IEnumerable<string> names) =>
+        string.Join(", ", names
+            .GroupBy(n => n, StringComparer.Ordinal)
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => g.Count() == 1 ? g.Key : $"{g.Key} (×{g.Count()})"));
 
     // --- Customer CRUD ---
 
