@@ -594,6 +594,28 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
             .Should().Contain("Cancelled. Nothing was changed."));
     }
 
+    /// <summary>
+    /// The apply writes the monitors of every database and component on the cluster, so it is
+    /// Monitoring's change: running Keycloak, however fully, is not enough to make it.
+    /// </summary>
+    [Fact]
+    public async Task Managing_identity_is_not_enough_to_apply_the_clusters_monitors()
+    {
+        permissions = EffectivePermissions.Granting(new Dictionary<TenantFeature, AccessLevel>
+        {
+            [TenantFeature.Keycloak] = AccessLevel.Manage,
+            [TenantFeature.Monitoring] = AccessLevel.View,
+        });
+        IRenderedComponent<KeycloakMonitoringPanel> cut = UnscrapedKeycloak();
+
+        await cut.InvokeAsync(() => cut.FindAll("button").Single(b => b.TextContent.Trim() == ApplyButton).Click());
+
+        monitors.Applied.Should().BeEmpty();
+        string refusal = EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.Monitoring, AccessLevel.Edit);
+        toasts.Toasts.Should().Contain(t => t.Message == refusal);
+        cut.Find("[data-apply]").TextContent.Should().Contain(refusal, "the refusal is said where an apply's outcome always is");
+    }
+
     [Fact]
     public void An_unscraped_keycloak_the_engine_would_not_monitor_is_told_why_and_not_to_press()
     {

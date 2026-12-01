@@ -79,10 +79,10 @@
                     </div>
                 </div>
                 <div class="d-flex gap-2">
-                    <button class="btn btn-sm btn-outline-primary" @onclick="SaveConfigAsync" disabled="@busy">
+                    <button class="btn btn-sm btn-outline-primary" @onclick="SaveConfigAsync" disabled="@(busy || !MayEdit)">
                         <i class="bi bi-save me-1"></i>Save
                     </button>
-                    <button class="btn btn-sm btn-outline-secondary" @onclick="ApplyManifestAsync" disabled="@busy">
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="ApplyManifestAsync" disabled="@(busy || !MayEdit)">
                         <i class="bi bi-cloud-upload me-1"></i>Re-deploy pod
                     </button>
                     @* Deliberately not disabled when the preflight blocks. A disabled button answers a
@@ -90,7 +90,7 @@
                        nothing happened" was: an incomplete HA configuration, refused silently by a
                        control that gave no reason. Clicking now names what is in the way. *@
                     <button class="btn btn-sm btn-success" @onclick="ConfirmApplyConfiguration"
-                            disabled="@(busy || !IsPersisted)"
+                            disabled="@(busy || !IsPersisted || !MayEdit)"
                             title="@(preflight.Any(i => i.IsBlocking)
                                 ? "Blocked — click to see what has to be resolved first"
                                 : "Converge the running server onto this configuration")">
@@ -684,7 +684,7 @@
                             </div>
                         </div>
                         <div class="col-md-2">
-                            <button class="btn btn-sm btn-primary" @onclick="AddDomainAsync" disabled="@busy">Add</button>
+                            <button class="btn btn-sm btn-primary" @onclick="AddDomainAsync" disabled="@(busy || !MayEdit)">Add</button>
                         </div>
                     </div>
                 </div></div>
@@ -760,27 +760,27 @@
                                     <tr @key="domain.Id">
                                         <td class="font-monospace">@domain.Name</td>
                                         <td>
-                                            <input type="radio" name="primarydomain" checked="@domain.IsPrimary"
+                                            <input type="radio" name="primarydomain" checked="@domain.IsPrimary" disabled="@(!MayEdit)"
                                                    @onchange="() => SetPrimaryDomainAsync(domain)" />
                                         </td>
                                         <td style="min-width: 10rem">
                                             <input class="form-control form-control-sm" @bind="domain.CatchAllLocalPart"
-                                                   @bind:after="() => SaveDomainAsync(domain)" placeholder="none" />
+                                                   disabled="@(!MayEdit)" @bind:after="() => SaveDomainAsync(domain)" placeholder="none" />
                                         </td>
                                         <td>
                                             <input type="checkbox" class="form-check-input" @bind="domain.AllowRelaying"
-                                                   @bind:after="() => SaveDomainAsync(domain)" />
+                                                   disabled="@(!MayEdit)" @bind:after="() => SaveDomainAsync(domain)" />
                                         </td>
                                         <td>
                                             <input type="checkbox" class="form-check-input" @bind="domain.AutomaticDkim"
-                                                   @bind:after="() => SaveDomainAsync(domain)" />
+                                                   disabled="@(!MayEdit)" @bind:after="() => SaveDomainAsync(domain)" />
                                         </td>
                                         <td>
                                             <input type="checkbox" class="form-check-input" @bind="domain.SubAddressing"
-                                                   @bind:after="() => SaveDomainAsync(domain)" />
+                                                   disabled="@(!MayEdit)" @bind:after="() => SaveDomainAsync(domain)" />
                                         </td>
                                         <td class="text-end">
-                                            <button class="btn btn-sm btn-outline-danger" @onclick="() => ConfirmDeleteDomain(domain)">
+                                            <button class="btn btn-sm btn-outline-danger" @onclick="() => ConfirmDeleteDomain(domain)" disabled="@(!MayEdit)">
                                                 <i class="bi bi-trash"></i>
                                             </button>
                                         </td>
@@ -819,13 +819,13 @@
                             <input class="form-control form-control-sm" @bind="newAccountDisplayName" />
                         </div>
                         <div class="col-md-2">
-                            <button class="btn btn-sm btn-primary" @onclick="AddAccountAsync" disabled="@busy">Add</button>
+                            <button class="btn btn-sm btn-primary" @onclick="AddAccountAsync" disabled="@(busy || !MayEdit)">Add</button>
                         </div>
                     </div>
                     @if (cfg.OpenLdapConfigId is not null)
                     {
                         <hr />
-                        <button class="btn btn-sm btn-outline-secondary" @onclick="ImportFromLdapAsync" disabled="@busy">
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="ImportFromLdapAsync" disabled="@(busy || !MayEdit)">
                             <i class="bi bi-download me-1"></i>Import from the linked directory
                         </button>
                         <div class="form-text">
@@ -866,15 +866,15 @@
                                         <td class="font-monospace">@account.LocalPart@("@")@DomainName(account.DomainId)</td>
                                         <td style="min-width: 12rem">
                                             <input class="form-control form-control-sm" @bind="account.DisplayName"
-                                                   @bind:after="() => SaveAccountAsync(account)" />
+                                                   disabled="@(!MayEdit)" @bind:after="() => SaveAccountAsync(account)" />
                                         </td>
                                         <td style="min-width: 14rem">
                                             <input class="form-control form-control-sm" @bind="account.Aliases"
-                                                   @bind:after="() => SaveAccountAsync(account)"
+                                                   disabled="@(!MayEdit)" @bind:after="() => SaveAccountAsync(account)"
                                                    placeholder="comma or newline separated local parts" />
                                         </td>
                                         <td class="text-end">
-                                            <button class="btn btn-sm btn-outline-danger" @onclick="() => ConfirmDeleteAccount(account)">
+                                            <button class="btn btn-sm btn-outline-danger" @onclick="() => ConfirmDeleteAccount(account)" disabled="@(!MayEdit)">
                                                 <i class="bi bi-trash"></i>
                                             </button>
                                         </td>
@@ -928,7 +928,7 @@
                                 <label class="form-label small">DKIM records, as fetched from the mail server</label>
                                 <textarea class="form-control form-control-sm font-monospace" rows="3"
                                           @bind="domain.DkimDnsRecords"
-                                          @bind:after="() => SaveDomainAsync(domain)"
+                                          disabled="@(!MayEdit)" @bind:after="() => SaveDomainAsync(domain)"
                                           placeholder="v1-rsa-20260927 v=DKIM1; k=rsa; p=MIIBIjANBg…"></textarea>
                                 <div class="form-text">
                                     One per line, <code>selector value</code>. The server holds the keys; this is
@@ -974,6 +974,15 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the controls that change the mail server are offered at all. Only a courtesy: every
+    // handler below asks again, because an event reaches it whatever the page showed. The fields
+    // that save as they are left are disabled too — a refused save would otherwise leave them
+    // showing a value that was never stored.
+    private bool MayEdit => Permissions?.Allows(TenantFeature.Keycloak, AccessLevel.Edit) ?? false;
 
     private bool loading = true;
     private bool busy;
@@ -1221,8 +1230,16 @@
         return true;
     }
 
+    // The mail server came into being when its component was installed. Saving its configuration —
+    // the first save included — re-deploying its pod and re-applying its configuration all operate
+    // that existing server, so each asks for Keycloak: Edit before anything is saved.
     private async Task SaveConfigAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -1238,6 +1255,11 @@
 
     private async Task ApplyManifestAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selected?.Component is null) return;
         busy = true;
         try
@@ -1255,6 +1277,13 @@
 
     private void ConfirmApplyConfiguration()
     {
+        // Asked before the confirmation is offered, so a person who may not apply is told at once
+        // rather than after reading the warning. The apply asks again when it runs.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         // Say why, instead of opening a dialog for an apply that is going to be refused anyway. The
         // same problems are listed in the banner above, but an operator who has scrolled to the
         // button is looking at the button.
@@ -1281,6 +1310,11 @@
 
     private async Task ApplyConfigurationAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selected?.Component is null) return;
 
         // An apply restarts the server twice and takes minutes. Without this the button stayed live
@@ -1308,8 +1342,16 @@
     }
 
     // ── Domains ──
+    // Domains and mailboxes are entries in what EntKube applies to the server. Adding, changing and
+    // removing one is day-to-day mail administration: removing one stops EntKube applying it, and
+    // mail already delivered stays on the running server. Each asks for Keycloak: Edit.
     private async Task AddDomainAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (cfg is null || string.IsNullOrWhiteSpace(newDomainName)) return;
         busy = true;
         try
@@ -1323,33 +1365,69 @@
         finally { busy = false; }
     }
 
+    // The domain's fields save as soon as they are left, and by then the field has already changed
+    // the domain on the page. A refused save puts the stored domain back, so the page never shows a
+    // value that was not saved.
     private async Task SaveDomainAsync(StalwartMailDomain domain)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            await ReloadConfigAsync();
+            return;
+        }
+
         try { await Mail.UpdateDomainAsync(TenantId, domain); }
         catch (Exception ex) { Toasts.Error($"Save failed: {ex.Message}"); }
     }
 
+    // Asked before the domain is marked primary on the page, so a refusal leaves nothing changed.
     private async Task SetPrimaryDomainAsync(StalwartMailDomain domain)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         domain.IsPrimary = true;
         await SaveDomainAsync(domain);
         await ReloadConfigAsync();
     }
 
-    private void ConfirmDeleteDomain(StalwartMailDomain domain) =>
+    // A removal asks twice: when the confirmation is offered, so a person who may not is told at
+    // once, and again when it runs, which is the check that holds.
+    private void ConfirmDeleteDomain(StalwartMailDomain domain)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         pendingConfirm = new PendingConfirm(
             $"Remove {domain.Name} from this server's configuration? Mail already delivered to it stays on the "
             + "running server — this only stops EntKube applying the domain.",
             "Remove",
-            async () =>
-            {
-                await Mail.DeleteDomainAsync(TenantId, domain.Id);
-                await ReloadConfigAsync();
-            });
+            () => RemoveDomainAsync(domain));
+    }
+
+    private async Task RemoveDomainAsync(StalwartMailDomain domain)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await Mail.DeleteDomainAsync(TenantId, domain.Id);
+        await ReloadConfigAsync();
+    }
 
     // ── Mailboxes ──
     private async Task AddAccountAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (cfg is null
             || string.IsNullOrWhiteSpace(newAccountLocalPart)
             || !Guid.TryParse(newAccountDomainId, out Guid domainId))
@@ -1376,25 +1454,52 @@
         finally { busy = false; }
     }
 
+    // Like a domain's fields, a mailbox's save as they are left: a refusal puts the stored one back.
     private async Task SaveAccountAsync(StalwartMailAccount account)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            await ReloadConfigAsync();
+            return;
+        }
+
         try { await Mail.UpdateAccountAsync(TenantId, account); }
         catch (Exception ex) { Toasts.Error($"Save failed: {ex.Message}"); }
     }
 
-    private void ConfirmDeleteAccount(StalwartMailAccount account) =>
+    private void ConfirmDeleteAccount(StalwartMailAccount account)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         pendingConfirm = new PendingConfirm(
             $"Remove {account.LocalPart}@{DomainName(account.DomainId)} from this server's configuration? "
             + "The mailbox and its mail stay on the running server — delete it there if that is what you mean.",
             "Remove",
-            async () =>
-            {
-                await Mail.DeleteAccountAsync(TenantId, account.Id);
-                await ReloadConfigAsync();
-            });
+            () => RemoveAccountAsync(account));
+    }
 
+    private async Task RemoveAccountAsync(StalwartMailAccount account)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await Mail.DeleteAccountAsync(TenantId, account.Id);
+        await ReloadConfigAsync();
+    }
+
+    // Importing adds a mailbox for every directory user who has none, and overwrites nothing.
     private async Task ImportFromLdapAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (cfg is null) return;
         busy = true;
         try

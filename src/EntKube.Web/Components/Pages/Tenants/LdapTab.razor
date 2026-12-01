@@ -59,10 +59,10 @@
             <div class="d-flex align-items-center justify-content-between mb-3">
                 <h5 class="mb-0"><i class="bi bi-diagram-3 text-primary me-2"></i>@cfg.BaseDn</h5>
                 <div class="d-flex gap-2">
-                    <button class="btn btn-sm btn-outline-primary" @onclick="SaveConfigAsync" disabled="@busy">
+                    <button class="btn btn-sm btn-outline-primary" @onclick="SaveConfigAsync" disabled="@(busy || !MayEdit)">
                         <i class="bi bi-save me-1"></i>Save
                     </button>
-                    <button class="btn btn-sm btn-success" @onclick="ApplyToClusterAsync" disabled="@busy">
+                    <button class="btn btn-sm btn-success" @onclick="ApplyToClusterAsync" disabled="@(busy || !MayEdit)">
                         <i class="bi bi-cloud-upload me-1"></i>Save &amp; Apply to cluster
                     </button>
                 </div>
@@ -331,7 +331,7 @@
                     <div class="row g-2 align-items-end">
                         <div class="col-md-4"><label class="form-label small">Name (ou)</label><input class="form-control form-control-sm" @bind="newOuName" placeholder="people" /></div>
                         <div class="col-md-6"><label class="form-label small">Description</label><input class="form-control form-control-sm" @bind="newOuDesc" /></div>
-                        <div class="col-md-2"><button class="btn btn-sm btn-secondary w-100" @onclick="AddOuAsync" disabled="@(busy || string.IsNullOrWhiteSpace(newOuName))"><i class="bi bi-plus-lg"></i> Add</button></div>
+                        <div class="col-md-2"><button class="btn btn-sm btn-secondary w-100" @onclick="AddOuAsync" disabled="@(busy || !MayEdit || string.IsNullOrWhiteSpace(newOuName))"><i class="bi bi-plus-lg"></i> Add</button></div>
                     </div>
                 </div></div>
                 <table class="table table-sm align-middle">
@@ -365,7 +365,7 @@
                             </select>
                         </div>
                         <div class="col-md-2"><label class="form-label small">Password</label><input type="password" @attributes="FormAutofill.Password" class="form-control form-control-sm" @bind="newUserPassword" /></div>
-                        <div class="col-md-1"><button class="btn btn-sm btn-secondary w-100" @onclick="AddUserAsync" disabled="@(busy || string.IsNullOrWhiteSpace(nu.Uid) || string.IsNullOrWhiteSpace(nu.Cn))"><i class="bi bi-plus-lg"></i></button></div>
+                        <div class="col-md-1"><button class="btn btn-sm btn-secondary w-100" @onclick="AddUserAsync" disabled="@(busy || !MayEdit || string.IsNullOrWhiteSpace(nu.Uid) || string.IsNullOrWhiteSpace(nu.Cn))"><i class="bi bi-plus-lg"></i></button></div>
                     </div>
                     <div class="form-check form-switch mt-2">
                         <input class="form-check-input" type="checkbox" id="svc" @bind="nu.IsServiceAccount" />
@@ -411,7 +411,7 @@
                                 { <option value="@ou.Id">@ou.Name</option> }
                             </select>
                         </div>
-                        <div class="col-md-2"><button class="btn btn-sm btn-secondary w-100" @onclick="AddGroupAsync" disabled="@(busy || string.IsNullOrWhiteSpace(ng.Cn))"><i class="bi bi-plus-lg"></i> Add</button></div>
+                        <div class="col-md-2"><button class="btn btn-sm btn-secondary w-100" @onclick="AddGroupAsync" disabled="@(busy || !MayEdit || string.IsNullOrWhiteSpace(ng.Cn))"><i class="bi bi-plus-lg"></i> Add</button></div>
                     </div>
                 </div></div>
                 @foreach (var g in cfg.Groups.OrderBy(g => g.Cn))
@@ -444,7 +444,7 @@
                                         </div>
                                     }
                                 </div>
-                                <button class="btn btn-sm btn-primary mt-2" @onclick="() => SaveMembersAsync(g)" disabled="@busy"><i class="bi bi-check-lg me-1"></i>Save members</button>
+                                <button class="btn btn-sm btn-primary mt-2" @onclick="() => SaveMembersAsync(g)" disabled="@(busy || !MayEdit)"><i class="bi bi-check-lg me-1"></i>Save members</button>
                             </div>
                         }
                     </div></div>
@@ -458,6 +458,13 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the buttons that change the directory are offered at all. Only a courtesy: every
+    // handler below asks again, because an event reaches it whatever the page showed.
+    private bool MayEdit => Permissions?.Allows(TenantFeature.Keycloak, AccessLevel.Edit) ?? false;
 
     private bool loading = true;
     private bool busy;
@@ -599,8 +606,16 @@
         return true;
     }
 
+    // The directory came into being when its component was installed. Configuring it — the first
+    // save that initialises it included — and re-applying it to the cluster change that existing
+    // directory, so both ask for Keycloak: Edit before anything is saved.
     private async Task SaveConfigAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -616,6 +631,11 @@
 
     private async Task ApplyToClusterAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selected?.Component is null) return;
         busy = true;
         try
@@ -631,21 +651,52 @@
     }
 
     // ── OU ──
+    // Organisational units, users and groups are seed entries EntKube writes into the directory.
+    // Adding or removing one changes the seed, not the running directory, so each asks for
+    // Keycloak: Edit. A removal asks twice: when the confirmation is offered, so a person who may
+    // not is told at once, and again when it runs, which is the check that holds.
     private async Task AddOuAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (cfg is null) return;
         busy = true;
         try { await OpenLdap.AddOuAsync(TenantId, cfg.Id, newOuName, newOuDesc); newOuName = ""; newOuDesc = null; await ReloadConfigAsync(); }
         catch (Exception ex) { Toasts.Error($"Add OU failed: {ex.Message}"); }
         finally { busy = false; }
     }
-    private void ConfirmDeleteOu(OpenLdapOrganizationalUnit ou) =>
-        pendingConfirm = ($"Delete organizational unit \"ou={ou.Name}\"? Users/groups in it fall back to the base DN.", "Delete", async () =>
-        { await OpenLdap.DeleteOuAsync(TenantId, ou.Id); await ReloadConfigAsync(); });
+    private void ConfirmDeleteOu(OpenLdapOrganizationalUnit ou)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        pendingConfirm = ($"Delete organizational unit \"ou={ou.Name}\"? Users/groups in it fall back to the base DN.", "Delete", () => RemoveOuAsync(ou));
+    }
+
+    private async Task RemoveOuAsync(OpenLdapOrganizationalUnit ou)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await OpenLdap.DeleteOuAsync(TenantId, ou.Id);
+        await ReloadConfigAsync();
+    }
 
     // ── Users ──
     private async Task AddUserAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (cfg is null) return;
         busy = true;
         try
@@ -659,13 +710,35 @@
         catch (Exception ex) { Toasts.Error($"Add user failed: {ex.Message}"); }
         finally { busy = false; }
     }
-    private void ConfirmDeleteUser(OpenLdapUser u) =>
-        pendingConfirm = ($"Delete user \"uid={u.Uid}\"?", "Delete", async () =>
-        { await OpenLdap.DeleteUserAsync(TenantId, u.Id); await ReloadConfigAsync(); });
+    private void ConfirmDeleteUser(OpenLdapUser u)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        pendingConfirm = ($"Delete user \"uid={u.Uid}\"?", "Delete", () => RemoveUserAsync(u));
+    }
+
+    private async Task RemoveUserAsync(OpenLdapUser u)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await OpenLdap.DeleteUserAsync(TenantId, u.Id);
+        await ReloadConfigAsync();
+    }
 
     // ── Groups ──
     private async Task AddGroupAsync()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (cfg is null) return;
         busy = true;
         try
@@ -679,9 +752,26 @@
         catch (Exception ex) { Toasts.Error($"Add group failed: {ex.Message}"); }
         finally { busy = false; }
     }
-    private void ConfirmDeleteGroup(OpenLdapGroup g) =>
-        pendingConfirm = ($"Delete group \"cn={g.Cn}\"?", "Delete", async () =>
-        { await OpenLdap.DeleteGroupAsync(TenantId, g.Id); await ReloadConfigAsync(); });
+    private void ConfirmDeleteGroup(OpenLdapGroup g)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        pendingConfirm = ($"Delete group \"cn={g.Cn}\"?", "Delete", () => RemoveGroupAsync(g));
+    }
+
+    private async Task RemoveGroupAsync(OpenLdapGroup g)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await OpenLdap.DeleteGroupAsync(TenantId, g.Id);
+        await ReloadConfigAsync();
+    }
 
     private void ToggleMembers(OpenLdapGroup g)
     {
@@ -693,8 +783,14 @@
     {
         if (on) memberSelection.Add(userId); else memberSelection.Remove(userId);
     }
+    // Who is in a group is day-to-day directory administration.
     private async Task SaveMembersAsync(OpenLdapGroup g)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try { await OpenLdap.SetGroupMembersAsync(TenantId, g.Id, memberSelection); editingMembersGroupId = null; await ReloadConfigAsync(); }
         catch (Exception ex) { Toasts.Error($"Save members failed: {ex.Message}"); }
