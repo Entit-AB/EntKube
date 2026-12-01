@@ -249,7 +249,7 @@
                                     <button class="btn btn-sm @(route.IsManaged ? "btn-outline-success" : "btn-outline-info") py-0"
                                             title="@(route.IsManaged ? "EntKube manages this route — click to stop managing (relinquish ownership)" : "Observed only — click to let EntKube manage and reconcile this route now")"
                                             aria-label="@(route.IsManaged ? $"Stop managing route {route.Hostname}" : $"Let EntKube manage route {route.Hostname}")"
-                                            disabled="@(managingRouteId == route.Id)"
+                                            disabled="@(managingRouteId == route.Id || !CanEdit)"
                                             @onclick="() => ToggleRouteManagement(route)">
                                         @if (managingRouteId == route.Id)
                                         {
@@ -263,6 +263,7 @@
                                     <button class="btn btn-sm btn-outline-secondary py-0"
                                             title="Toggle enabled"
                                             aria-label="@(route.IsEnabled ? $"Disable route {route.Hostname}" : $"Enable route {route.Hostname}")"
+                                            disabled="@(!CanEdit)"
                                             @onclick="() => ToggleRouteEnabled(route)">
                                         <i class="bi @(route.IsEnabled ? "bi-toggle-on text-success" : "bi-toggle-off text-muted")"></i>
                                     </button>
@@ -340,6 +341,7 @@
                                                                    style="max-width: 4.5rem;"
                                                                    aria-label="@($"Request timeout in seconds for {dr.PathPrefix}")"
                                                                    value="@(dr.RequestTimeoutSeconds ?? ExternalRouteService.DefaultRequestTimeoutSeconds)"
+                                                                   disabled="@(!CanEdit)"
                                                                    @onchange="e => SaveDrTimeout(dr, e.Value?.ToString())" />
                                                             <span class="input-group-text px-1 small">s</span>
                                                         </div>
@@ -354,13 +356,14 @@
                                                                    style="max-width: 7rem;" placeholder="canary svc"
                                                                    aria-label="@($"Canary service for {dr.PathPrefix}")"
                                                                    value="@dr.CanaryServiceName"
+                                                                   disabled="@(!CanEdit)"
                                                                    @onchange="e => SaveDrCanaryService(dr, e.Value?.ToString())" />
                                                             <input type="number" min="0" max="100"
                                                                    class="form-control form-control-sm"
                                                                    style="max-width: 3.75rem;"
                                                                    aria-label="@($"Canary traffic percentage for {dr.PathPrefix}")"
                                                                    value="@dr.CanaryWeight"
-                                                                   disabled="@(string.IsNullOrWhiteSpace(dr.CanaryServiceName))"
+                                                                   disabled="@(string.IsNullOrWhiteSpace(dr.CanaryServiceName) || !CanEdit)"
                                                                    @onchange="e => SaveDrCanaryWeight(dr, e.Value?.ToString())" />
                                                             <span class="input-group-text px-1 small">%</span>
                                                         </div>
@@ -376,6 +379,7 @@
                                                         <select class="form-select form-select-sm"
                                                                 aria-label="@($"Session affinity for {dr.PathPrefix}")"
                                                                 value="@drAffinity"
+                                                                disabled="@(!CanEdit)"
                                                                 @onchange="e => SaveDrAffinityMode(dr, e.Value?.ToString())">
                                                             <option value="@nameof(SessionAffinityMode.None)">off</option>
                                                             <option value="@nameof(SessionAffinityMode.Cookie)">cookie</option>
@@ -392,7 +396,8 @@
                                                                        placeholder="@AffinityKeyPlaceholder(drAffinity)"
                                                                        aria-label="@($"Session affinity key for {dr.PathPrefix}")"
                                                                        value="@dr.SessionAffinityKey"
-                                                                       @onchange="e => SaveDrAffinityKey(dr, e.Value?.ToString())" />
+                                                                       disabled="@(!CanEdit)"
+                                                                   @onchange="e => SaveDrAffinityKey(dr, e.Value?.ToString())" />
                                                                 @if (drAffinity == SessionAffinityMode.Cookie)
                                                                 {
                                                                     <input type="number" min="0"
@@ -402,7 +407,8 @@
                                                                            title="Affinity cookie lifetime in seconds. Empty issues a session cookie."
                                                                            aria-label="@($"Session affinity cookie lifetime for {dr.PathPrefix}")"
                                                                            value="@dr.SessionAffinityTtlSeconds"
-                                                                           @onchange="e => SaveDrAffinityTtl(dr, e.Value?.ToString())" />
+                                                                           disabled="@(!CanEdit)"
+                                                                   @onchange="e => SaveDrAffinityTtl(dr, e.Value?.ToString())" />
                                                                 }
                                                             </div>
                                                         }
@@ -654,6 +660,15 @@
     [Parameter] public Guid? EnvironmentId { get; set; }
     [Parameter] public bool IsPortalView { get; set; }
 
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page. The portal does not
+    /// offer this tab; were it shown there, nothing would be handed down and every change refused.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the changing controls are worth offering. Courtesy only: each handler asks for itself.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Apps, AccessLevel.Edit) ?? false;
+
     private List<AppRoute>? routes;
     private List<AppDeployment>? deployments;
     private List<KubernetesCluster>? tenantClusters;
@@ -807,6 +822,13 @@
 
     private async Task AddRoute()
     {
+        // A hostname publishes an existing app. Adding one, changing how it routes, and
+        // applying it are the everyday work of running the app: Apps: Edit throughout this panel.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         addRouteError = null;
         addingRoute = true;
         try
@@ -843,6 +865,12 @@
 
     private async Task ToggleRouteEnabled(AppRoute route)
     {
+        // Turning a hostname on or off: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await AppRouteService.UpdateRouteAsync(TenantId, route.Id, new AppRouteRequest
         {
             // Carried through: this call site only flips an unrelated field, and omitting these
@@ -867,6 +895,12 @@
     // ownership and remove any HTTPRoute EntKube applied). No manual apply step.
     private async Task ToggleRouteManagement(AppRoute route)
     {
+        // Taking over a route EntKube only observed, or giving it back: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         bool enabling = !route.IsManaged;
         managingRouteId = route.Id;
         applyRouteError = null;
@@ -895,6 +929,13 @@
 
     private async Task DeleteRoute(Guid routeId)
     {
+        // Removing a hostname takes its HTTPRoutes off the cluster; it holds no data and can
+        // be added back, so it stays at Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await AppRouteService.DeleteRouteAsync(TenantId, routeId);
@@ -1001,6 +1042,12 @@
 
     private async Task AddDeploymentRoute(Guid routeId)
     {
+        // Linking a deployment to a path of the hostname: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         addDrError = null;
         addingDr = true;
         try
@@ -1028,6 +1075,12 @@
 
     private async Task DeleteDeploymentRoute(Guid drId, Guid routeId)
     {
+        // Unlinking it: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await K8sOps.DeleteDeploymentRouteFromClusterAsync(TenantId, drId);
@@ -1048,6 +1101,12 @@
     /// </summary>
     private async Task SaveDrTimeout(AppDeploymentRoute dr, string? raw)
     {
+        // A path's request timeout: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyRouteError = null;
 
         if (!int.TryParse(raw, out int seconds) || seconds < 0)
@@ -1090,6 +1149,12 @@
 
     private async Task SaveDrAffinityMode(AppDeploymentRoute dr, string? raw)
     {
+        // Sticky sessions for a path: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyRouteError = null;
 
         if (!Enum.TryParse(raw, out SessionAffinityMode mode) || mode == EffectiveAffinity(dr))
@@ -1107,6 +1172,12 @@
 
     private async Task SaveDrAffinityKey(AppDeploymentRoute dr, string? raw)
     {
+        // The name sticky sessions hash on: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyRouteError = null;
 
         SessionAffinityMode mode = EffectiveAffinity(dr);
@@ -1126,6 +1197,12 @@
 
     private async Task SaveDrAffinityTtl(AppDeploymentRoute dr, string? raw)
     {
+        // The sticky cookie's lifetime: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyRouteError = null;
 
         int? ttl = string.IsNullOrWhiteSpace(raw) ? null : int.TryParse(raw, out int parsed) ? parsed : -1;
@@ -1152,6 +1229,12 @@
 
     private async Task SaveDrCanaryService(AppDeploymentRoute dr, string? raw)
     {
+        // Naming a canary for a path: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyRouteError = null;
         string? service = string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
 
@@ -1170,6 +1253,12 @@
 
     private async Task SaveDrCanaryWeight(AppDeploymentRoute dr, string? raw)
     {
+        // Moving a share of the traffic to the canary: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyRouteError = null;
 
         if (!int.TryParse(raw, out int weight) || weight is < 0 or > 100)
@@ -1191,6 +1280,12 @@
 
     private async Task ApplyRouteToCluster(Guid drId)
     {
+        // Applying a path's HTTPRoute to the cluster: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyingRouteId = drId;
         applyRouteError = null;
         try

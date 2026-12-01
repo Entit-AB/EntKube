@@ -228,6 +228,7 @@ else
                     <DockerRegistriesPanel TenantId="selectedCustomer.TenantId"
                                            AppId="selectedPortalApp.Id"
                                            Environment="selectedPortalEnvironment"
+                                           IsPortalView="true"
                                            IsAdmin="currentAccessRole >= CustomerAccessRole.Admin"
                                            @key="(selectedPortalApp.Id, selectedPortalEnvironment.Id)" />
                 }
@@ -312,7 +313,7 @@ else
             }
             else if (selectedIdentityRealm is not null)
             {
-                <PortalIdentityDetail Realm="selectedIdentityRealm" TenantId="selectedCustomer.TenantId" />
+                <PortalIdentityDetail Realm="selectedIdentityRealm" TenantId="selectedCustomer.TenantId" AccessRole="currentAccessRole" />
             }
             else if (selectedSecrets is not null)
             {
@@ -321,6 +322,7 @@ else
                     App="selectedSecrets.App"
                     TenantId="selectedCustomer.TenantId"
                     AccessRole="currentAccessRole"
+                    IsPortalView="true"
                     InitialScope="@selectedSecrets.Scope" />
             }
             else if (selectedRegistryProject is not null)

@@ -46,7 +46,6 @@ internal static class DeliveryServices
         services.AddScoped<AppGovernanceService>();
         services.AddScoped<PortalServiceScopeService>();
         services.AddScoped<GitOperationsService>();
-        services.AddScoped<GitRepositoryService>();
         services.AddScoped<CustomerGitService>();
         services.AddScoped<AppOfAppsService>();
         services.AddSingleton<GitSyncService>();

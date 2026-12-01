@@ -21,7 +21,7 @@
             <strong>Outbound mTLS (partner APIs)</strong>
             <span class="text-muted small ms-2">Client certificates this app presents when calling out.</span>
         </div>
-        <button class="btn btn-sm btn-outline-primary" @onclick="() => showAdd = !showAdd" disabled="@busy">
+        <button class="btn btn-sm btn-outline-primary" @onclick="() => showAdd = !showAdd" disabled="@(busy || !CanPlaceCertificates)">
             <i class="bi bi-plus-circle me-1"></i>Add credential
         </button>
     </div>
@@ -95,7 +95,7 @@
                     }
                 </div>
                 <div class="d-flex gap-1 mt-2">
-                    <button class="btn btn-sm btn-primary" @onclick="AddCredential" disabled="@busy">Save</button>
+                    <button class="btn btn-sm btn-primary" @onclick="AddCredential" disabled="@(busy || !CanPlaceCertificates)">Save</button>
                     <button class="btn btn-sm btn-outline-secondary" @onclick="() => showAdd = false">Cancel</button>
                 </div>
             </div>
@@ -149,9 +149,9 @@
                             </td>
                             <td class="text-end">
                                 <button class="btn btn-sm btn-outline-primary me-1"
-                                        @onclick="() => Apply(c)" disabled="@busy">Apply</button>
+                                        @onclick="() => Apply(c)" disabled="@(busy || !CanPlaceCertificates)">Apply</button>
                                 <button class="btn btn-sm btn-outline-danger"
-                                        @onclick="() => Delete(c.Id)" disabled="@busy">
+                                        @onclick="() => Delete(c.Id)" disabled="@(busy || !CanChange)">
                                     <i class="bi bi-trash"></i>
                                 </button>
                             </td>
@@ -167,6 +167,34 @@
     [Parameter, EditorRequired] public Guid AppId { get; set; }
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>
+    /// Shown in the customer portal (through the connectivity tab): the person is a customer,
+    /// handed no tenant permissions, and their portal role decides what they may change.
+    /// </summary>
+    [Parameter] public bool IsPortalView { get; set; }
+
+    /// <summary>The customer's role, in the portal. Not told, it is Viewer: nothing changes.</summary>
+    [Parameter] public CustomerAccessRole AccessRole { get; set; } = CustomerAccessRole.Viewer;
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the buttons are worth offering. Courtesy only: each handler asks for itself.
+    private bool CanChange => IsPortalView
+        ? AccessRole >= CustomerAccessRole.Admin
+        : Permissions?.Allows(TenantFeature.Governance, AccessLevel.Edit) ?? false;
+
+    // Placing a certificate is never offered in the portal: the certificates are the tenant's.
+    private bool CanPlaceCertificates => !IsPortalView
+        && CanChange && (Permissions?.Allows(TenantFeature.Secrets, AccessLevel.Edit) ?? false);
+
+    /// <summary>
+    /// What a customer is told when they try to bind or apply a client certificate in the portal.
+    /// </summary>
+    public const string TenantCertificatesAreNotTheCustomers =
+        "Client certificates come from the tenant's vault, which holds other customers' certificates too. " +
+        "Ask your provider to bind or apply one for this app.";
 
     private bool loading = true;
     private bool busy;
@@ -189,7 +217,14 @@
         try
         {
             credentials = await OutboundMtls.GetForAppAsync(TenantId, AppId, EnvironmentId);
-            certificates = await Vault.GetTenantCertificatesAsync(TenantId);
+
+            // The certificates to choose from are every certificate in the TENANT's vault, whoever
+            // they were issued for. A customer in the portal may not bind one, and their names
+            // alone say who else the tenant serves, so the portal is never handed the list.
+            if (!IsPortalView)
+            {
+                certificates = await Vault.GetTenantCertificatesAsync(TenantId);
+            }
         }
         catch (Exception ex) { Toasts.Error(ex.Message); }
         finally { loading = false; }
@@ -197,6 +232,24 @@
 
     private async Task AddCredential()
     {
+        // Binding a vault certificate to this app is what later puts the certificate AND ITS
+        // PRIVATE KEY into a Secret in the app's namespace. The certificate comes from the TENANT's
+        // vault, which holds every customer's certificates, so in the portal it is nobody's to
+        // bind — not even a customer's Admin's.
+        if (IsPortalView)
+        {
+            Toasts.Error(TenantCertificatesAreNotTheCustomers);
+            return;
+        }
+
+        // On the tenant page it is governance of the app and a write of a secret, so it takes both
+        // Governance: Edit and Secrets: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -226,6 +279,22 @@
 
     private async Task Apply(OutboundMtlsCredential credential)
     {
+        // Applying writes the tenant's certificate and its private key into the app's namespace,
+        // and the DestinationRule that presents it. In the portal that is nobody's to do, for the
+        // same reason binding it is not.
+        if (IsPortalView)
+        {
+            Toasts.Error(TenantCertificatesAreNotTheCustomers);
+            return;
+        }
+
+        // On the tenant page it takes what binding takes: Governance: Edit and Secrets: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -243,6 +312,15 @@
 
     private async Task Delete(Guid id)
     {
+        // Removing the binding leaves the Secret on the cluster; it is governance alone, and in the
+        // portal a customer's Admin may take a binding off their own app.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {

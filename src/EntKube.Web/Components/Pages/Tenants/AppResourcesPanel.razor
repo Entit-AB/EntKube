@@ -161,7 +161,7 @@ else
                        Namespace="@selectedDeployment.Namespace"
                        TenantId="TenantId"
                        DeploymentId="@selectedDeployment.Id"
-                       AccessRole="@null"
+                       AccessRole="@AccessRole"
                        OnRefresh="RefreshSelected"
                        LastRefreshed="@_lastRefreshed" />
 }
@@ -172,6 +172,13 @@ else
     /// <summary>Passed through to the resource tree, whose actions are authorized as this tenant.</summary>
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>
+    /// The customer's portal role, when the panel is shown in the customer portal: the resource
+    /// tree then lets that role do what it always drew buttons for. Null on the tenant page, where
+    /// the tree asks the person's tenant permissions instead.
+    /// </summary>
+    [Parameter] public CustomerAccessRole? AccessRole { get; set; }
 
     private List<AppDeployment>? deployments;
 

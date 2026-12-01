@@ -64,14 +64,14 @@
                             @if (target.Mode == MeshMtlsMode.Strict)
                             {
                                 <button class="btn btn-sm btn-outline-warning"
-                                        @onclick="() => SetMode(target, MeshMtlsMode.Permissive)" disabled="@busy">
+                                        @onclick="() => SetMode(target, MeshMtlsMode.Permissive)" disabled="@(busy || !CanChange)">
                                     Relax to permissive
                                 </button>
                             }
                             else
                             {
                                 <button class="btn btn-sm btn-outline-primary"
-                                        @onclick="() => SetMode(target, MeshMtlsMode.Strict)" disabled="@busy">
+                                        @onclick="() => SetMode(target, MeshMtlsMode.Strict)" disabled="@(busy || !CanChange)">
                                     <i class="bi bi-shield-lock me-1"></i>Require mTLS
                                 </button>
                             }
@@ -118,6 +118,23 @@
     [Parameter, EditorRequired] public Guid AppId { get; set; }
     [Parameter, EditorRequired] public Guid EnvironmentId { get; set; }
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
+
+    /// <summary>
+    /// Shown in the customer portal (through the connectivity tab): the person is a customer,
+    /// handed no tenant permissions, and their portal role decides what they may change.
+    /// </summary>
+    [Parameter] public bool IsPortalView { get; set; }
+
+    /// <summary>The customer's role, in the portal. Not told, it is Viewer: nothing changes.</summary>
+    [Parameter] public CustomerAccessRole AccessRole { get; set; } = CustomerAccessRole.Viewer;
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the switch is worth offering. Courtesy only: SetMode asks for itself.
+    private bool CanChange => IsPortalView
+        ? AccessRole >= CustomerAccessRole.Admin
+        : Permissions?.Allows(TenantFeature.Governance, AccessLevel.Edit) ?? false;
 
     private bool loading = true;
     private bool busy;
@@ -182,6 +199,16 @@
 
     private async Task SetMode(NamespaceTarget target, MeshMtlsMode mode)
     {
+        // Switching the namespace between permissive and strict mTLS applies a
+        // PeerAuthentication: governance of the app, so Governance: Edit on the tenant page. In the
+        // portal, mTLS rules are a customer Admin's.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {

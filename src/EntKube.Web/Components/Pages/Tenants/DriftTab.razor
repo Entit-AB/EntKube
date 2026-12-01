@@ -8,6 +8,7 @@
 @inject KubernetesOperationsService K8sOps
 @inject DriftAdoptionService Adoption
 @inject AuthenticationStateProvider AuthState
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Configuration drift — managed manifests vs live cluster state.
@@ -158,7 +159,7 @@
                                     {
                                         <button class="btn btn-sm btn-warning py-0"
                                                 title="Re-apply the stored manifests, overwriting the out-of-band changes. You will see the diff and confirm before anything is written."
-                                                disabled="@(busyDeploymentId is not null)"
+                                                disabled="@(busyDeploymentId is not null || !CanResolve)"
                                                 @onclick="() => ConvergeAsync(r)">
                                             @if (busyDeploymentId == r.DeploymentId && busyAction == "converge")
                                             {
@@ -168,7 +169,7 @@
                                         </button>
                                         <button class="btn btn-sm btn-outline-primary py-0 ms-1"
                                                 title="Keep the cluster as it is and pull the change back into the stored manifests, so the next sync stops reverting it. You review each resource first."
-                                                disabled="@(busyDeploymentId is not null)"
+                                                disabled="@(busyDeploymentId is not null || !CanResolve)"
                                                 @onclick="() => OpenAdoptionAsync(r)">
                                             @if (busyDeploymentId == r.DeploymentId && busyAction == "adopt")
                                             {
@@ -303,7 +304,7 @@
 
                 <div class="d-flex align-items-center gap-2 mt-3">
                     <button class="btn btn-sm btn-primary"
-                            disabled="@(selectedManifests.Count == 0 || adopting)"
+                            disabled="@(selectedManifests.Count == 0 || adopting || !CanResolve)"
                             @onclick="ConfirmAdoptionAsync">
                         @if (adopting)
                         {
@@ -322,6 +323,13 @@
 
 @code {
     [Parameter] public Guid TenantId { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether converge and adopt are worth offering. Courtesy only: each handler asks for itself.
+    private bool CanResolve => (Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Edit) ?? false)
+        && (Permissions?.Allows(TenantFeature.Deployments, AccessLevel.Edit) ?? false);
 
     private DriftReport? report;
     private bool scanning;
@@ -401,6 +409,15 @@
 
     private async Task ConfirmAdoptionAsync()
     {
+        // Adopting overwrites the deployment's stored manifests with what runs on the cluster:
+        // resolving drift the other way. It changes the deployment as surely as converging does,
+        // so the same two.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (proposal is null || adoptionRow is null) return;
 
         adopting = true;
@@ -468,6 +485,15 @@
     /// </summary>
     private async Task ConvergeAsync(DriftResult row)
     {
+        // Converging re-applies the stored manifests over whatever was changed on the cluster.
+        // Resolving drift is this section's work (Lifecycle: Edit), and it is the same apply the
+        // deployment's own page makes, which needs Deployments: Edit — so both.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busyDeploymentId = row.DeploymentId;
         busyAction = "converge";
         actionMessage = null;

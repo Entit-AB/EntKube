@@ -6,6 +6,7 @@
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<DeliveryDbContext> DbFactory
 @inject AuthenticationStateProvider AuthState
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Progressive delivery — release watches, their verdicts, and the
@@ -139,7 +140,7 @@
                                     </select>
                                 </td>
                                 <td class="text-end">
-                                    <button class="btn btn-sm btn-outline-primary" @onclick="() => SaveAsync(d.Id, form)">Save</button>
+                                    <button class="btn btn-sm btn-outline-primary" @onclick="() => SaveAsync(d.Id, form)" disabled="@(!CanEdit)">Save</button>
                                 </td>
                             </tr>
                         }
@@ -157,6 +158,12 @@
 
 @code {
     [Parameter] public Guid TenantId { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether Save is worth offering. Courtesy only: SaveAsync asks for itself.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Edit) ?? false;
 
     private sealed record RolloutRow(
         string AppName, string DeploymentName, string EnvironmentName, string ClusterName,
@@ -251,6 +258,13 @@
 
     private async Task SaveAsync(Guid deploymentId, PolicyForm form)
     {
+        // A watch policy decides what happens to a bad release, up to rolling it back on its
+        // own. Setting one is the Lifecycle section's everyday work: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         saveMessage = null;
         try
         {
