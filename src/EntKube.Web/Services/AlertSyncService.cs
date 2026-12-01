@@ -184,6 +184,7 @@ public class AlertSyncService(
         var stormSuppression = scope.ServiceProvider.GetRequiredService<StormSuppressionService>();
         var alertTickets = scope.ServiceProvider.GetRequiredService<Tickets.AlertTicketBridge>();
         var fleet = scope.ServiceProvider.GetRequiredService<EntKube.Contracts.Fleet.IFleetApi>();
+        var support = scope.ServiceProvider.GetRequiredService<EntKube.Contracts.Support.ISupportApi>();
 
         // Fetch current alerts from Alertmanager
         KubernetesOperationResult<List<AlertInfo>> alertsResult =
@@ -336,7 +337,8 @@ public class AlertSyncService(
             .Where(c => c.TenantId == tenantId && c.CustomerId == null && c.IsEnabled)
             .ToListAsync(ct);
 
-        if (channels.Count == 0) return;
+        // No early return when there are no channels: a critical alert still goes to whoever
+        // is on call, and "nobody configured a channel" is exactly the day that matters.
 
         // Skip notifications while a maintenance window is active for this cluster/tenant
         // Fleet's table, asked of Fleet. The predicate was written out here, in the dispatcher
@@ -369,10 +371,40 @@ public class AlertSyncService(
                 "Storm suppression: notifying {Notify} of {Total} new alerts on cluster {Cluster} ({Suppressed} correlated/throttled).",
                 newIncidents.Count - suppressed, newIncidents.Count, clusterId, suppressed);
 
+        // Who is on call is asked once per cluster and only when something critical is new.
+        IReadOnlyList<EntKube.Contracts.Support.OnCallContact>? onCall = null;
+
         foreach (AlertIncident incident in newIncidents)
         {
             if (!notifiable.Contains(incident.Id)) continue;
             await DispatchAsync(incident, isFiring: true, channels, channelsById, routingRules, notificationService, ct);
+
+            // A critical alert also goes to the person on call, whatever the channels and
+            // routing rules above did with it. On 2026-11-30 nothing reached anyone for six
+            // hours; this is the path that does not depend on a channel having been set up.
+            if (!OnCallPaging.Pages(incident))
+            {
+                continue;
+            }
+
+            onCall ??= await support.GetOnCallNowAsync(tenantId, now, ct);
+            IReadOnlyList<string> reached = await notificationService.PageOnCallAsync(incident, tenantId, onCall, ct);
+
+            if (reached.Count == 0)
+            {
+                // Said loudly, because this is the six-hour silence in the making: a critical
+                // alert, and no person it could be sent to.
+                logger.LogError(
+                    "Critical alert {Alert} on cluster {ClusterId} reached nobody on call for tenant {TenantId}: "
+                    + "{OnCallCount} on the roster right now, {ChannelCount} notification channel(s) configured",
+                    incident.AlertName, clusterId, tenantId, onCall.Count, channels.Count);
+            }
+            else
+            {
+                logger.LogInformation(
+                    "Paged {OnCall} about critical alert {Alert} on cluster {ClusterId}",
+                    string.Join(", ", reached), incident.AlertName, clusterId);
+            }
         }
 
         foreach (AlertIncident incident in resolvedIncidents)

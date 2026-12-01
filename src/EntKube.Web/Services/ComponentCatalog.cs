@@ -109,6 +109,17 @@ public class CatalogEntry
     /// </summary>
     public string? ImageRegistryHost { get; init; }
 
+    /// <summary>
+    /// Manifest only: the manifest is EntKube's own, and every apply uses the catalog's current text
+    /// rather than the copy stored when the component was registered.
+    ///
+    /// <para>A Manifest component normally keeps its own copy, because an operator may have edited it.
+    /// For a workload EntKube itself publishes that is the wrong way round: the manifest carries the
+    /// image version, so a stored copy pins the cluster to whatever was current on the day it was
+    /// installed, and "apply" after an EntKube upgrade puts the old version back.</para>
+    /// </summary>
+    public bool ManifestFollowsCatalog { get; init; }
+
     /// <summary>Default release name for Helm.</summary>
     public string? DefaultReleaseName { get; init; }
 
@@ -1120,6 +1131,9 @@ public static class ComponentCatalog
                 #         - name: kube-prometheus-stack-grafana
                 #           port: 80
                 """
+                // EntKube's own alert rules. Kept in their own file so the rules and the reason
+                // for each can be read in one place.
+                + PlatformAlertRules.HelmValues
         },
 
         new CatalogEntry
@@ -5106,6 +5120,183 @@ public static class ComponentCatalog
                     requests:
                       cpu: 100m
                       memory: 128Mi
+                """
+        },
+
+        // The self-heal watchdog (src/EntKube.SelfHeal, docs/self-heal.md). It restarts Deployments
+        // the Kubernetes deployment controller has stopped acting on — the 2026-11-30 incident, where
+        // KEDA asked for replicas after a controller-manager failover and two Deployments sat at zero
+        // pods for six hours.
+        //
+        // ⚠️ The image tag below is the version. scripts/release.sh reads it from here to tag the image
+        // it builds, so bumping it is how a new watchdog ships — and ManifestFollowsCatalog is what
+        // carries the bump to clusters that already run one.
+        new CatalogEntry
+        {
+            Key = "entkube-selfheal",
+            DisplayName = "Self-heal watchdog",
+            Description = "Restarts Deployments the Kubernetes deployment controller has stopped acting on — for example after a controller-manager failover, when KEDA has asked for replicas and no pods appear. Watches every Deployment a KEDA ScaledObject scales, plus any labelled entkube.io/self-heal: \"true\" (label a Deployment \"false\" to exclude it). A Deployment stuck for 3 minutes is restarted the way 'kubectl rollout restart' does it, at most once per 15 minutes; if it is still stuck 5 minutes later the watchdog stops and leaves it to the alert. Every restart is an Event on the Deployment and a count in entkube_selfheal_restarts_total.",
+            Icon = "bi-bandaid",
+            Category = "Workloads",
+            ComponentType = "Manifest",
+            ManifestFollowsCatalog = true,
+            HelmRepoUrl = "",
+            HelmChartName = "",
+            DefaultNamespace = "entkube-system",
+            DefaultReleaseName = "entkube-selfheal",
+            ImageRegistryHost = "entit.azurecr.io",
+            FormFields = [],
+            DefaultValues = """
+                ---
+                apiVersion: v1
+                kind: Namespace
+                metadata:
+                  name: entkube-system
+                  labels:
+                    app.kubernetes.io/managed-by: entkube
+                ---
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: entkube-selfheal
+                  namespace: entkube-system
+                  labels:
+                    app.kubernetes.io/name: entkube-selfheal
+                    app.kubernetes.io/managed-by: entkube
+                ---
+                # Everything the watchdog may do, in one place. It reads Deployments and patches them
+                # (the restart, and its own marks); it reads KEDA ScaledObjects to learn which
+                # Deployments to watch; it writes an Event when it acts. Nothing else.
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRole
+                metadata:
+                  name: entkube-selfheal
+                  labels:
+                    app.kubernetes.io/name: entkube-selfheal
+                    app.kubernetes.io/managed-by: entkube
+                rules:
+                  - apiGroups: ["apps"]
+                    resources: ["deployments"]
+                    verbs: ["get", "list", "patch"]
+                  - apiGroups: ["keda.sh"]
+                    resources: ["scaledobjects"]
+                    verbs: ["list"]
+                  - apiGroups: [""]
+                    resources: ["events"]
+                    verbs: ["create"]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRoleBinding
+                metadata:
+                  name: entkube-selfheal
+                  labels:
+                    app.kubernetes.io/name: entkube-selfheal
+                    app.kubernetes.io/managed-by: entkube
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: ClusterRole
+                  name: entkube-selfheal
+                subjects:
+                  - kind: ServiceAccount
+                    name: entkube-selfheal
+                    namespace: entkube-system
+                ---
+                # One more thing it may read, and only this one object: the kube-controller-manager's
+                # leader lease, to report how often leadership changes hands.
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: entkube-selfheal-leader-lease
+                  namespace: kube-system
+                  labels:
+                    app.kubernetes.io/name: entkube-selfheal
+                    app.kubernetes.io/managed-by: entkube
+                rules:
+                  - apiGroups: ["coordination.k8s.io"]
+                    resources: ["leases"]
+                    resourceNames: ["kube-controller-manager"]
+                    verbs: ["get"]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: entkube-selfheal-leader-lease
+                  namespace: kube-system
+                  labels:
+                    app.kubernetes.io/name: entkube-selfheal
+                    app.kubernetes.io/managed-by: entkube
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: Role
+                  name: entkube-selfheal-leader-lease
+                subjects:
+                  - kind: ServiceAccount
+                    name: entkube-selfheal
+                    namespace: entkube-system
+                ---
+                apiVersion: apps/v1
+                kind: Deployment
+                metadata:
+                  name: entkube-selfheal
+                  namespace: entkube-system
+                  labels:
+                    app.kubernetes.io/name: entkube-selfheal
+                    app.kubernetes.io/managed-by: entkube
+                    # The watchdog does not watch itself: restarted by its own hand it would forget
+                    # every stopwatch it was keeping.
+                    entkube.io/self-heal: "false"
+                spec:
+                  # Exactly one, and never two side by side during an upgrade: two watchdogs would
+                  # each keep their own time and could both restart the same Deployment.
+                  replicas: 1
+                  strategy:
+                    type: Recreate
+                  selector:
+                    matchLabels:
+                      app.kubernetes.io/name: entkube-selfheal
+                  template:
+                    metadata:
+                      labels:
+                        app.kubernetes.io/name: entkube-selfheal
+                    spec:
+                      serviceAccountName: entkube-selfheal
+                      imagePullSecrets:
+                        - name: entkube-registry
+                      securityContext:
+                        runAsNonRoot: true
+                        runAsUser: 1654
+                        runAsGroup: 1654
+                        seccompProfile:
+                          type: RuntimeDefault
+                      containers:
+                        - name: watchdog
+                          image: entit.azurecr.io/entkube-selfheal:0.1.0
+                          ports:
+                            - name: metrics
+                              containerPort: 8080
+                          env:
+                            # Nothing is written to disk, and the root filesystem is read-only.
+                            - name: DOTNET_EnableDiagnostics
+                              value: "0"
+                          # A watchdog that has stopped looking reports unhealthy and is restarted.
+                          livenessProbe:
+                            httpGet:
+                              path: /healthz
+                              port: metrics
+                            initialDelaySeconds: 30
+                            periodSeconds: 30
+                            failureThreshold: 3
+                          resources:
+                            requests:
+                              cpu: 20m
+                              memory: 64Mi
+                            limits:
+                              memory: 160Mi
+                          securityContext:
+                            allowPrivilegeEscalation: false
+                            readOnlyRootFilesystem: true
+                            capabilities:
+                              drop: ["ALL"]
                 """
         },
 

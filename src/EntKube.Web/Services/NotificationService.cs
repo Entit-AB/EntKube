@@ -210,6 +210,56 @@ public class NotificationService(
             _ => false
         };
 
+    /// <summary>
+    /// Sends a critical alert straight to the people on call, by e-mail, whatever the tenant's
+    /// notification channels are set to. Returns the names of those it reached.
+    ///
+    /// <para>This is the path that does not depend on configuration having been done: no channel
+    /// has to exist, and no routing rule can point it elsewhere. It uses the tenant's own SMTP
+    /// settings, the same ones an e-mail channel would.</para>
+    /// </summary>
+    public async Task<IReadOnlyList<string>> PageOnCallAsync(
+        AlertIncident incident,
+        Guid tenantId,
+        IReadOnlyList<EntKube.Contracts.Support.OnCallContact> onCall,
+        CancellationToken ct = default)
+    {
+        List<string> reached = new List<string>();
+        NotificationMessage message = FromIncident(incident, isFiring: true);
+
+        foreach (EntKube.Contracts.Support.OnCallContact contact in onCall)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // An e-mail channel that exists only for this one message: it carries the tenant,
+            // so the tenant's SMTP settings apply, and the address to send to.
+
+            NotificationChannel direct = new NotificationChannel
+            {
+                TenantId = tenantId,
+                Name = $"on-call ({contact.Name})",
+                Type = NotificationChannelType.Email,
+                ConfigurationJson = JsonSerializer.Serialize(new Dictionary<string, string> { ["to"] = contact.Email }),
+            };
+
+            try
+            {
+                if (await SendEmailAsync(message, direct, isFiring: true))
+                {
+                    reached.Add(contact.Name);
+                }
+            }
+            catch (Exception ex)
+            {
+                // One unreachable mailbox must not cost the next person their page.
+                logger.LogError(ex,
+                    "Could not page {OnCall} about critical alert {Alert}", contact.Name, incident.AlertName);
+            }
+        }
+
+        return reached;
+    }
+
     private static NotificationMessage FromIncident(AlertIncident incident, bool isFiring) => new()
     {
         Title = incident.AlertName,

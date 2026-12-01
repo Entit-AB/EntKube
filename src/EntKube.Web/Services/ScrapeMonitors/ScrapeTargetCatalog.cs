@@ -101,7 +101,19 @@ public static class ScrapeTargetCatalog
                     new MonitorSpec(
                         new MonitorIdentity(MonitorKind.ServiceMonitor, service.Namespace, $"{service.Name}-metrics"),
                         LabelSelector.Of((Name, service.Name), (Component, "rabbitmq")),
-                        [new ScrapeEndpointSpec("prometheus"), new ScrapeEndpointSpec("prometheus-tls", Https: true)])
+                        [
+                            new ScrapeEndpointSpec("prometheus"),
+                            new ScrapeEndpointSpec("prometheus-tls", Https: true),
+
+                            // Per-queue depth and consumer count, which the aggregated endpoint above
+                            // leaves out. The RabbitMQQueueNoConsumers alert reads them: on 2026-11-30
+                            // two queues held messages with no consumers for six hours and no metric
+                            // Prometheus had could say so. Two families only — a handful of series per
+                            // queue — rather than everything the broker can report per object.
+                            new ScrapeEndpointSpec("prometheus", Path: RabbitMqDetailedPath, Params: RabbitMqQueueFamilies),
+                            new ScrapeEndpointSpec("prometheus-tls", Path: RabbitMqDetailedPath, Https: true,
+                                Params: RabbitMqQueueFamilies),
+                        ])
                     {
                         TakesOverUnlabelled = true,
                     }),
@@ -167,6 +179,18 @@ public static class ScrapeTargetCatalog
     /// A chart or manifest that is not listed contributes nothing, not even a row: its ports are
     /// unknown and a guess would be a target that is down for ever.
     /// </summary>
+    private const string RabbitMqDetailedPath = "/metrics/detailed";
+
+    /// <summary>
+    /// What the per-queue scrape asks a broker for: messages ready (and unacknowledged) per queue, and
+    /// consumers per queue. They arrive as <c>rabbitmq_detailed_queue_*</c>, labelled by vhost and queue.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> RabbitMqQueueFamilies =
+        new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["family"] = ["queue_coarse_metrics", "queue_consumer_count"],
+        };
+
     private static IEnumerable<ScrapeTargetSpec> InstalledPart(InstalledComponent c)
         => string.IsNullOrWhiteSpace(c.HelmChartName) ? FromManifest(c) : FromChart(c);
 
@@ -323,6 +347,10 @@ public static class ScrapeTargetCatalog
         "rabbitmq-messaging-topology-operator" => [Services(c, "rabbitmq-topology-operator", "RabbitMQ topology operator",
             LabelSelector.Of((Name, "messaging-topology-operator"), ("control-plane", "controller-manager")),
             new("https", Https: true, BearerTokenFile: ServiceAccountToken), ns: "rabbitmq-system")],
+
+        // The restart counter the SelfHealRestart alert reads. The manifest fixes its own namespace.
+        "entkube-selfheal" => [Pods(c, "selfheal", "Self-heal watchdog",
+            LabelSelector.Of((Name, "entkube-selfheal")), new("metrics"), ns: "entkube-system")],
 
         "headscale" => [Pods(c, "headscale", "Headscale", LabelSelector.Of(("app", "headscale")), new("metrics"))],
 

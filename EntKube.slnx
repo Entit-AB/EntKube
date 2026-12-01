@@ -6,6 +6,7 @@
     <Project Path="src/EntKube.Telemetry/EntKube.Telemetry.csproj" />
     <Project Path="src/EntKube.TelemetryNode/EntKube.TelemetryNode.csproj" />
     <Project Path="src/EntKube.Contracts/EntKube.Contracts.csproj" />
+    <Project Path="src/EntKube.SelfHeal/EntKube.SelfHeal.csproj" />
     <Project Path="src/EntKube.Web/EntKube.Web.csproj" />
     <Project Path="src/EntKube.ApiClient/EntKube.ApiClient.csproj" />
     <Project Path="src/EntKube.Mcp/EntKube.Mcp.csproj" />
