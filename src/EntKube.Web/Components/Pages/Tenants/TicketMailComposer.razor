@@ -102,6 +102,15 @@
         </div>
     }
 
+    @if (keptElsewhere.Count > 0)
+    {
+        @* A moved ticket's files stay behind the storage of the tenant it came from. They cannot be
+           read here, so they are not offered; a send would only stop at "no longer available". *@
+        <div class="small text-muted mt-1" data-test="composer-kept-elsewhere">
+            Not offered: @string.Join(", ", keptElsewhere.Select(a => a.FileName)) — kept with the tenant it came from.
+        </div>
+    }
+
     <div class="d-flex justify-content-between align-items-center mt-2">
         <span class="form-text">The customer sees a reply in the portal as well. Type <code>::</code> for a text module.</span>
         <span>
@@ -138,6 +147,7 @@
     private List<TextModule> modules = [];
     private string? moduleQuery;
     private List<AttachmentView> stored = [];
+    private List<AttachmentView> keptElsewhere = [];
     private string? kbQuery;
     private List<KbAnswer> answers = [];
 
@@ -151,7 +161,12 @@
         candidates = await Tickets.ReplyAllCandidatesAsync(TenantId, Ticket.Id);
         cc.UnionWith(candidates);
         modules = await TextModules.OfferedAsync(TenantId, Ticket.CustomerId);
-        stored = [.. (await Attachments.ForTicketAsync(TenantId, Ticket.Id)).Where(a => a.Stored)];
+
+        // The ticket's kept files: those this tenant can read are offered to attach; those kept
+        // with the tenant a moved ticket came from are only named.
+        List<AttachmentView> files = [.. (await Attachments.ForTicketAsync(TenantId, Ticket.Id)).Where(a => a.Stored)];
+        stored = [.. files.Where(a => !a.KeptElsewhere)];
+        keptElsewhere = [.. files.Where(a => a.KeptElsewhere)];
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

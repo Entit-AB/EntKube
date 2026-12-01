@@ -427,9 +427,11 @@ public class DeploymentImportService(
     /// EntKube's own sync output, so the importer recognizes it instead of creating a
     /// duplicate vault secret. Reliable even for secrets synced before the managed-by
     /// label was introduced.
+    ///
+    /// <para>Public so a test can ask it directly: the scan that uses it needs a live API server.</para>
     /// </summary>
-    private async Task<IReadOnlySet<string>> GetManagedSecretTargetsAsync(
-        KubernetesCluster cluster, CancellationToken ct)
+    public async Task<IReadOnlySet<string>> GetManagedSecretTargetsAsync(
+        KubernetesCluster cluster, CancellationToken ct = default)
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 

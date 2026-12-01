@@ -686,6 +686,59 @@ public class TicketWorkRenderTests : BunitContext, IDisposable
     }
 
     /// <summary>
+    /// A ticket moved here from another tenant brings its files' names along, but their bytes stay
+    /// behind that tenant's storage link, which this tenant cannot reach. Such a file is listed
+    /// without a download link and with why, and a reply does not offer to attach it — a link
+    /// that opens nothing, or a send that stops at "no longer available", would be worse.
+    /// </summary>
+    [Fact]
+    public async Task TicketAttachmentsPanel_WithAFileKeptWithAnotherTenant_ShowsItWithoutALinkAndTheReplyDoesNotOfferIt()
+    {
+        Ticket ticket = await Raise();
+        Guid ourLink = Guid.NewGuid();
+        Guid ourFile = Guid.NewGuid();
+        Guid theirFile = Guid.NewGuid();
+        db.Set<TicketAttachment>().AddRange(
+            new TicketAttachment { Id = ourFile, TenantId = tenantId, TicketId = ticket.Id, FileName = "fix.log", Size = 10,
+                Stored = true, Source = AttachmentSource.Agent, StorageLinkId = ourLink, ObjectKey = "k1" },
+            new TicketAttachment { Id = theirFile, TenantId = tenantId, TicketId = ticket.Id, FileName = "screenshot.png", Size = 10,
+                Stored = true, Source = AttachmentSource.Mail, CustomerVisible = true, StorageLinkId = Guid.NewGuid(), ObjectKey = "k2" });
+        await db.SaveChangesAsync();
+        Services.AddSingleton(new TicketAttachmentService(new TestDbContextFactory(connection), new ReachesOneLinkStore(ourLink)));
+        JSInterop.Mode = JSRuntimeMode.Loose;
+
+        IRenderedComponent<TicketDetail> detail = RenderDetail(ticket.Id);
+
+        IElement card = detail.Find("[data-test=attachments]");
+        card.QuerySelector($"a[href='/tenants/entit/support/attachments/{ourFile}']").Should().NotBeNull();
+        card.QuerySelector($"a[href='/tenants/entit/support/attachments/{theirFile}']").Should().BeNull();
+        card.TextContent.Should().Contain("screenshot.png").And.Contain("kept with the tenant it came from");
+
+        IRenderedComponent<TicketMailComposer> composer = Render<TicketMailComposer>(p => p
+            .Add(c => c.TenantId, tenantId).Add(c => c.Ticket, ticket).Add(c => c.Actor, "nils"));
+
+        composer.WaitForAssertion(() => composer.FindAll($"#att-{ourFile}").Should().ContainSingle());
+        composer.FindAll($"#att-{theirFile}").Should().BeEmpty();
+        composer.Find("[data-test=composer-kept-elsewhere]").TextContent
+            .Should().Contain("screenshot.png").And.Contain("kept with the tenant it came from");
+    }
+
+    /// <summary>A store whose reads reach one storage link: the tenant's own.</summary>
+    private sealed class ReachesOneLinkStore(Guid link) : IAttachmentObjectStore
+    {
+        public Task<string?> WhyUnavailableAsync(Guid tenantId, CancellationToken ct = default) => Task.FromResult<string?>(null);
+
+        public Task<Guid> PutAsync(Guid tenantId, string key, Stream content, string contentType, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Nothing is stored in this test.");
+
+        public Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default) =>
+            Task.FromResult<Stream?>(storageLinkId == link ? new MemoryStream([1, 2, 3]) : null);
+
+        public Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyCollection<Guid>>([link]);
+    }
+
+    /// <summary>
     /// Decision 4: a file the customer sent that could not be kept is shown, with why — never
     /// left out, which would let everyone believe we had it.
     /// </summary>

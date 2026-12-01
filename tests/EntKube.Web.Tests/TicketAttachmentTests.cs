@@ -21,11 +21,14 @@ public class TicketAttachmentTests : IDisposable
     /// <summary>
     /// An object store in memory, which can be told to be unavailable or to fail.
     ///
-    /// <para>⚠️ Deliberately NOT tenant-aware on read. The first version keyed objects by tenant
-    /// and refused a cross-tenant read itself — which hid the service's own tenant predicate: a
-    /// mutation deleting it passed the whole suite. The real store does refuse too (it resolves
-    /// the link through the asking tenant), but a guard this test is about has to be the one
-    /// that fails.</para>
+    /// <para>Tenant-aware the way the real store is: each tenant writes behind its own storage
+    /// link, and a read hands back only what the asking tenant wrote — S3AttachmentObjectStore
+    /// resolves the link through the asking tenant, so another tenant's object opens to nothing.
+    /// A test that the SERVICE refuses must therefore ask as a tenant this store would answer:
+    /// the tenant that wrote the bytes but no longer owns the ticket (see
+    /// <see cref="ForTicketAsync_ForATicketAnotherTenantOwns_ListsAndOpensNothing"/>). The first
+    /// version refused across tenants without anyone noticing that it hid the service's own
+    /// guard; a refusal here that the service should have made is pinned by that test.</para>
     /// </summary>
     private sealed class MemoryStore : IAttachmentObjectStore
     {
@@ -33,22 +36,46 @@ public class TicketAttachmentTests : IDisposable
         public bool FailUploads { get; set; }
         public Dictionary<string, byte[]> Objects { get; } = [];
         public Dictionary<string, Guid> WrittenBy { get; } = [];
-        public Guid LinkId { get; } = Guid.NewGuid();
+        private readonly Dictionary<Guid, Guid> links = [];
+
+        /// <summary>The storage link a tenant's files are kept behind: one per tenant.</summary>
+        public Guid LinkOf(Guid tenantId)
+        {
+            if (!links.TryGetValue(tenantId, out Guid link))
+            {
+                link = Guid.NewGuid();
+                links[tenantId] = link;
+            }
+
+            return link;
+        }
 
         public Task<string?> WhyUnavailableAsync(Guid tenantId, CancellationToken ct = default) => Task.FromResult(Unavailable);
 
         public async Task<Guid> PutAsync(Guid tenantId, string key, Stream content, string contentType, CancellationToken ct = default)
         {
-            if (FailUploads) throw new IOException("bucket unreachable");
+            if (FailUploads)
+            {
+                throw new IOException("bucket unreachable");
+            }
+
             using MemoryStream copy = new();
             await content.CopyToAsync(copy, ct);
             Objects[key] = copy.ToArray();
             WrittenBy[key] = tenantId;
-            return LinkId;
+            return LinkOf(tenantId);
         }
 
-        public Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default) =>
-            Task.FromResult<Stream?>(Objects.TryGetValue(key, out byte[]? b) ? new MemoryStream(b) : null);
+        public Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default)
+        {
+            // Only what the asking tenant wrote: another tenant's bucket is out of its reach.
+            bool theirs = WrittenBy.TryGetValue(key, out Guid writer) && writer == tenantId;
+
+            return Task.FromResult<Stream?>(theirs && Objects.TryGetValue(key, out byte[]? b) ? new MemoryStream(b) : null);
+        }
+
+        public Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyCollection<Guid>>([LinkOf(tenantId)]);
     }
 
     private readonly SqliteConnection connection;
@@ -191,6 +218,48 @@ public class TicketAttachmentTests : IDisposable
         (await attachments.OpenAsync(theirs, id)).Should().BeNull();
         (await attachments.OpenAsync(ours, id)).Should().NotBeNull();
         (await attachments.AddToTicketAsync(theirs, t.Id, null, [File("b.txt", "text/plain", 10)], false, "x")).Should().BeNull();
+    }
+
+    /// <summary>
+    /// A ticket's files are admitted by whose ticket it is. That lists a moved ticket's files —
+    /// its own and its mail's — to the tenant it moved to, marked as kept with the tenant they
+    /// came from, because the bytes stay behind that tenant's storage link and cannot be opened
+    /// here. And it admits nothing else: a tenant that does not own a ticket lists and opens
+    /// none of its files, whichever tenant each row carries — including the tenant it left.
+    /// </summary>
+    [Fact]
+    public async Task ForTicketAsync_ForATicketAnotherTenantOwns_ListsAndOpensNothing()
+    {
+        Ticket t = await Raise();
+        List<AttachmentView>? added = await attachments.AddToTicketAsync(ours, t.Id, null, [File("a.txt", "text/plain", 10)], false, "nils");
+        Guid own = added!.Single().Id;
+        Guid fromMail = await MailFile(t.Id, "screenshot.png");
+
+        // Before the move: ours, and only ours — and both open, being behind our own link.
+        (await attachments.ForTicketAsync(ours, t.Id)).Should().OnlyContain(a => !a.KeptElsewhere);
+        (await attachments.ForTicketAsync(theirs, t.Id)).Should().BeEmpty();
+        (await attachments.OpenAsync(theirs, fromMail)).Should().BeNull();
+        (await attachments.OpenAsync(theirs, own)).Should().BeNull();
+
+        // The ticket moves to them. The mail, and its file, stay in our mailbox.
+        Guid theirCustomer = Guid.NewGuid();
+        db.Customers.Add(new Customer { Id = theirCustomer, TenantId = theirs, Name = "Regionen" });
+        await db.SaveChangesAsync();
+        await tickets.MoveAsync(ours, t.Id, theirCustomer, null, "nils", "Deras.", DateTime.UtcNow);
+
+        // Now theirs, and only theirs. They list both files — but the bytes stay where they were
+        // kept, behind our storage link, which their reads cannot reach. So each file is listed
+        // as kept elsewhere, and opening one gives nothing: the bytes never cross tenants.
+        List<AttachmentView> theirView = await attachments.ForTicketAsync(theirs, t.Id);
+        theirView.Select(a => a.Id).Should().BeEquivalentTo([own, fromMail]);
+        theirView.Should().OnlyContain(a => a.KeptElsewhere);
+        (await attachments.OpenAsync(theirs, fromMail)).Should().BeNull();
+
+        // We wrote those bytes and the store would hand them to us; it is the service that
+        // refuses, because the ticket is no longer ours.
+        (await attachments.OpenAsync(ours, fromMail)).Should().BeNull();
+        (await attachments.OpenAsync(ours, own)).Should().BeNull();
+        (await attachments.ForTicketAsync(ours, t.Id)).Should().BeEmpty();
     }
 
     [Fact]

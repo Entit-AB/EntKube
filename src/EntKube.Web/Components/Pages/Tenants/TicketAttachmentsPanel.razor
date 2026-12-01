@@ -20,7 +20,13 @@
             @foreach (AttachmentView f in files)
             {
                 <li class="mb-1">
-                    @if (f.Stored && TenantSlug is not null)
+                    @if (f.KeptElsewhere)
+                    {
+                        @* Kept, but behind the storage of the tenant the ticket came from: listed so
+                           nobody thinks it is missing, with no link that would open to nothing. *@
+                        <span class="text-muted"><i class="bi bi-paperclip me-1"></i>@f.FileName</span>
+                    }
+                    else if (f.Stored && TenantSlug is not null)
                     {
                         <a href="@($"/tenants/{TenantSlug}/support/attachments/{f.Id}")" target="_blank" rel="noopener"><i class="bi bi-paperclip me-1"></i>@f.FileName</a>
                     }
@@ -29,6 +35,10 @@
                         <span class="@(f.Stored ? "" : "text-danger")"><i class="bi bi-paperclip me-1"></i>@f.FileName</span>
                     }
                     <span class="text-muted">@Size(f.Size)@(f.Source == AttachmentSource.Mail ? " · from the customer's mail" : f.CustomerVisible ? " · the customer sees it" : " · internal")</span>
+                    @if (f.KeptElsewhere)
+                    {
+                        <div class="text-muted">Not available here: kept with the tenant it came from.</div>
+                    }
                     @if (f.Problem is string problem)
                     {
                         <div class="text-danger">@problem</div>

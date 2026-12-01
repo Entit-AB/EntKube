@@ -704,6 +704,143 @@ public class TicketMoveTests : IDisposable
         stored.TenantId.Should().Be(ours);
     }
 
+    /// <summary>
+    /// What is written on a ticket goes with it. Attachments, drafts, notifications, who is
+    /// looking at it, highlights and issue links each carry the tenant they were written in as a
+    /// column of their own, and every read of them asks by that column. A move that rewrote only
+    /// the ticket left them behind: the destination could not list the ticket's files, and purging
+    /// the tenant it left deleted them by that column.
+    ///
+    /// <para>What stays with the source tenant: its knowledge-base answers used on the ticket, its
+    /// bridge's external link, the time it logged and the work its customer authorised — those
+    /// are the source's own records about the ticket, not the ticket's. And the attachment bytes
+    /// stay in the source tenant's bucket: the row moves, the object does not.</para>
+    /// </summary>
+    [Fact]
+    public async Task MoveAsync_ToAnotherTenant_TakesWhatIsWrittenOnTheTicketAlong()
+    {
+        Ticket ticket = await Reported();
+        TicketEvent note = new() { Id = Guid.NewGuid(), TicketId = ticket.Id, Kind = TicketEventKind.Note, Detail = "Loggar bifogade." };
+        db.TicketEvents.Add(note);
+        await db.SaveChangesAsync();
+
+        Guid attachmentId = Guid.NewGuid();
+        Guid draftId = Guid.NewGuid();
+        Guid notificationId = Guid.NewGuid();
+        Guid highlightId = Guid.NewGuid();
+        Guid issueLinkId = Guid.NewGuid();
+
+        // Everything an agent in our tenant wrote on it before anybody noticed whose it was.
+        db.TicketAttachments.Add(new TicketAttachment { Id = attachmentId, TenantId = ours, TicketId = ticket.Id, FileName = "error.log" });
+        db.TicketDrafts.Add(new TicketDraft { Id = draftId, TenantId = ours, TicketId = ticket.Id, Kind = TicketDraftKind.SharedNote, Text = "Ring Karin." });
+        db.UserNotifications.Add(new UserNotification { Id = notificationId, TenantId = ours, UserId = "agent-1", TicketId = ticket.Id, Text = "Nytt ärende" });
+        db.TicketPresences.Add(new TicketPresence { TicketId = ticket.Id, TenantId = ours, UserId = "agent-1", Name = "Agent" });
+        db.TicketHighlights.Add(new TicketHighlight { Id = highlightId, TenantId = ours, EventId = note.Id, Text = "Loggar" });
+        db.TicketIssueLinks.Add(new TicketIssueLink { Id = issueLinkId, TenantId = ours, TicketId = ticket.Id, Url = "https://issues.example.invalid/1", Reference = "BUG-1" });
+
+        // And a screenshot that came with the reporter's mail. It belongs to the mail, which
+        // stays in our mailbox, so its row keeps our tenant.
+        InboundMailMessage reported = new()
+        {
+            Id = Guid.NewGuid(), TenantId = ours, MessageId = Guid.NewGuid().ToString("N"),
+            FromAddress = Reporter, Subject = "Remissen svarar inte", TicketId = ticket.Id,
+        };
+        db.InboundMailMessages.Add(reported);
+        Guid mailAttachmentId = Guid.NewGuid();
+        db.TicketAttachments.Add(new TicketAttachment
+        {
+            Id = mailAttachmentId, TenantId = ours, InboundMailMessageId = reported.Id, FileName = "screenshot.png",
+            Source = AttachmentSource.Mail, CustomerVisible = true, Stored = true,
+        });
+        await db.SaveChangesAsync();
+
+        await tickets.MoveAsync(ours, ticket.Id, theirCustomer, theirApp, "nils", "Deras applikation.", Tue(11));
+
+        db.ChangeTracker.Clear();
+
+        // Each row now says the tenant the ticket lives in.
+        db.TicketAttachments.Single(a => a.Id == attachmentId).TenantId.Should().Be(theirs);
+        db.TicketDrafts.Single(d => d.Id == draftId).TenantId.Should().Be(theirs);
+        db.UserNotifications.Single(n => n.Id == notificationId).TenantId.Should().Be(theirs);
+        db.TicketPresences.Single(p => p.TicketId == ticket.Id).TenantId.Should().Be(theirs);
+        db.TicketHighlights.Single(h => h.Id == highlightId).TenantId.Should().Be(theirs);
+        db.TicketIssueLinks.Single(l => l.Id == issueLinkId).TenantId.Should().Be(theirs);
+
+        // The mail's screenshot stays with the mail, in our mailbox.
+        db.TicketAttachments.Single(a => a.Id == mailAttachmentId).TenantId.Should().Be(ours);
+
+        // And the destination lists both files through the same read its ticket screen uses: a
+        // ticket's files are admitted by whose ticket it is, not by the tenant on each row. Its
+        // customer sees the screenshot they sent in the portal, too.
+        TicketAttachmentService attachments = new(new TestDbContextFactory(connection), new UnconfiguredAttachmentStore());
+        List<AttachmentView> theirView = await attachments.ForTicketAsync(theirs, ticket.Id);
+        theirView.Select(a => a.Id).Should().BeEquivalentTo([attachmentId, mailAttachmentId]);
+
+        List<AttachmentView> theirCustomersView = await attachments.ForCustomerTicketAsync(theirs, theirCustomer, ticket.Id);
+        theirCustomersView.Select(a => a.Id).Should().Equal(mailAttachmentId);
+
+        // The tenant it left no longer owns the ticket, so it sees none of them.
+        (await attachments.ForTicketAsync(ours, ticket.Id)).Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The portal's download admits a file by whose ticket it is, as the agents' does: after a
+    /// move, the ticket's new customer is admitted to the screenshot they mailed in, and the
+    /// customer it left is not — though the file's row still carries the tenant it arrived at.
+    ///
+    /// <para>This pins the service's rule only. The store here hands out bytes to whoever it is
+    /// asked for; the real one resolves the storage link through the asking tenant, and the bytes
+    /// stay behind the source tenant's link — so in production the destination is admitted and
+    /// still gets nothing. What matters here is that the tenant it left gets nothing either.</para>
+    /// </summary>
+    [Fact]
+    public async Task OpenForCustomerAsync_AfterAMoveToAnotherTenant_AdmitsTheNewCustomerAndRefusesTheOld()
+    {
+        Ticket ticket = await Reported();
+        InboundMailMessage reported = new()
+        {
+            Id = Guid.NewGuid(), TenantId = ours, MessageId = Guid.NewGuid().ToString("N"),
+            FromAddress = Reporter, Subject = "Remissen svarar inte", TicketId = ticket.Id,
+        };
+        db.InboundMailMessages.Add(reported);
+        Guid mailAttachmentId = Guid.NewGuid();
+        db.TicketAttachments.Add(new TicketAttachment
+        {
+            Id = mailAttachmentId, TenantId = ours, InboundMailMessageId = reported.Id, FileName = "screenshot.png",
+            Source = AttachmentSource.Mail, CustomerVisible = true, Stored = true,
+            StorageLinkId = Guid.NewGuid(), ObjectKey = $"support-attachments/{ours:N}/screenshot",
+        });
+        await db.SaveChangesAsync();
+
+        TicketAttachmentService attachments = new(new TestDbContextFactory(connection), new AnyoneMayReadStore());
+
+        // Before the move it is our customer's, as a control for the refusal below.
+        (await attachments.OpenForCustomerAsync(ours, ourCustomer, mailAttachmentId)).Should().NotBeNull();
+
+        await tickets.MoveAsync(ours, ticket.Id, theirCustomer, theirApp, "nils", "Deras applikation.", Tue(11));
+
+        (await attachments.OpenForCustomerAsync(theirs, theirCustomer, mailAttachmentId)).Should().NotBeNull();
+        (await attachments.OpenForCustomerAsync(ours, ourCustomer, mailAttachmentId)).Should().BeNull();
+    }
+
+    /// <summary>
+    /// A store that hands out a few bytes for any key, to whichever tenant asks — so a refusal is
+    /// the service's own, never the store's.
+    /// </summary>
+    private sealed class AnyoneMayReadStore : IAttachmentObjectStore
+    {
+        public Task<string?> WhyUnavailableAsync(Guid tenantId, CancellationToken ct = default) => Task.FromResult<string?>(null);
+
+        public Task<Guid> PutAsync(Guid tenantId, string key, Stream content, string contentType, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Nothing is stored in this test.");
+
+        public Task<Stream?> OpenAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default) =>
+            Task.FromResult<Stream?>(new MemoryStream([1, 2, 3]));
+
+        public Task<IReadOnlyCollection<Guid>> ReachableLinksAsync(Guid tenantId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyCollection<Guid>>([]);
+    }
+
     /// <summary>The queue reads describe what was worked and when it is due.</summary>
     [Fact]
     public async Task Another_tenants_queue_is_not_readable()

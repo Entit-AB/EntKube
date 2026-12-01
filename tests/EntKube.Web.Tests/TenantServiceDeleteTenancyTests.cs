@@ -98,7 +98,8 @@ public class TenantServiceDeleteTenancyTests : IDisposable
     {
         Guid theirs = SeedTheirCluster();
 
-        (await service.DeleteClusterAsync(tenantId, theirs)).Should().BeFalse();
+        (await service.UnregisterClusterAsync(tenantId, theirs)).Outcome
+            .Should().Be(ClusterUnregisterOutcome.NotFound);
 
         using ApplicationDbContext ctx = db.CreateContext();
         (await ctx.KubernetesClusters.AsNoTracking().AnyAsync(c => c.Id == theirs))
@@ -191,7 +192,8 @@ public class TenantServiceDeleteTenancyTests : IDisposable
         }
 
         (await service.DeleteGroupAsync(tenantId, groupId)).Should().BeTrue();
-        (await service.DeleteClusterAsync(tenantId, clusterId)).Should().BeTrue();
+        (await service.UnregisterClusterAsync(tenantId, clusterId)).Outcome
+            .Should().Be(ClusterUnregisterOutcome.Unregistered);
 
         using ApplicationDbContext check = db.CreateContext();
         (await check.Groups.AsNoTracking().AnyAsync(g => g.Id == groupId)).Should().BeFalse();

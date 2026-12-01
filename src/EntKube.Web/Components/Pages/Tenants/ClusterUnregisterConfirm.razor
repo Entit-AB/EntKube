@@ -1,0 +1,392 @@
+@using EntKube.Web.Components.Pages.Shared
+@using EntKube.Web.Data
+@using EntKube.Web.Services
+@inject TenantService TenantService
+@inject ToastService Toasts
+@inject CurrentActor Actor
+
+@* ═══════════════════════════════════════════════════════════════════
+   The cluster page's "Unregister" confirmation.
+
+   Before anyone confirms, it asks what unregistering would mean: which
+   deployment records still target the cluster, which apps lose their
+   link to a service on it, which settings filed against it go with it,
+   how many vault secrets stop syncing to it, and
+   whether anything refuses it outright. It shows that, offers the matching buttons, and
+   shows whatever the unregister answers — a refusal or a failure stays
+   on the page instead of escaping as "an error has occurred".
+
+   The decision itself is TenantService.UnregisterClusterAsync; this
+   component only shows it. It is its own component so it can be
+   rendered in a test, which ClusterDetail (twenty-five services) cannot.
+   ═══════════════════════════════════════════════════════════════════ *@
+
+<div class="mt-3 p-2 bg-body-secondary rounded small" data-test="unregister-confirm">
+    @if (loading)
+    {
+        <span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span>Checking what unregistering would mean…</span>
+    }
+    else if (unregistered)
+    {
+        @* Done — only the page's refresh afterwards went wrong (the error below says so). *@
+        <div class="d-flex align-items-center justify-content-between">
+            <span><i class="bi bi-check-circle me-1"></i><strong>@ClusterName</strong> was unregistered.</span>
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Close</button>
+        </div>
+    }
+    else if (plan is null)
+    {
+        @* The cluster went away while the page was open, or the plan could not be read (the error below says which). *@
+        <div class="d-flex align-items-center justify-content-between">
+            <span><i class="bi bi-info-circle me-1"></i>This cluster cannot be unregistered from here.</span>
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Close</button>
+        </div>
+    }
+    else if (plan.Blockers.Count > 0)
+    {
+        @* Something has to be removed first. Nothing to confirm — only to read and close. *@
+        <div class="mb-2">
+            <i class="bi bi-exclamation-triangle me-1 text-warning"></i>
+            <strong>@ClusterName</strong> cannot be unregistered yet:
+        </div>
+        <ul class="mb-2" data-test="unregister-blockers">
+            @foreach (string blocker in plan.Blockers)
+            {
+                <li>@blocker</li>
+            }
+        </ul>
+        <div class="text-end">
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Cancel</button>
+        </div>
+    }
+    else if (plan.Deployments.Count > 0 || plan.LinksFromElsewhere.Count > 0)
+    {
+        @* Records go with the cluster that the person may not expect. They go only if the person says so. *@
+        @if (plan.Deployments.Count > 0)
+        {
+            <div class="mb-2">
+                <i class="bi bi-exclamation-triangle me-1 text-warning"></i>
+                @ClusterUnregisterResult.DeploymentRecords(plan.Deployments.Count) in EntKube still
+                @(plan.Deployments.Count == 1 ? "targets" : "target") <strong>@ClusterName</strong>.
+                Unregistering it removes those records from EntKube as well. Nothing on the cluster itself is touched —
+                the workloads keep running; EntKube just stops knowing about them.
+            </div>
+            <table class="table table-sm mb-2" data-test="unregister-deployments">
+                <thead>
+                    <tr><th>App</th><th>Environment</th><th>Deployment</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (DeploymentOnCluster deployment in plan.Deployments)
+                    {
+                        <tr>
+                            <td>@deployment.AppName</td>
+                            <td>@deployment.EnvironmentName</td>
+                            <td>
+                                @deployment.DeploymentName
+                                @if (deployment.OnOtherCluster is not null)
+                                {
+                                    <span class="text-muted">— targets @deployment.OnOtherCluster, removed with its parent deployment</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        @if (plan.LinksFromElsewhere.Count > 0)
+        {
+            @* The data services on the cluster go with it, and with them these apps' links to them. *@
+            <div class="mb-2">
+                <i class="bi bi-exclamation-triangle me-1 text-warning"></i>
+                These apps lose their link to a service on this cluster. EntKube removes the links;
+                their workloads keep running, but EntKube stops providing them with that service.
+            </div>
+            <table class="table table-sm mb-2" data-test="unregister-links">
+                <thead>
+                    <tr><th>App</th><th>Environment</th><th>Deployment</th><th>Service</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (ServiceLinkFromElsewhere link in plan.LinksFromElsewhere)
+                    {
+                        <tr>
+                            <td>@link.AppName</td>
+                            <td>@link.EnvironmentName</td>
+                            <td>
+                                @if (link.DeploymentName is null)
+                                {
+                                    <span class="text-muted">@link.AppWideLink</span>
+                                }
+                                else
+                                {
+                                    <span>@link.DeploymentName</span> <span class="text-muted">on @link.DeploymentCluster</span>
+                                }
+                            </td>
+                            <td>@link.Service</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        @if (!MayRemoveDeploymentRecords)
+        {
+            <div class="text-muted mb-2">@RemovalNeeds</div>
+        }
+        <div class="text-end">
+            <button class="btn btn-sm btn-danger me-1" data-test="unregister-with-deployments"
+                    disabled="@(busy || !MayRemoveDeploymentRecords)" @onclick="() => UnregisterAsync(confirmRemovals: true)">@RemoveButtonLabel</button>
+            <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Cancel</button>
+        </div>
+    }
+    else
+    {
+        @* Nothing targets it and nothing refuses it: the plain confirmation, as before. *@
+        <div class="d-flex align-items-center justify-content-between">
+            <span>
+                <i class="bi bi-info-circle me-1"></i>
+                Unregister <strong>@ClusterName</strong> from EntKube? EntKube forgets its kubeconfig, components and routes — the cluster itself and everything running on it are left untouched.
+            </span>
+            <div class="text-nowrap">
+                <button class="btn btn-sm btn-secondary me-1" data-test="unregister-plain" disabled="@(busy || !MayUnregister)"
+                        @onclick="() => UnregisterAsync(confirmRemovals: false)">Unregister</button>
+                <button class="btn btn-sm btn-outline-secondary" data-test="unregister-cancel" @onclick="OnCancel">Cancel</button>
+            </div>
+        </div>
+        @if (!MayUnregister)
+        {
+            <div class="text-muted mt-2">@UnregisterNeeds</div>
+        }
+    }
+
+    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0
+         && (plan.ClusterSettings.Count > 0 || plan.OtherTenantsInWords.Length > 0))
+    {
+        @* The settings filed against the cluster go with it: left behind, they would point at
+           nothing, or apply to every cluster. This tenant's are named; another tenant's are
+           only counted, because their names are that tenant's business. *@
+        <div class="text-muted mt-2" data-test="unregister-cluster-settings">
+            <i class="bi bi-info-circle me-1"></i>
+            Settings filed against this cluster are removed with it — left behind, they would point at nothing
+            or apply to every cluster: @SettingsInWords.
+        </div>
+    }
+
+    @if (!loading && !unregistered && plan is not null && plan.Blockers.Count == 0
+         && (plan.VaultSecretsThatStopSyncing > 0 || plan.OtherTenantsVaultSecretsThatStopSyncing > 0))
+    {
+        @* A vault secret that synced to the cluster would be left syncing to no cluster, which the
+           deployment importer reads as every cluster. Its sync is turned off, whichever tenant's
+           it is; the secret stays. Another tenant's are counted, never named. *@
+        <div class="text-muted mt-2" data-test="unregister-vault-secrets">
+            <i class="bi bi-info-circle me-1"></i>
+            @VaultSecretsInWords. They synced to this cluster; the secrets are kept, and can be set to
+            sync to another cluster.
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <div class="alert alert-danger py-1 small mt-2 mb-0" data-test="unregister-error">
+            <i class="bi bi-exclamation-triangle me-1"></i>@error
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public Guid TenantId { get; set; }
+    [Parameter] public Guid ClusterId { get; set; }
+    [Parameter] public string ClusterName { get; set; } = "";
+    [Parameter] public EventCallback OnCancel { get; set; }
+    [Parameter] public EventCallback OnUnregistered { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page through ClusterDetail.
+    // Handed nothing means no access: a forgotten wiring refuses instead of allowing.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool loading = true;
+    private bool busy;
+    private bool unregistered;
+    private ClusterUnregisterPlan? plan;
+    private string? error;
+
+    private EffectivePermissions Held => Permissions ?? EffectivePermissions.Nothing;
+
+    /// <summary>
+    /// This tenant's settings by name, and what happens to another tenant's: "maintenance window
+    /// "Patch night", and 1 of another tenant removed; 1 of their RUM sites stays, unlinked".
+    /// </summary>
+    private string SettingsInWords
+    {
+        get
+        {
+            List<string> parts = [.. plan!.ClusterSettings];
+            string others = plan.OtherTenantsInWords;
+
+            if (others.Length > 0)
+            {
+                parts.Add(parts.Count == 0 ? others : $"and {others}");
+            }
+
+            return string.Join(", ", parts);
+        }
+    }
+
+    /// <summary>
+    /// "1 vault secret stops syncing to Kubernetes", "3 vault secrets stop syncing to Kubernetes,
+    /// and 2 of another tenant" — or, when none of this tenant's do, "2 vault secrets of another
+    /// tenant stop syncing to Kubernetes".
+    /// </summary>
+    private string VaultSecretsInWords
+    {
+        get
+        {
+            int ours = plan!.VaultSecretsThatStopSyncing;
+            int others = plan.OtherTenantsVaultSecretsThatStopSyncing;
+
+            if (ours == 0)
+            {
+                return others == 1
+                    ? "1 vault secret of another tenant stops syncing to Kubernetes"
+                    : $"{others} vault secrets of another tenant stop syncing to Kubernetes";
+            }
+
+            string words = ours == 1
+                ? "1 vault secret stops syncing to Kubernetes"
+                : $"{ours} vault secrets stop syncing to Kubernetes";
+
+            return others > 0 ? $"{words}, and {others} of another tenant" : words;
+        }
+    }
+
+    /// <summary>Making EntKube forget a cluster — its kubeconfig and components — is the cluster's Manage.</summary>
+    private bool MayUnregister => Held.Allows(TenantFeature.Clusters, AccessLevel.Manage);
+
+    /// <summary>Removing deployment records and links needs both permissions: the cluster's and the deployments'.</summary>
+    private bool MayRemoveDeploymentRecords =>
+        MayUnregister && Held.Allows(TenantFeature.Deployments, AccessLevel.Manage);
+
+    private const string UnregisterNeeds = "Unregistering a cluster needs Clusters: Manage.";
+
+    /// <summary>
+    /// What removing the listed records needs, in the words of what is listed: deployment records
+    /// can be moved instead; links alone cannot, so moving is not offered for them.
+    /// </summary>
+    private string RemovalNeeds => plan!.Deployments.Count > 0
+        ? "Removing deployment records needs Clusters: Manage and Deployments: Manage. Ask somebody who has both, or move the deployments first."
+        : "Removing these links needs Clusters: Manage and Deployments: Manage. Ask somebody who has both.";
+
+    /// <summary>The removal button says exactly what goes: "these 2 deployment records", "this link", "1 deployment record and 2 links".</summary>
+    private string RemoveButtonLabel
+    {
+        get
+        {
+            int deployments = plan!.Deployments.Count;
+            int links = plan.LinksFromElsewhere.Count;
+
+            // Only deployment records, or only links: "this …" for one, "these …" for more.
+            if (links == 0)
+            {
+                return deployments == 1
+                    ? "Unregister and remove this deployment record"
+                    : $"Unregister and remove these {ClusterUnregisterResult.DeploymentRecords(deployments)}";
+            }
+
+            if (deployments == 0)
+            {
+                return links == 1
+                    ? "Unregister and remove this link"
+                    : $"Unregister and remove these {ClusterUnregisterResult.Links(links)}";
+            }
+
+            // Both kinds, each counted.
+            return $"Unregister and remove {ClusterUnregisterResult.DeploymentRecords(deployments)} and {ClusterUnregisterResult.Links(links)}";
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The dialog opens by reading the plan. If even that fails, the page says so rather than
+        // offering a button whose outcome nobody could predict.
+        try
+        {
+            plan = await TenantService.GetClusterUnregisterPlanAsync(TenantId, ClusterId);
+
+            if (plan is null)
+            {
+                error = ClusterUnregisterResult.NotFound().Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = $"Could not check what unregistering would mean: {ex.Message}";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task UnregisterAsync(bool confirmRemovals)
+    {
+        error = null;
+
+        // The permissions are asked here in the handler, not only where the buttons are drawn: a
+        // Blazor event runs on the server whatever the page showed. Forgetting a cluster is the
+        // cluster's Manage; removing deployment records and links with it is the deployments' too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (confirmRemovals && PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        ClusterUnregisterResult result;
+
+        try
+        {
+            // The opt-in is exactly what the person was shown — no more. A deployment or link
+            // that arrived since makes the service refuse again with the fresh list.
+            IReadOnlyCollection<Guid>? confirmed = confirmRemovals ? plan!.RemovalIds.ToList() : null;
+            string actor = await Actor.NameAsync();
+
+            result = await TenantService.UnregisterClusterAsync(TenantId, ClusterId, confirmed, actor);
+        }
+        catch (Exception ex)
+        {
+            // Whatever the service threw stays on the page instead of taking it down.
+            error = $"Unregistering the cluster failed: {ex.Message}";
+            return;
+        }
+        finally
+        {
+            busy = false;
+        }
+
+        if (!result.Succeeded)
+        {
+            // Refused or failed. The person reads why, and the dialog redraws from the plan the
+            // service decided on, so the lists and the buttons are current. A block is already
+            // spelled out in that list, so it is not repeated underneath. A cluster that is gone
+            // has nothing left to confirm, so the dialog closes down to say so.
+            error = result.Outcome == ClusterUnregisterOutcome.Blocked ? null : result.Message;
+            plan = result.Outcome == ClusterUnregisterOutcome.NotFound ? null : result.Plan;
+            return;
+        }
+
+        // Unregistered and committed. Telling the page is a separate step: if its refresh fails,
+        // the person must not read that unregistering failed and try again.
+        unregistered = true;
+
+        try
+        {
+            await OnUnregistered.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = $"The cluster was unregistered, but the list could not be refreshed: {ex.Message}";
+        }
+    }
+}

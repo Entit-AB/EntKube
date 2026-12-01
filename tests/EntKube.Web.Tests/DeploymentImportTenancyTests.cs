@@ -151,4 +151,46 @@ public class DeploymentImportTenancyTests : IDisposable
         (await act.Should().ThrowAsync<Exception>())
             .Which.Message.Should().NotContain("not this tenant's");
     }
+
+    /// <summary>
+    /// The importer recognises a live Secret as EntKube's own when a vault secret syncs to it —
+    /// and a syncing vault secret with no cluster counts as syncing to every cluster. The
+    /// database clears a vault secret's cluster when that cluster is unregistered, so before the
+    /// unregister turned their sync off, every secret that synced to the removed cluster was
+    /// claimed on every other one: importing from them skipped a live Secret of the same name
+    /// instead of vaulting it, though nothing synced it anywhere any more.
+    /// </summary>
+    [Fact]
+    public async Task GetManagedSecretTargetsAsync_AfterTheClusterASecretSyncedToWasUnregistered_DoesNotClaimItElsewhere()
+    {
+        // A second cluster of ours, and a vault secret that syncs to it.
+        Guid goneClusterId = Guid.NewGuid();
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            db.KubernetesClusters.Add(new KubernetesCluster
+            {
+                Id = goneClusterId, TenantId = ourTenant, EnvironmentId = ourCluster.EnvironmentId,
+                Name = "going", ApiServerUrl = "https://going.example.invalid",
+            });
+            Guid vaultId = db.SecretVaults.Where(v => v.TenantId == ourTenant).Select(v => v.Id).Single();
+            db.VaultSecrets.Add(new VaultSecret
+            {
+                Id = Guid.NewGuid(), VaultId = vaultId, Name = "billing-db", EncryptedValue = [4, 5, 6], Nonce = new byte[12],
+                SyncToKubernetes = true, KubernetesClusterId = goneClusterId, KubernetesSecretName = "billing-db", KubernetesNamespace = "billing",
+            });
+            db.SaveChanges();
+        }
+
+        DeploymentImportService importer = Build();
+        (await importer.GetManagedSecretTargetsAsync(ourCluster)).Should().NotContain("billing-db|billing");
+
+        TenantService tenants = new(testDb.Factory, testDb.CreateVaultService(), new EntKube.Web.Modules.Api.CatalogApi(testDb.Factory));
+        ClusterUnregisterResult result = await tenants.UnregisterClusterAsync(ourTenant, goneClusterId, []);
+
+        result.Outcome.Should().Be(ClusterUnregisterOutcome.Unregistered, result.Message);
+
+        // On the cluster that stays, a live "billing-db" Secret is somebody else's, to import.
+        (await importer.GetManagedSecretTargetsAsync(ourCluster)).Should().NotContain("billing-db|billing");
+    }
 }

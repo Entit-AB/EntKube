@@ -29,16 +29,19 @@ public class ClusterPageWriteGuardTests
     private const string Alerts = "Tenants/AlertPanel.razor";
     private const string Monitors = "Tenants/ScrapeMonitorsPanel.razor";
     private const string Networking = "Tenants/NetworkingTab.razor";
+    private const string Unregister = "Tenants/ClusterUnregisterConfirm.razor";
 
     private static readonly string[] Components =
-        [Detail, Nodes, Bootstrap, CaTrust, ClientCa, Headscale, Kyverno, Alerts, Monitors, Networking];
+        [Detail, Nodes, Bootstrap, CaTrust, ClientCa, Headscale, Kyverno, Alerts, Monitors, Networking, Unregister];
 
     private static readonly GuardedWrite[] Writes =
     [
         // ── The cluster itself, and what is installed on it ──
         //
-        // Unregistering the cluster makes EntKube forget its kubeconfig, components and routes.
-        // Adding a component (from the catalog or a custom chart), installing it, uninstalling it
+        // Unregistering the cluster makes EntKube forget its kubeconfig, components and routes; it
+        // happens in the page's confirmation, which works out first what goes with it. Removing the
+        // deployment records and links that still use the cluster, which the confirmation offers,
+        // is the deployments' top level as well. Adding a component (from the catalog or a custom chart), installing it, uninstalling it
         // and removing its record (secrets included) bring a thing onto the cluster or take it
         // away, so they take the permission's top level. Saving a form and installing in one click
         // is an install. Repairing missing Gateway API CRDs registers and installs a new component.
@@ -47,7 +50,8 @@ public class ClusterPageWriteGuardTests
         // Mimir, Tempo and Velero, and write the form's secret fields into the vault. Those are
         // accepted at the cluster's level: the form IS the component's configuration, and the
         // pages of those services do not install anything.
-        new(Detail, "DeleteCluster", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Unregister, "UnregisterAsync", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Unregister, "UnregisterAsync", TenantFeature.Deployments, AccessLevel.Manage),
         new(Detail, "RegisterCatalogComponent", TenantFeature.Clusters, AccessLevel.Manage),
         new(Detail, "RegisterCustomComponent", TenantFeature.Clusters, AccessLevel.Manage),
         new(Detail, "InstallComponent", TenantFeature.Clusters, AccessLevel.Manage),
