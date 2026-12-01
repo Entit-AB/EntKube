@@ -155,6 +155,12 @@ public static class Program
         prompt.Step("Telemetry retention", $"{a.TelemetryRetentionDays} days");
         prompt.Step("Image", $"{a.Registry}/entkube:{a.ImageTag}");
         prompt.Step("Registry auth", a.RegistryUsername is null ? "anonymous" : a.RegistryUsername);
+        prompt.Step("Image cache", a.ImageCache switch
+        {
+            ImageCache.PullThrough => $"https://{a.ImageCacheDomain}, caching images as clusters ask for them",
+            ImageCache.Offline => $"https://{a.ImageCacheDomain}, offline — serves only what is loaded in",
+            _ => "none",
+        });
         prompt.Step("Seeded admin", a.SeedAdminEmail ?? "none");
         prompt.Step("Vault root key", a.VaultRootKey.Length > 0 && isUpgrade
             ? "reusing the existing key"
@@ -201,6 +207,17 @@ public static class Program
             }
 
             prompt.Info("    3. Turn off open registration in Admin once your accounts exist.");
+            prompt.Blank();
+        }
+
+        if (a.ImageCache != ImageCache.None)
+        {
+            prompt.Info($"  Image cache is at  https://{a.ImageCacheDomain}");
+            prompt.Note(
+                $"Clusters sign in as '{Renderer.ImageCachePullUser}', which can only read. Images are "
+                + $"loaded in as '{Renderer.ImageCachePushUser}'. Both passwords are in .env "
+                + "(IMAGE_CACHE_PULL_PASSWORD, IMAGE_CACHE_PUSH_PASSWORD). An image is addressed by "
+                + $"where it came from: {a.ImageCacheDomain}/docker.io/library/nginx.");
             prompt.Blank();
         }
 
@@ -256,6 +273,11 @@ public static class Program
               --registry-username <u>   Only for a private registry.
               --registry-password <p>
               --seed-admin <email>      Granted Admin on every startup. The way back in.
+
+              --image-cache none|pull-through|offline
+                                        A registry on this server for clusters to pull images
+                                        through. Needs --expose tls. Default none.
+              --image-cache-domain <host>   Its own hostname, for example images.example.com.
 
         Examples:
           entkube-install

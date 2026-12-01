@@ -44,6 +44,27 @@ public class InstallerGuiTests
     }
 
     [Fact]
+    public void An_image_cache_set_up_from_the_console_survives_a_run_from_the_window()
+    {
+        // The window has no image cache page yet. Without this, opening an install that has a
+        // cache and pressing Install would quietly remove the registry every cluster pulls from.
+        EnvFile existing = new();
+        existing.Set("DOMAIN", "entkube.example.com");
+        existing.Set("ACME_EMAIL", "ops@example.com");
+        existing.Set("IMAGE_CACHE", "offline");
+        existing.Set("IMAGE_CACHE_DOMAIN", "images.example.com");
+        existing.Set("IMAGE_CACHE_PULL_PASSWORD", "already-handed-out");
+        existing.Set("IMAGE_CACHE_PUSH_PASSWORD", "already-in-a-pipeline");
+
+        Answers answers = Seeded(existing).ToAnswers("/opt/entkube", isUpgrade: true);
+
+        Assert.Equal(ImageCache.Offline, answers.ImageCache);
+        Assert.Equal("images.example.com", answers.ImageCacheDomain);
+        Assert.Equal("already-handed-out", answers.ImageCachePullPassword);
+        Assert.Equal("already-in-a-pipeline", answers.ImageCachePushPassword);
+    }
+
+    [Fact]
     public void A_fresh_install_generates_a_valid_vault_key()
     {
         Answers answers = Seeded(new EnvFile(), isUpgrade: false).ToAnswers("/opt/entkube", false);

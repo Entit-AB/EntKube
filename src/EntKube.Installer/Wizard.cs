@@ -90,6 +90,7 @@ public sealed partial class Wizard(
         AskVaultKey(answers);
         AskTelemetry(answers);
         AskImage(answers);
+        AskImageCache(answers);
         AskAdmin(answers);
 
         return answers;
@@ -350,6 +351,93 @@ public sealed partial class Wizard(
         {
             a.RegistryPassword = null;
         }
+    }
+
+    // ── Image cache ──────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Whether to run a registry beside EntKube for clusters to pull their images through, and if
+    /// so, what it is called. Asked after the image question because the cache mirrors whichever
+    /// registry was chosen there.
+    /// </summary>
+    private void AskImageCache(Answers a)
+    {
+        string wanted = _options.ImageCache switch
+        {
+            ImageCache.PullThrough => "pull-through",
+            ImageCache.Offline => "offline",
+            ImageCache.None => "none",
+            _ => _existing.Get("IMAGE_CACHE") ?? "none",
+        };
+
+        // The cache needs a certificate, and the certificate comes from Caddy. Without TLS there is
+        // nothing to offer: clusters refuse a registry over plain HTTP unless every node is
+        // reconfigured to allow it, and its passwords would cross the network in the clear.
+        if (a.Exposure != Exposure.PublicTls)
+        {
+            if (_options.ImageCache is ImageCache.PullThrough or ImageCache.Offline)
+            {
+                throw new InstallAbortedException(
+                    "--image-cache needs --expose tls. The cache is served with a certificate from Caddy, "
+                    + "and clusters do not pull from a registry over plain HTTP.");
+            }
+
+            // A leftover choice from an earlier run on a public domain. Not an error — the operator
+            // changed how the server is reached, and the cache simply goes with it.
+            a.ImageCache = ImageCache.None;
+            return;
+        }
+
+        _prompt.Section("Image cache");
+        _prompt.Guidance(
+            "EntKube can run a small registry on this server for your clusters to pull their images "
+            + "through. The first pull of an image fetches it from its real home and keeps a copy; "
+            + "every later pull, from any cluster, is served from here. This server then becomes the "
+            + "only one that needs to reach the public registries.");
+
+        string choice = _prompt.Choice(
+            "Run an image cache on this server?",
+            [
+                new Prompt.Option("none", "No cache",
+                    "Clusters pull from the internet on their own, as they do today."),
+                new Prompt.Option("pull-through", "Cache images as clusters ask for them",
+                    "Mirrors Docker Hub, ghcr.io, quay.io, registry.k8s.io and EntKube's own registry. "
+                    + "Needs a second DNS name pointing at this server, and disk for the images."),
+                new Prompt.Option("offline", "Offline: serve only what is loaded in",
+                    "For a site with no way out. Nothing is fetched; images are pushed into the cache "
+                    + "from a machine that has them."),
+            ],
+            @default: wanted);
+
+        if (choice == "none")
+        {
+            a.ImageCache = ImageCache.None;
+            return;
+        }
+
+        a.ImageCache = choice == "offline" ? ImageCache.Offline : ImageCache.PullThrough;
+
+        a.ImageCacheDomain = _prompt.Text(
+            "Hostname for the image cache",
+            @default: _existing.Get("IMAGE_CACHE_DOMAIN"),
+            note: "A name of its own, such as images.example.com — a registry cannot share a hostname "
+                + "with the app. Like the main domain, its DNS record must already point at this server.",
+            validate: v =>
+            {
+                if (!DomainPattern().IsMatch(v))
+                {
+                    return "That does not look like a hostname. Enter something like images.example.com.";
+                }
+
+                return string.Equals(v, a.Domain, StringComparison.OrdinalIgnoreCase)
+                    ? $"{v} is already the address of EntKube itself. The cache needs a different name."
+                    : null;
+            });
+
+        // Generated, never asked for, and never regenerated. The pull password is handed to
+        // clusters; a new one on a re-run would leave the cache up and every cluster locked out.
+        a.ImageCachePullPassword = _existing.Get("IMAGE_CACHE_PULL_PASSWORD") ?? Secrets.Password();
+        a.ImageCachePushPassword = _existing.Get("IMAGE_CACHE_PUSH_PASSWORD") ?? Secrets.Password();
     }
 
     // ── Admin ────────────────────────────────────────────────────────────────────────────────────

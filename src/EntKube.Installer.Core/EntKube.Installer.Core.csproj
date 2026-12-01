@@ -20,6 +20,10 @@
     <!-- SSH and SFTP for installing onto a remote server. Only the SshExecutor touches this; the
          local install path does not load it. -->
     <PackageReference Include="SSH.NET" Version="2026.0.0" />
+
+    <!-- The image cache's password file holds bcrypt hashes, the only kind its registry accepts.
+         Same package and version the web app already uses. -->
+    <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
   </ItemGroup>
 
 </Project>

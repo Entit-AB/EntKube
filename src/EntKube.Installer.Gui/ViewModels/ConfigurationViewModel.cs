@@ -436,5 +436,41 @@ public sealed class ConfigurationViewModel : ViewModelBase
         RegistryUsername = RegistryUsername.Trim().Length > 0 ? RegistryUsername.Trim() : null,
         RegistryPassword = RegistryPassword.Length > 0 ? RegistryPassword : null,
         SeedAdminEmail = SeedAdminEmail.Trim().Length > 0 ? SeedAdminEmail.Trim() : null,
+
+        // The window does not ask about the image cache yet, so an existing one is carried through
+        // exactly as it was found. Leaving it out would not be neutral: the generated files would
+        // simply no longer contain the registry every cluster pulls from.
+        ImageCache = ExistingImageCache,
+        ImageCacheDomain = _existing.Get("IMAGE_CACHE_DOMAIN"),
+        ImageCachePullPassword = _existing.Get("IMAGE_CACHE_PULL_PASSWORD"),
+        ImageCachePushPassword = _existing.Get("IMAGE_CACHE_PUSH_PASSWORD"),
     };
+
+    /// <summary>
+    /// The image cache this install already has, if any. It only exists behind Caddy, so moving to
+    /// a plain local port takes it away, and a record with no hostname or passwords is not one that
+    /// can be rendered.
+    /// </summary>
+    private ImageCache ExistingImageCache
+    {
+        get
+        {
+            bool complete = PublicTls
+                && _existing.Get("IMAGE_CACHE_DOMAIN") is not null
+                && _existing.Get("IMAGE_CACHE_PULL_PASSWORD") is not null
+                && _existing.Get("IMAGE_CACHE_PUSH_PASSWORD") is not null;
+
+            if (!complete)
+            {
+                return ImageCache.None;
+            }
+
+            return _existing.Get("IMAGE_CACHE") switch
+            {
+                "pull-through" => ImageCache.PullThrough,
+                "offline" => ImageCache.Offline,
+                _ => ImageCache.None,
+            };
+        }
+    }
 }

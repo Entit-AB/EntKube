@@ -26,6 +26,8 @@ public sealed class Options
 
     public TelemetryStorage? TelemetryStorage { get; private set; }
 
+    public ImageCache? ImageCache { get; private set; }
+
     /// <summary>
     /// Flag values that are simply defaults for a wizard question. Seeded into the env file the
     /// wizard reads, so a flag and a value left over from a previous install take the same path.
@@ -80,6 +82,18 @@ public sealed class Options
                     };
                     break;
 
+                case "--image-cache":
+                    o.ImageCache = Value(ref i, "--image-cache") switch
+                    {
+                        "none" => Installer.ImageCache.None,
+                        "pull-through" => Installer.ImageCache.PullThrough,
+                        "offline" => Installer.ImageCache.Offline,
+                        var v => throw new InstallAbortedException(
+                            $"--image-cache must be none, pull-through or offline, not '{v}'."),
+                    };
+                    break;
+
+                case "--image-cache-domain": o.Seeded["IMAGE_CACHE_DOMAIN"] = Value(ref i, "--image-cache-domain"); break;
                 case "--domain": o.Seeded["DOMAIN"] = Value(ref i, "--domain"); break;
                 case "--acme-email": o.Seeded["ACME_EMAIL"] = Value(ref i, "--acme-email"); break;
                 case "--local-port": o.Seeded["LOCAL_PORT"] = Value(ref i, "--local-port"); break;

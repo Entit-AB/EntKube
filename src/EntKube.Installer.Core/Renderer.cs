@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace EntKube.Installer;
 
@@ -35,6 +37,23 @@ public sealed class Renderer(Answers answers)
 
     public string CaddyfilePath => Join(_a.Directory, "Caddyfile");
 
+    public string ImageCacheConfigPath => Join(_a.Directory, "image-cache.json");
+
+    public string ImageCachePasswordsPath => Join(_a.Directory, "image-cache.htpasswd");
+
+    /// <summary>The account clusters pull with. It can read, and nothing else.</summary>
+    public const string ImageCachePullUser = "entkube-pull";
+
+    /// <summary>The account that may load images in. Never given to a cluster.</summary>
+    public const string ImageCachePushUser = "entkube-push";
+
+    /// <summary>
+    /// Pinned rather than "latest": the registry's configuration file is written by this installer,
+    /// and a newer registry that reads it differently would turn an unrelated restart into an outage
+    /// for every cluster's image pulls.
+    /// </summary>
+    public const string ImageCacheImage = "ghcr.io/project-zot/zot:v2.1.23";
+
     /// <summary>
     /// Joins with a forward slash rather than Path.Combine.
     ///
@@ -60,7 +79,15 @@ public sealed class Renderer(Answers answers)
 
         if (_a.Exposure == Exposure.PublicTls)
         {
-            files.Add(new("Caddyfile", CaddyfilePath, RenderCaddyfile(), false));
+            files.Add(new("Caddyfile", CaddyfilePath, RenderCaddyfile(WithImageCache), false));
+        }
+
+        if (WithImageCache)
+        {
+            // Two files beside the compose file, mounted into the registry read-only. The password
+            // file is the only one that is secret, and it holds hashes rather than the passwords.
+            files.Add(new("image-cache.json", ImageCacheConfigPath, RenderImageCacheConfig(), false));
+            files.Add(new("image-cache.htpasswd", ImageCachePasswordsPath, RenderImageCachePasswords(), true));
         }
 
         ApplyTo(env);
@@ -115,6 +142,22 @@ public sealed class Renderer(Answers answers)
             TelemetryStorage.ExternalS3 => "s3",
             _ => "disk",
         });
+        env.Set("IMAGE_CACHE", _a.ImageCache switch
+        {
+            ImageCache.PullThrough => "pull-through",
+            ImageCache.Offline => "offline",
+            _ => "none",
+        });
+
+        // Written when there is a cache, and never CLEARED when there is not. The pull password is
+        // not only ours: it has been handed to clusters. Turning the cache off and on again with a
+        // fresh one would bring the registry back and leave every cluster unable to sign in to it.
+        if (WithImageCache)
+        {
+            env.Set("IMAGE_CACHE_DOMAIN", _a.ImageCacheDomain);
+            env.Set("IMAGE_CACHE_PULL_PASSWORD", _a.ImageCachePullPassword);
+            env.Set("IMAGE_CACHE_PUSH_PASSWORD", _a.ImageCachePushPassword);
+        }
 
         env.Set("DOMAIN", _a.Exposure == Exposure.PublicTls ? _a.Domain : null);
         env.Set("ACME_EMAIL", _a.Exposure == Exposure.PublicTls ? _a.AcmeEmail : null);
@@ -192,6 +235,7 @@ public sealed class Renderer(Answers answers)
                 + "a re-run — change it there rather than here, since it decides which services exist."),
             new EnvFile.EnvEntry("DATABASE_MODE", "bundled, external or sqlite."),
             new EnvFile.EnvEntry("TELEMETRY_STORAGE", "disk, minio or s3."),
+            new EnvFile.EnvEntry("IMAGE_CACHE", "none, pull-through or offline."),
         ]),
         new("Domain / TLS", [
             new EnvFile.EnvEntry("DOMAIN",
@@ -208,6 +252,15 @@ public sealed class Renderer(Answers answers)
                 "Only for a private registry. Used twice: helm logs in with it inside this container, "
                 + "and EntKube builds a pull Secret from it for managed clusters."),
             new EnvFile.EnvEntry("REGISTRY_PASSWORD"),
+        ]),
+        new("Image cache", [
+            new EnvFile.EnvEntry("IMAGE_CACHE_DOMAIN",
+                "The hostname clusters pull images from. Needs its own DNS record pointing at this server."),
+            new EnvFile.EnvEntry("IMAGE_CACHE_PULL_PASSWORD",
+                $"For the '{ImageCachePullUser}' account, which can only read. This is the one clusters are "
+                + "given — changing it here locks every one of them out until they are given the new one."),
+            new EnvFile.EnvEntry("IMAGE_CACHE_PUSH_PASSWORD",
+                $"For the '{ImageCachePushUser}' account, which can load images in. Never give it to a cluster."),
         ]),
         new("Database", [
             new EnvFile.EnvEntry("DATABASE_PROVIDER", "Postgres, SqlServer or Sqlite."),
@@ -253,9 +306,9 @@ public sealed class Renderer(Answers answers)
 
     // ── Caddyfile ────────────────────────────────────────────────────────────────────────────────
 
-    // Not interpolated: every brace here is Caddy's own, and the two placeholders are Caddy env
+    // Not interpolated: every brace here is Caddy's own, and the placeholders are Caddy env
     // references that compose fills from .env — nothing in it comes from C#.
-    public static string RenderCaddyfile() =>
+    public static string RenderCaddyfile(bool withImageCache = false) =>
         """
         # Generated by entkube-install. Replaced on the next run — put hand-written config in a
         # separate file and import it, rather than editing this one.
@@ -267,7 +320,161 @@ public sealed class Renderer(Answers answers)
         	reverse_proxy entkube:8080
         }
 
+        """ + (withImageCache ? ImageCacheSite : string.Empty);
+
+    // The image cache, on a hostname of its own. A registry has to answer at the root of a host —
+    // clients will not talk to one under a path — so it cannot share the site above. It comes
+    // second on purpose: the installer reads the main domain back from the FIRST site block.
+    private const string ImageCacheSite =
+        """
+
+        {env.IMAGE_CACHE_DOMAIN} {
+        	reverse_proxy image-cache:5000
+        }
+
         """;
+
+    // ── Image cache ──────────────────────────────────────────────────────────────────────────────
+
+    private bool WithImageCache => _a.ImageCache != ImageCache.None;
+
+    /// <summary>
+    /// The public registries clusters pull from, each as the address the cache fetches from and the
+    /// name its images are filed under. Docker Hub is the odd one out: the world calls it docker.io
+    /// and it is served from somewhere else.
+    /// </summary>
+    private static readonly (string Url, string Name)[] PublicRegistries =
+    [
+        ("https://registry-1.docker.io", "docker.io"),
+        ("https://ghcr.io", "ghcr.io"),
+        ("https://quay.io", "quay.io"),
+        ("https://registry.k8s.io", "registry.k8s.io"),
+    ];
+
+    /// <summary>
+    /// The registry's own configuration: where it keeps images, who may do what, and — unless this
+    /// site is cut off — where it fetches an image from the first time somebody asks for it.
+    /// </summary>
+    public string RenderImageCacheConfig()
+    {
+        // Everybody signs in. An open cache on a public hostname would be a free mirror of Docker
+        // Hub for the whole internet, paid for with this host's disk and bandwidth.
+        //
+        // Two accounts and two very different sets of rights. The one clusters hold can read; it
+        // cannot write, because a cache any cluster can push to is a way for one cluster to replace
+        // the images another one runs. Loading images in is a separate account that no cluster has.
+
+        JsonObject http = new()
+        {
+            ["address"] = "0.0.0.0",
+            ["port"] = "5000",
+
+            // Most of Docker Hub is still in Docker's own image format rather than the newer open
+            // one. Without this the registry turns those images away.
+            ["compat"] = new JsonArray("docker2s2"),
+            ["auth"] = new JsonObject
+            {
+                ["htpasswd"] = new JsonObject { ["path"] = "/etc/zot/htpasswd" },
+            },
+            ["accessControl"] = new JsonObject
+            {
+                ["repositories"] = new JsonObject
+                {
+                    ["**"] = new JsonObject
+                    {
+                        ["policies"] = new JsonArray(new JsonObject
+                        {
+                            ["users"] = new JsonArray(ImageCachePullUser),
+                            ["actions"] = new JsonArray("read"),
+                        }),
+                    },
+                },
+                ["adminPolicy"] = new JsonObject
+                {
+                    ["users"] = new JsonArray(ImageCachePushUser),
+                    ["actions"] = new JsonArray("read", "create", "update", "delete"),
+                },
+            },
+        };
+
+        JsonObject config = new()
+        {
+            ["distSpecVersion"] = "1.1.1",
+            ["storage"] = new JsonObject { ["rootDirectory"] = "/var/lib/registry", ["gc"] = true },
+            ["http"] = http,
+            ["log"] = new JsonObject { ["level"] = "info" },
+        };
+
+        if (_a.ImageCache == ImageCache.Offline)
+        {
+            // Cut off from the internet: there is nowhere to fetch from. Leaving the mirrors in
+            // would make every request for an image that was never loaded wait on a connection
+            // that cannot succeed, instead of answering "not here" straight away.
+            return config.ToJsonString(Indented) + "\n";
+        }
+
+        // Each registry is filed under its own name, so <cache>/docker.io/library/nginx is
+        // docker.io/library/nginx. The registry EntKube itself comes from is mirrored the same
+        // way, so the components EntKube installs into clusters arrive through the cache too.
+
+        JsonArray mirrors = [];
+
+        // Listed once even when EntKube is itself installed from one of the public registries —
+        // the same registry twice would be two mirrors arguing over one name.
+        IEnumerable<(string Url, string Name)> upstreams = PublicRegistries
+            .Append((Url: $"https://{_a.Registry}", Name: _a.Registry))
+            .DistinctBy(upstream => upstream.Name);
+
+        foreach ((string url, string name) in upstreams)
+        {
+            mirrors.Add(new JsonObject
+            {
+                ["urls"] = new JsonArray(url),
+                ["onDemand"] = true,
+                ["tlsVerify"] = true,
+                ["content"] = new JsonArray(new JsonObject
+                {
+                    ["prefix"] = "**",
+                    ["destination"] = "/" + name,
+                }),
+            });
+        }
+
+        config["extensions"] = new JsonObject
+        {
+            ["sync"] = new JsonObject { ["enable"] = true, ["registries"] = mirrors },
+        };
+
+        return config.ToJsonString(Indented) + "\n";
+    }
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    /// <summary>
+    /// The registry's password file: one line per account, holding a one-way scramble of the
+    /// password rather than the password itself. The passwords proper live only in .env.
+    /// </summary>
+    public string RenderImageCachePasswords()
+    {
+        string pull = BCrypt.Net.BCrypt.HashPassword(_a.ImageCachePullPassword);
+        string push = BCrypt.Net.BCrypt.HashPassword(_a.ImageCachePushPassword);
+
+        return $"{ImageCachePullUser}:{pull}\n{ImageCachePushUser}:{push}\n";
+    }
+
+    private void AppendImageCache(StringBuilder sb) => sb.Append(
+        $$"""
+          # Image cache: the registry clusters pull their images through. Reached only through
+          # Caddy, which is what gives it a certificate — it has no host port of its own.
+          image-cache:
+            image: {{ImageCacheImage}}
+            volumes:
+              - ./image-cache.json:/etc/zot/config.json:ro
+              - ./image-cache.htpasswd:/etc/zot/htpasswd:ro
+              - image-cache-data:/var/lib/registry
+            restart: unless-stopped
+
+        """ + ServiceNetworkAttachment + "\n");
 
     // ── docker-compose.yml ───────────────────────────────────────────────────────────────────────
 
@@ -298,6 +505,11 @@ public sealed class Renderer(Answers answers)
             AppendMinio(sb);
         }
 
+        if (WithImageCache)
+        {
+            AppendImageCache(sb);
+        }
+
         AppendEntKube(sb);
         AppendNetworksAndVolumes(sb);
 
@@ -319,6 +531,9 @@ public sealed class Renderer(Answers answers)
             environment:
               DOMAIN: "${DOMAIN}"
               ACME_EMAIL: "${ACME_EMAIL}"
+
+        """ + (WithImageCache ? "      IMAGE_CACHE_DOMAIN: \"${IMAGE_CACHE_DOMAIN}\"\n" : string.Empty) +
+        """
             depends_on:
               - entkube
             restart: unless-stopped
@@ -606,6 +821,11 @@ public sealed class Renderer(Answers answers)
         if (_a.TelemetryStorage == TelemetryStorage.BundledMinio)
         {
             sb.AppendLine("  minio-data:");
+        }
+
+        if (WithImageCache)
+        {
+            sb.AppendLine("  image-cache-data:");
         }
 
         if (_a.Exposure == Exposure.PublicTls)

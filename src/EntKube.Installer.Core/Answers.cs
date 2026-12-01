@@ -37,6 +37,28 @@ public enum TelemetryStorage
 }
 
 /// <summary>
+/// Whether a registry runs beside the management plane for clusters to pull their images through.
+/// </summary>
+public enum ImageCache
+{
+    /// <summary>No registry. Every cluster pulls from the internet on its own.</summary>
+    None,
+
+    /// <summary>
+    /// A registry that fetches an image from its real home the first time a cluster asks for it,
+    /// and serves its own copy from then on. This host becomes the only one that needs to reach
+    /// the public registries.
+    /// </summary>
+    PullThrough,
+
+    /// <summary>
+    /// The same registry with nothing behind it, for a site with no way out. It serves only what
+    /// has been loaded into it.
+    /// </summary>
+    Offline,
+}
+
+/// <summary>
 /// Everything the wizard collects, and everything the renderer needs. Deliberately a plain record
 /// with no behaviour: the value of separating it from both is that a scripted install can populate
 /// it from flags and reach exactly the same renderer the interactive path does.
@@ -115,6 +137,23 @@ public sealed class Answers
 
     public string? RegistryPassword { get; set; }
 
+    public ImageCache ImageCache { get; set; } = ImageCache.None;
+
+    /// <summary>
+    /// The hostname clusters pull from. Its own name, never the main domain: a registry has to sit
+    /// at the root of a hostname, and so does the app.
+    /// </summary>
+    public string? ImageCacheDomain { get; set; }
+
+    /// <summary>
+    /// Handed out to clusters. Never regenerated for an install that already has one — the cache
+    /// would keep working and every cluster would be locked out of it.
+    /// </summary>
+    public string? ImageCachePullPassword { get; set; }
+
+    /// <summary>For whoever loads images into the cache. Kept apart from the one clusters hold.</summary>
+    public string? ImageCachePushPassword { get; set; }
+
     /// <summary>Granted the Admin role on every startup. The way back in when nobody can sign in.</summary>
     public string? SeedAdminEmail { get; set; }
 
@@ -156,6 +195,11 @@ public sealed class Answers
             {
                 services.Add("minio");
                 services.Add("minio-init");
+            }
+
+            if (ImageCache != ImageCache.None)
+            {
+                services.Add("image-cache");
             }
 
             return services;
