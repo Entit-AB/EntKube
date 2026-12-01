@@ -266,6 +266,33 @@ public class EnvironmentUnregisterTests : IDisposable
 
         await using ApplicationDbContext check = db.CreateContext();
         (await check.JitGrants.AnyAsync(g => g.EnvironmentId == envId)).Should().BeFalse();
+
+        // A grant is the only record that access was given, so what its row said outlives it.
+        AuditEvent kept = await check.AuditEvents.SingleAsync(e => e.Action == "RemoveJitGrantRecord");
+        kept.Details.Should().Contain("history@entit.se").And.Contain("journal").And.Contain("Reason: Incident")
+            .And.Contain("environment test");
+    }
+
+    /// <summary>
+    /// A grant that ran out but whose access EntKube has not yet removed from the cluster. Nobody
+    /// can revoke it any more, so the refusal does not ask them to; it says EntKube retries on its own.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterEnvironment_WithExpiredAccessNotYetRemoved_IsRefusedWithoutAskingForARevoke()
+    {
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            JitGrant expired = Grant("expired@entit.se", approved: true, endedLongAgo: false);
+            expired.ApprovedAt = DateTime.UtcNow.AddHours(-3);
+            expired.ExpiresAt = DateTime.UtcNow.AddHours(-2);
+            ctx.JitGrants.Add(expired);
+            await ctx.SaveChangesAsync();
+        }
+
+        EnvironmentUnregisterPlan plan = (await tenants.GetEnvironmentUnregisterPlanAsync(tenantId, envId))!;
+
+        plan.Blockers.Should().ContainSingle().Which.Should()
+            .Contain("expired@entit.se").And.Contain("retries that on its own").And.NotContain("Revoke");
     }
 
     /// <summary>
@@ -472,6 +499,93 @@ public class EnvironmentUnregisterTests : IDisposable
         (await check.VaultSecrets.SingleAsync(s => s.Id == theirs.Id)).EnvironmentId.Should().Be(envId);
     }
 
+    /// <summary>
+    /// The same for another tenant's registry credential and git credential bound to this
+    /// environment: each refuses, counted and never named, and stays.
+    /// </summary>
+    [Theory]
+    [InlineData(EnvironmentCredentialKind.RegistryCredential)]
+    [InlineData(EnvironmentCredentialKind.GitCredential)]
+    public async Task UnregisterEnvironment_WithAnotherTenantsCredentialBoundToIt_IsRefused(EnvironmentCredentialKind kind)
+    {
+        Guid strangerTenant = Guid.NewGuid();
+        Guid credentialId = Guid.NewGuid();
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            Guid strangerCustomer = Guid.NewGuid();
+            ctx.Tenants.Add(new Tenant { Id = strangerTenant, Name = "Stranger", Slug = $"stranger-{strangerTenant:N}" });
+            ctx.Customers.Add(new Customer { Id = strangerCustomer, TenantId = strangerTenant, Name = "Secret Customer" });
+            await ctx.SaveChangesAsync();
+
+            if (kind == EnvironmentCredentialKind.RegistryCredential)
+            {
+                await vault.InitializeVaultAsync(strangerTenant);
+                Guid strangerVault = await ctx.SecretVaults.Where(v => v.TenantId == strangerTenant).Select(v => v.Id).SingleAsync();
+                ctx.DockerRegistryCredentials.Add(new DockerRegistryCredential
+                {
+                    Id = credentialId, VaultId = strangerVault, Name = "hidden-registry", Server = "harbor.example.invalid",
+                    Username = "robot", EncryptedPassword = [1], PasswordNonce = [2], EnvironmentId = envId,
+                });
+            }
+            else
+            {
+                ctx.CustomerGitCredentials.Add(new CustomerGitCredential
+                {
+                    Id = credentialId, CustomerId = strangerCustomer, TenantId = strangerTenant, EnvironmentId = envId, Name = "hidden-git",
+                });
+            }
+
+            await ctx.SaveChangesAsync();
+        }
+
+        EnvironmentUnregisterPlan plan = (await tenants.GetEnvironmentUnregisterPlanAsync(tenantId, envId))!;
+
+        plan.Credentials.Should().BeEmpty();
+        plan.Blockers.Should().ContainSingle().Which.Should().Contain("1 secret of another tenant").And.NotContain("hidden");
+
+        EnvironmentUnregisterResult result = await tenants.UnregisterEnvironmentAsync(tenantId, envId, plan, removeCredentials: true);
+
+        result.Outcome.Should().Be(EnvironmentUnregisterOutcome.Blocked);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.DockerRegistryCredentials.AnyAsync(c => c.Id == credentialId)
+            || await check.CustomerGitCredentials.AnyAsync(c => c.Id == credentialId)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// The environment's own outbound mTLS credential, using the environment's own certificate, is
+    /// a setting that goes with it — not a use from outside.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterEnvironment_WhenItsOwnMtlsCredentialUsesItsSecret_RemovesBoth()
+    {
+        VaultSecret certificate = await vault.SetAppSecretAsync(tenantId, appId, "client-cert", "-----BEGIN-----", environmentId: envId);
+
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.OutboundMtlsCredentials.Add(new OutboundMtlsCredential
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, AppId = appId, EnvironmentId = envId,
+                Name = "partner-api", Host = "api.partner.example", VaultSecretId = certificate.Id,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        EnvironmentUnregisterPlan plan = (await tenants.GetEnvironmentUnregisterPlanAsync(tenantId, envId))!;
+
+        plan.Blockers.Should().BeEmpty();
+        plan.Settings.Should().Contain("Outbound mTLS: journal/partner-api");
+
+        EnvironmentUnregisterResult result = await tenants.UnregisterEnvironmentAsync(tenantId, envId, plan, removeCredentials: true);
+
+        result.Outcome.Should().Be(EnvironmentUnregisterOutcome.Unregistered, result.Message);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.VaultSecrets.AnyAsync(s => s.Id == certificate.Id)).Should().BeFalse();
+        (await check.OutboundMtlsCredentials.AnyAsync()).Should().BeFalse();
+    }
+
     // ── What goes with it ─────────────────────────────────────────────────────
 
     /// <summary>
@@ -640,6 +754,55 @@ public class EnvironmentUnregisterTests : IDisposable
         await using ApplicationDbContext check = db.CreateContext();
         (await check.VaultSecrets.AnyAsync(s => s.Id == shown.Id)).Should().BeTrue();
         (await check.VaultSecrets.AnyAsync(s => s.Id == unseen.Id)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// The secret shown was removed and another bound in its place: the count is the same, but the
+    /// say-so was for the one shown, so nothing goes.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterEnvironment_WhenTheShownSecretWasSwappedForAnother_IsRefused()
+    {
+        VaultSecret shown = await vault.SetAppSecretAsync(tenantId, appId, "DB_PASSWORD", "test-only", environmentId: envId);
+        EnvironmentUnregisterPlan seen = (await tenants.GetEnvironmentUnregisterPlanAsync(tenantId, envId))!;
+
+        await vault.DeleteSecretAsync(tenantId, shown.Id);
+        VaultSecret swapped = await vault.SetAppSecretAsync(tenantId, appId, "API_KEY", "test-only", environmentId: envId);
+
+        EnvironmentUnregisterResult result = await tenants.UnregisterEnvironmentAsync(tenantId, envId, seen, removeCredentials: true);
+
+        result.Outcome.Should().Be(EnvironmentUnregisterOutcome.PlanChanged);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.VaultSecrets.AnyAsync(s => s.Id == swapped.Id)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Two unregisters that both got past the first look: the other one removes the environment
+    /// while this one is under way (a trigger stands in for it, firing as this one clears the
+    /// settings). This one finds nothing left to remove, answers NotFound, and rolls back — the
+    /// trail does not record a second unregister.
+    /// </summary>
+    [Fact]
+    public async Task UnregisterEnvironment_WhenAnotherUnregisterRemovesItMidway_IsNotFoundAndRecordsNothing()
+    {
+        await using (ApplicationDbContext ctx = db.CreateContext())
+        {
+            ctx.AppQuotas.Add(new AppQuota { Id = Guid.NewGuid(), AppId = appId, EnvironmentId = envId, MaxPods = 5 });
+            await ctx.SaveChangesAsync();
+            await ctx.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER other_unregister AFTER DELETE ON AppQuotas " +
+                "BEGIN DELETE FROM Environments WHERE Name = 'test'; END;");
+        }
+
+        EnvironmentUnregisterPlan plan = (await tenants.GetEnvironmentUnregisterPlanAsync(tenantId, envId))!;
+        EnvironmentUnregisterResult result = await tenants.UnregisterEnvironmentAsync(tenantId, envId, plan, performedBy: "ops@entit.se");
+
+        result.Outcome.Should().Be(EnvironmentUnregisterOutcome.NotFound);
+
+        await using ApplicationDbContext check = db.CreateContext();
+        (await check.AuditEvents.AnyAsync(e => e.Action == "UnregisterEnvironment")).Should().BeFalse();
+        (await check.AppQuotas.AnyAsync(q => q.EnvironmentId == envId)).Should().BeTrue("the rollback put back what this unregister removed");
     }
 
     /// <summary>Another tenant's record that arrived after the plan is a change too, though it is only counted.</summary>

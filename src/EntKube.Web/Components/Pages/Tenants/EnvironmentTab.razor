@@ -249,7 +249,8 @@ else
                                                           EnvironmentId="env.Id"
                                                           EnvironmentName="@env.Name"
                                                           OnCancel="() => confirmDeleteEnvId = null"
-                                                          OnUnregistered="() => EnvironmentUnregistered(env.Id)" />
+                                                          OnUnregistered="() => EnvironmentUnregistered(env.Id)"
+                                                          OnGone="() => EnvironmentUnregistered(env.Id)" />
                         </div>
                     }
                     else

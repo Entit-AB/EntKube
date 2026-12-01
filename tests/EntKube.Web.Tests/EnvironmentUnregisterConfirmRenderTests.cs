@@ -249,7 +249,106 @@ public class EnvironmentUnregisterConfirmRenderTests : BunitContext, IDisposable
         check.Environments.Any(e => e.Id == envId).Should().BeTrue();
     }
 
+    /// <summary>
+    /// The database refuses before the plan could be read again (a table it reads has gone from
+    /// under it). The confirmation keeps what it showed rather than redrawing as if the environment
+    /// took nothing along.
+    /// </summary>
+    [Fact]
+    public void A_refusal_before_the_plan_is_read_again_keeps_what_was_shown()
+    {
+        SeedQuota();
+
+        IRenderedComponent<EnvironmentUnregisterConfirm> cut = RenderConfirm(EffectivePermissions.Everything, () => { });
+
+        IElement button = cut.WaitForElement("[data-test=unregister-plain]");
+
+        using (ApplicationDbContext ctx = testDb.CreateContext())
+        {
+            ctx.Database.ExecuteSqlRaw("DROP TABLE StalwartComponentConfigs;");
+        }
+
+        button.Click();
+
+        cut.WaitForAssertion(() => cut.Find("[data-test=unregister-error]").TextContent.Should().Contain("StalwartComponentConfigs"));
+        cut.Find("[data-test=unregister-settings]").TextContent.Should().Contain("Resource quotas: journal");
+    }
+
+    /// <summary>
+    /// Somebody else unregistered the environment while this confirmation was open. The person is
+    /// told it is gone, and the page is asked to read its list again.
+    /// </summary>
+    [Fact]
+    public void An_environment_somebody_else_unregistered_tells_the_page_to_refresh()
+    {
+        bool gone = false;
+
+        IRenderedComponent<EnvironmentUnregisterConfirm> cut = Render<EnvironmentUnregisterConfirm>(p => p
+            .Add(c => c.TenantId, tenantId)
+            .Add(c => c.EnvironmentId, envId)
+            .Add(c => c.EnvironmentName, "test")
+            .Add(c => c.OnUnregistered, () => { })
+            .Add(c => c.OnGone, () => gone = true)
+            .Add(c => c.OnCancel, () => { })
+            .AddCascadingValue(EffectivePermissions.Everything));
+
+        IElement button = cut.WaitForElement("[data-test=unregister-plain]");
+
+        using (ApplicationDbContext ctx = testDb.CreateContext())
+        {
+            ctx.Environments.Where(e => e.Id == envId).ExecuteDelete();
+        }
+
+        button.Click();
+
+        cut.WaitForAssertion(() => gone.Should().BeTrue());
+        cut.Find("[data-test=unregister-error]").TextContent.Should().Contain("does not exist");
+    }
+
+    // ── The environments list ─────────────────────────────────────────────────
+
+    /// <summary>The list offers the unregister only to whoever may do it: Environments: Manage.</summary>
+    [Theory]
+    [InlineData(AccessLevel.Manage, true)]
+    [InlineData(AccessLevel.Edit, false)]
+    public void The_list_offers_the_unregister_only_with_Environments_Manage(AccessLevel environments, bool offered)
+    {
+        IRenderedComponent<EnvironmentTab> tab = RenderTab(Holding(environments, AccessLevel.Manage));
+
+        tab.WaitForAssertion(() => tab.Markup.Should().Contain("test"));
+        tab.FindAll("button[title^='Unregister environment']").Count.Should().Be(offered ? 1 : 0);
+    }
+
+    /// <summary>
+    /// From the list: open the confirmation, unregister, and the list reads itself again — the
+    /// environment is no longer on it, and the confirmation is closed.
+    /// </summary>
+    [Fact]
+    public void Unregistering_from_the_list_removes_it_from_the_list()
+    {
+        IRenderedComponent<EnvironmentTab> tab = RenderTab(EffectivePermissions.Everything);
+
+        tab.WaitForElement("button[title^='Unregister environment']").Click();
+        tab.WaitForElement("[data-test=unregister-plain]").Click();
+
+        tab.WaitForAssertion(() => tab.FindAll("[data-test=unregister-confirm]").Should().BeEmpty());
+        tab.Markup.Should().NotContain(">test<");
+        tab.FindAll("button[title^='Unregister environment']").Should().BeEmpty();
+
+        using ApplicationDbContext check = testDb.CreateContext();
+        check.Environments.Any(e => e.Id == envId).Should().BeFalse();
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private IRenderedComponent<EnvironmentTab> RenderTab(EffectivePermissions permissions)
+    {
+        Services.AddSingleton(vault);
+
+        return Render<EnvironmentTab>(p => p
+            .Add(c => c.TenantId, tenantId)
+            .AddCascadingValue(permissions));
+    }
 
     private IRenderedComponent<EnvironmentUnregisterConfirm> RenderConfirm(EffectivePermissions permissions, Action onUnregistered) =>
         Render<EnvironmentUnregisterConfirm>(p => p

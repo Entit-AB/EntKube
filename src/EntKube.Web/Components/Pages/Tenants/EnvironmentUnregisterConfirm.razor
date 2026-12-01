@@ -26,7 +26,7 @@
     {
         <span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span>Checking what unregistering would mean…</span>
     }
-    else if (!MayUnregister)
+    else if (refusedAtOpen)
     {
         @* Nothing is read for somebody who may not unregister: the plan names secrets, clusters and
            people, which this section's own permission does not cover. *@
@@ -156,11 +156,21 @@
     [Parameter] public EventCallback OnCancel { get; set; }
     [Parameter] public EventCallback OnUnregistered { get; set; }
 
+    /// <summary>
+    /// The environment turned out to be gone — somebody else unregistered it — so the page should
+    /// read its list again rather than keep showing it.
+    /// </summary>
+    [Parameter] public EventCallback OnGone { get; set; }
+
     // What this person may do in the tenant, handed down by the tenant page. Handed nothing means
     // no access: a forgotten wiring refuses instead of allowing.
     [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private bool loading = true;
+
+    // Decided once, when the confirmation opens. A role lowered later leaves the page as it was
+    // drawn — the button stays — and the handler is what refuses.
+    private bool refusedAtOpen;
     private bool busy;
     private bool unregistered;
     private EnvironmentUnregisterPlan? plan;
@@ -198,6 +208,7 @@
         // clusters and the people holding just-in-time access.
         if (!MayUnregister)
         {
+            refusedAtOpen = true;
             loading = false;
             return;
         }
@@ -211,6 +222,7 @@
             if (plan is null)
             {
                 error = EnvironmentUnregisterResult.NotFound().Message;
+                await TellThePageItIsGoneAsync();
             }
         }
         catch (Exception ex)
@@ -283,6 +295,12 @@
                 EnvironmentUnregisterOutcome.Failed => plan,
                 _ => result.Plan,
             };
+
+            if (result.Outcome == EnvironmentUnregisterOutcome.NotFound)
+            {
+                await TellThePageItIsGoneAsync();
+            }
+
             return;
         }
 
@@ -297,6 +315,22 @@
         catch (Exception ex)
         {
             error = $"The environment was unregistered, but the list could not be refreshed: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Somebody else unregistered the environment first. The page reads its list again; if that
+    /// fails, the message already on screen says the environment is gone.
+    /// </summary>
+    private async Task TellThePageItIsGoneAsync()
+    {
+        try
+        {
+            await OnGone.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = $"{error} The list could not be refreshed: {ex.Message}";
         }
     }
 }

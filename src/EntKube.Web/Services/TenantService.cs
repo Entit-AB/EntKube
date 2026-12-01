@@ -318,9 +318,11 @@ public class TenantService(
         try
         {
             // Everything happens in one serializable transaction, and the plan is read inside it,
-            // so what we decide on is what we delete: anything added between our reading and our
-            // deleting makes the database abort one of us rather than letting the delete take it
-            // along unseen.
+            // so what we decide on is what we delete: a record that holds the environment by its
+            // key and is added between our reading and our deleting makes the database abort one
+            // of us rather than letting the delete take it along unseen. ⚠️ The three settings that
+            // name the environment without a key (see below) are not covered on Postgres: one
+            // written in that moment by another transaction survives, pointing at nothing.
             await using Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx =
                 await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
 
@@ -374,10 +376,28 @@ public class TenantService(
             });
             await db.SaveChangesAsync(ct);
 
-            // The just-in-time grants the plan judged to be history. Only those: a grant that
+            // The just-in-time grants the plan judged to be history. A grant is the only record that
+            // access was given, so before its row goes, the trail is told everything the row said:
+            // who, to what, why, who approved it, and how it ended. Only those grants: one that
             // appeared since was never judged, so it is left to hold the environment, and the
             // delete below fails rather than forget access that may be live.
-            List<Guid> historicalGrantIds = [.. reading.HistoricalGrantIds];
+            foreach (JitGrant grant in reading.HistoricalGrants)
+            {
+                db.AuditEvents.Add(new AuditEvent
+                {
+                    Id = Guid.NewGuid(),
+                    Action = "RemoveJitGrantRecord",
+                    ResourceKind = "JitGrant",
+                    ResourceName = grant.Id.ToString(),
+                    Details = DescribeRemovedGrant(grant, environmentName, id),
+                    PerformedBy = performedBy,
+                    OccurredAt = DateTime.UtcNow,
+                });
+            }
+
+            await db.SaveChangesAsync(ct);
+
+            List<Guid> historicalGrantIds = [.. reading.HistoricalGrants.Select(g => g.Id)];
             await db.JitGrants.Where(g => historicalGrantIds.Contains(g.Id)).ExecuteDeleteAsync(ct);
 
             // The secrets bound to it. Each is deleted, never unbound. A git credential takes its
@@ -402,7 +422,7 @@ public class TenantService(
             await db.CustomerGitRepoPolicies.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
 
             // Three settings name the environment with no key at all. Nothing would trip on them,
-            // but they would point at an environment that no longer exists.
+            // but they would point at an environment that no longer exists, and match nothing.
             await db.CertificateDistributions.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
             await db.OutboundMtlsCredentials.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
             await db.BlueprintVariableValues.Where(x => x.EnvironmentId == id).ExecuteDeleteAsync(ct);
@@ -452,7 +472,25 @@ public class TenantService(
     /// What the plan reading found: the plan the person sees, and the just-in-time grants it judged
     /// to be history — the only ones the unregister may delete.
     /// </summary>
-    private sealed record EnvironmentPlanReading(EnvironmentUnregisterPlan Plan, IReadOnlyList<Guid> HistoricalGrantIds);
+    private sealed record EnvironmentPlanReading(EnvironmentUnregisterPlan Plan, IReadOnlyList<JitGrant> HistoricalGrants);
+
+    /// <summary>
+    /// Everything a just-in-time grant's row said, for the trail that outlives it: the grant is the
+    /// only record that the access was given.
+    /// </summary>
+    private static string DescribeRemovedGrant(JitGrant grant, string environmentName, Guid environmentId)
+    {
+        static string When(DateTime? at) => at is null ? "never" : at.Value.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+
+        return EnvironmentUnregisterWording.FitAuditDetails(
+            $"Just-in-time access record removed with environment {environmentName} ({environmentId}). " +
+            $"Grant {grant.Id} of tenant {grant.TenantId}: {grant.RequestedBy} (user {grant.UserId}) to app {grant.App.Name} ({grant.AppId}), " +
+            $"namespace {grant.Namespace} on cluster {grant.KubernetesClusterId}, level {grant.Level} (asked {grant.RequestedLevel}). " +
+            $"Reason: {grant.Reason}. Ticket: {grant.TicketRef ?? "none"}. Requested {When(grant.RequestedAt)}. " +
+            $"Approved {When(grant.ApprovedAt)} by {grant.ApprovedBy ?? "nobody"}. Denied {When(grant.DeniedAt)} by {grant.DeniedBy ?? "nobody"}. " +
+            $"Expires {When(grant.ExpiresAt)}. Revoked {When(grant.RevokedAt)} by {grant.RevokedBy ?? "nobody"} ({grant.RevokeReason ?? "no reason"}). " +
+            $"Torn down {When(grant.TornDownAt)}. Last used {When(grant.LastUsedAt)}.");
+    }
 
     /// <summary>A record that names the environment: whose it is, and what the person knows it as.</summary>
     private sealed record EnvironmentRow(Guid TenantId, string Name);
@@ -533,7 +571,7 @@ public class TenantService(
             .Include(g => g.App)
             .Where(g => g.EnvironmentId == id)
             .ToListAsync(ct);
-        List<Guid> historicalGrantIds = [];
+        List<JitGrant> historicalGrants = [];
         int ourHistory = 0;
 
         foreach (JitGrant grant in grants)
@@ -544,7 +582,7 @@ public class TenantService(
 
             if (!mayHaveAccess)
             {
-                historicalGrantIds.Add(grant.Id);
+                historicalGrants.Add(grant);
 
                 if (grant.TenantId == tenantId)
                 {
@@ -565,11 +603,15 @@ public class TenantService(
             }
 
             // A request nobody has decided on has no access to revoke yet: an approver denies it,
-            // or the requester withdraws it. An approved one is revoked, which takes its access off
-            // the cluster while EntKube can still reach it.
-            string instruction = status == JitGrantStatus.Pending
-                ? "Deny or withdraw the request first."
-                : "Revoke it first, so its access is removed from the cluster while EntKube can still reach it.";
+            // or the requester withdraws it. An active one is revoked, which takes its access off
+            // the cluster while EntKube can still reach it. One that ran out is no longer anybody's
+            // to revoke: EntKube removes its access from the cluster on its own, and retries.
+            string instruction = status switch
+            {
+                JitGrantStatus.Pending => "Deny or withdraw the request first.",
+                JitGrantStatus.Active => "Revoke it first, so its access is removed from the cluster while EntKube can still reach it.",
+                _ => "EntKube has not yet removed its access from the cluster, and retries that on its own; try again once it has.",
+            };
 
             blockers.Add(
                 $"Just-in-time access for {grant.RequestedBy} to {grant.App.Name} ({grant.Namespace}) is {status.ToString().ToLowerInvariant()}. " +
@@ -816,7 +858,7 @@ public class TenantService(
             OtherTenantsRecords = otherTenantsRecords,
         };
 
-        return new EnvironmentPlanReading(plan, historicalGrantIds);
+        return new EnvironmentPlanReading(plan, historicalGrants);
     }
 
     /// <summary>This tenant's names, in order, and how many more belong to another tenant.</summary>
