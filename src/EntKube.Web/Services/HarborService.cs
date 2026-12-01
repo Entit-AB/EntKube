@@ -1515,7 +1515,22 @@ public class HarborService(
 
         await ThrowIfErrorAsync(response, ct, config);
 
-        JsonNode? result = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));
+        return ReadCreatedRegistry(await response.Content.ReadAsStringAsync(ct), name, type, url);
+    }
+
+    /// <summary>
+    /// Makes sense of Harbor's answer to "create this registry endpoint".
+    ///
+    /// Harbor says "created" and sends nothing else — no body at all, only a link to the new
+    /// endpoint in a header. Reading that nothing as a document fails, and the failure used to be
+    /// shown as if the endpoint had not been created when it had. So an empty answer is taken for
+    /// what it is: success, with the number still unknown. A caller that needs the number looks
+    /// the endpoint up by name.
+    /// </summary>
+    public static HarborRegistryInfo ReadCreatedRegistry(string body, string name, string type, string? url)
+    {
+        JsonNode? result = string.IsNullOrWhiteSpace(body) ? null : JsonNode.Parse(body);
+
         return new HarborRegistryInfo
         {
             Id = result?["id"]?.GetValue<long>() ?? 0,
@@ -1561,6 +1576,90 @@ public class HarborService(
         if (response.IsSuccessStatusCode) return "healthy";
         string detail = await response.Content.ReadAsStringAsync(ct);
         throw new InvalidOperationException($"Registry ping failed ({response.StatusCode}): {detail}");
+    }
+
+    // ── Image cache ───────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// What connecting this Harbor to the image cache beside EntKube would involve right now — read
+    /// from Harbor, changing nothing. The page uses it to show "connected", "connect" or the reason
+    /// it cannot be done.
+    /// </summary>
+    public async Task<HarborImageCachePlan> PlanImageCacheAsync(
+        Guid tenantId, HarborComponentConfig config, ImageCacheSettings cache, CancellationToken ct = default)
+    {
+        List<HarborRegistryInfo> existingRegistries = await GetRegistriesAsync(tenantId, config, ct);
+        List<HarborProjectInfo> existingProjects = await GetProjectsAsync(tenantId, config, ct);
+
+        return HarborImageCachePlan.For(cache, existingRegistries, existingProjects);
+    }
+
+    /// <summary>
+    /// Connects this cluster's Harbor to the image cache that runs beside EntKube, so the cluster
+    /// can pull every public image through one place.
+    ///
+    /// Afterwards an image is addressed as <c>harbor/cache/docker.io/library/nginx</c>. The first
+    /// time a node asks for it, Harbor fetches it from the cache, which in turn fetches it from its
+    /// real home. Harbor keeps a copy of what it served, but it still asks the cache what a tag
+    /// points at — so the cache has to be reachable for pulls to be dependable.
+    /// </summary>
+    public async Task<HarborImageCachePlan> ConnectImageCacheAsync(
+        Guid tenantId, HarborComponentConfig config, ImageCacheSettings cache, bool isPublic,
+        CancellationToken ct = default)
+    {
+        // First we look at what this Harbor already has and decide what is missing. Somebody may
+        // have pressed Connect before, or made something of their own under the same names.
+
+        HarborImageCachePlan plan = await PlanImageCacheAsync(tenantId, config, cache, ct);
+
+        if (plan.Refusal is not null)
+        {
+            // Something a person made is in the way. We leave it alone and say what it is.
+            throw new InvalidOperationException(plan.Refusal);
+        }
+
+        // Next, the endpoint: where the cache is, and the read-only account to sign in with.
+        // "docker-registry" is Harbor's name for a plain registry, which is what the cache is.
+
+        long? registryId = plan.ExistingRegistryId;
+
+        if (plan.CreateRegistry)
+        {
+            await CreateRegistryAsync(
+                tenantId, config,
+                HarborImageCache.RegistryName, "docker-registry", cache.Url,
+                cache.Username, cache.Password,
+                insecure: false,
+                description: "The image cache beside EntKube. Managed by EntKube.",
+                ct);
+
+            // Harbor does not reliably say which number it gave the new endpoint, so we ask for the
+            // list again and find ours by name.
+            List<HarborRegistryInfo> afterCreate = await GetRegistriesAsync(tenantId, config, ct);
+            registryId = afterCreate.FirstOrDefault(r => r.Name == HarborImageCache.RegistryName)?.Id;
+        }
+
+        if (registryId is null or 0)
+        {
+            throw new InvalidOperationException(
+                $"Harbor accepted the \"{HarborImageCache.RegistryName}\" endpoint but does not list it. "
+                + "Open the Registries tab to check it, then connect again.");
+        }
+
+        // Finally, the project that pulls through that endpoint. Its name becomes part of every
+        // image address the cluster uses.
+
+        if (plan.CreateProject)
+        {
+            await CreateProjectAsync(
+                tenantId, config,
+                HarborImageCache.ProjectName, isPublic,
+                description: null,
+                proxyRegistryId: registryId,
+                ct);
+        }
+
+        return await PlanImageCacheAsync(tenantId, config, cache, ct);
     }
 
     // ── Replication Policies ──────────────────────────────────────────────────

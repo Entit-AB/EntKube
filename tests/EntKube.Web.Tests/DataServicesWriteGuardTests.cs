@@ -239,6 +239,11 @@ public class DataServicesWriteGuardTests
         new("Tenants/RegistryTab.razor", "UnlinkProject", TenantFeature.ContainerRegistry, AccessLevel.Edit),
         new("Tenants/RegistryTab.razor", "CreateRegistry", TenantFeature.ContainerRegistry, AccessLevel.Edit),
         new("Tenants/RegistryTab.razor", "DeleteRegistry", TenantFeature.ContainerRegistry, AccessLevel.Edit),
+
+        // Connecting a Harbor to the image cache beside EntKube adds one endpoint and one project
+        // and removes nothing — the same level as adding either of them by hand.
+        new("Tenants/RegistryTab.razor", "ConnectImageCache", TenantFeature.ContainerRegistry, AccessLevel.Edit),
+
         new("Tenants/RegistryTab.razor", "CreateReplication", TenantFeature.ContainerRegistry, AccessLevel.Edit),
         new("Tenants/RegistryTab.razor", "DeleteReplication", TenantFeature.ContainerRegistry, AccessLevel.Edit),
         new("Tenants/RegistryTab.razor", "TriggerReplication", TenantFeature.ContainerRegistry, AccessLevel.Edit),

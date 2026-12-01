@@ -3,6 +3,7 @@
 @inject HarborService HarborService
 @inject TenantService TenantService
 @inject ToastService Toasts
+@inject IConfiguration Configuration
 
 <LoadingPanel Loading="@loading" LoadingText="Scanning for Harbor instances…">
 @if (selectedProject is not null && selectedHarbor is not null)
@@ -552,6 +553,66 @@ else if (selectedHarbor is not null)
         @* ── Registries tab ── *@
         @if (instanceTab == "registries")
         {
+            @* The image cache beside EntKube, when this install has one. One button connects this
+               Harbor to it; after that the card says where images are pulled from. *@
+            @if (ImageCache is not null && selectedHarbor.Config is not null)
+            {
+                <div class="card border mb-3">
+                    <div class="card-body py-3">
+                        <div class="d-flex justify-content-between align-items-start gap-3">
+                            <div>
+                                <div class="fw-semibold small">
+                                    <i class="bi bi-hdd-stack me-1"></i>EntKube image cache
+                                    @if (imageCachePlan?.IsConnected == true)
+                                    {
+                                        <span class="badge bg-success-subtle text-success border border-success-subtle ms-2">Connected</span>
+                                    }
+                                </div>
+                                <div class="text-muted small">
+                                    This installation runs an image cache at <code>@ImageCache.Url</code>.
+                                    Connected, this Harbor pulls public images through it instead of from the internet.
+                                </div>
+                                @if (imageCachePlan?.IsConnected == true)
+                                {
+                                    <div class="small mt-2">
+                                        Pull images by their full name behind the <code>@HarborImageCache.ProjectName</code> project, for example
+                                        <code>@HarborImageCache.PullAddress(selectedHarbor.Config.RegistryUrl ?? "registry", "nginx:1.27")</code>
+                                    </div>
+                                }
+                                else if (imageCachePlan?.Refusal is not null)
+                                {
+                                    <div class="alert alert-warning py-2 small mt-2 mb-0">@imageCachePlan.Refusal</div>
+                                }
+                                else if (imageCachePlan is not null)
+                                {
+                                    <div class="form-check mt-2">
+                                        <input type="checkbox" class="form-check-input" id="cachePublic" @bind="imageCachePublic" />
+                                        <label class="form-check-label small" for="cachePublic">
+                                            Let anyone who can reach this Harbor pull cached images without signing in
+                                        </label>
+                                        <div class="text-muted small">
+                                            Without this every namespace needs a pull secret for the <code>@HarborImageCache.ProjectName</code> project.
+                                        </div>
+                                    </div>
+                                }
+                                @if (imageCacheError is not null)
+                                {
+                                    <div class="alert alert-danger py-2 small mt-2 mb-0">@imageCacheError</div>
+                                }
+                            </div>
+                            @if (imageCachePlan is not null && !imageCachePlan.IsConnected && imageCachePlan.Refusal is null)
+                            {
+                                <button class="btn btn-sm btn-primary text-nowrap" @onclick="ConnectImageCache"
+                                        disabled="@(connectingImageCache || !CanEdit)">
+                                    @if (connectingImageCache) { <span class="spinner-border spinner-border-sm me-1"></span> }
+                                    Connect
+                                </button>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <div>
                     <span class="text-muted small">@(registries?.Count ?? 0) remote registries</span>
@@ -1543,6 +1604,77 @@ else
         finally { loadingRegistries = false; }
 
         await EnsureRegistryAdaptersLoaded();
+        await LoadImageCachePlan();
+    }
+
+    // ── Image cache ───────────────────────────────────────────────────────────
+
+    /// <summary>The image cache beside EntKube, or null when this installation runs none.</summary>
+    private ImageCacheSettings? ImageCache => ImageCacheSettings.From(Configuration);
+
+    private HarborImageCachePlan? imageCachePlan;
+    private string? imageCacheError;
+    private bool connectingImageCache;
+    private bool imageCachePublic = true;
+
+    /// <summary>
+    /// Works out whether this Harbor is already connected to the image cache. Best effort: when
+    /// Harbor cannot be read the card simply offers nothing, and the list above says why.
+    /// </summary>
+    private async Task LoadImageCachePlan()
+    {
+        imageCachePlan = null;
+        imageCacheError = null;
+
+        if (ImageCache is null || selectedHarbor?.Config is null)
+        {
+            return;
+        }
+
+        try
+        {
+            imageCachePlan = await HarborService.PlanImageCacheAsync(TenantId, selectedHarbor.Config, ImageCache);
+        }
+        catch
+        {
+            // The registry list failed for the same reason and already shows it.
+        }
+    }
+
+    private async Task ConnectImageCache()
+    {
+        // Connecting adds an endpoint and a project to an existing Harbor and deletes nothing:
+        // day-to-day work, the same level as adding either of them by hand.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        if (ImageCache is null || selectedHarbor?.Config is null)
+        {
+            return;
+        }
+
+        connectingImageCache = true;
+        imageCacheError = null;
+
+        try
+        {
+            imageCachePlan = await HarborService.ConnectImageCacheAsync(
+                TenantId, selectedHarbor.Config, ImageCache, imageCachePublic);
+
+            // The new endpoint and project belong in the lists the other tabs show.
+            registries = await HarborService.GetRegistriesAsync(TenantId, selectedHarbor.Config);
+            projects = null;
+        }
+        catch (Exception ex)
+        {
+            imageCacheError = ex.Message;
+        }
+        finally
+        {
+            connectingImageCache = false;
+        }
     }
 
     /// <summary>

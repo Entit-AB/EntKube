@@ -124,6 +124,20 @@ public class InstallerImageCacheTests : IDisposable
         Assert.Contains("IMAGE_CACHE_DOMAIN: \"${IMAGE_CACHE_DOMAIN}\"", File(a, "docker-compose.yml").Content);
     }
 
+    [Fact]
+    public void EntKube_is_told_where_the_cache_is_and_how_clusters_sign_in_to_it()
+    {
+        // This is what lets EntKube connect a cluster's Harbor to the cache without anybody copying
+        // a password out of .env by hand. Only the read-only account is handed over.
+        string compose = File(WithCache(), "docker-compose.yml").Content;
+
+        Assert.Contains("ImageCache__Url: \"https://${IMAGE_CACHE_DOMAIN}\"", compose);
+        Assert.Contains($"ImageCache__PullUsername: \"{Renderer.ImageCachePullUser}\"", compose);
+        Assert.Contains("ImageCache__PullPassword: \"${IMAGE_CACHE_PULL_PASSWORD}\"", compose);
+        Assert.DoesNotContain("IMAGE_CACHE_PUSH_PASSWORD", compose);
+        Assert.DoesNotContain("ImageCache__", File(Tls(), "docker-compose.yml").Content);
+    }
+
     // ── What it mirrors ──────────────────────────────────────────────────────────────────────────
 
     [Theory]

@@ -657,6 +657,19 @@ public sealed class Renderer(Answers answers)
         sb.AppendLine("      # public registry: nothing is created and pulls happen anonymously.");
         sb.AppendLine($"      Helm__Registries__{_a.Registry.Replace('.', '_').Replace('-', '_')}__Username: \"${{REGISTRY_USERNAME:-}}\"");
         sb.AppendLine($"      Helm__Registries__{_a.Registry.Replace('.', '_').Replace('-', '_')}__Password: \"${{REGISTRY_PASSWORD:-}}\"");
+
+        if (WithImageCache)
+        {
+            sb.AppendLine();
+            sb.AppendLine("      # --- Image cache ---");
+            sb.AppendLine("      # Where the cache is and the read-only account clusters pull with, so EntKube can");
+            sb.AppendLine("      # connect a cluster's Harbor to it. The account that can load images in is");
+            sb.AppendLine("      # deliberately not handed to the app.");
+            sb.AppendLine("      ImageCache__Url: \"https://${IMAGE_CACHE_DOMAIN}\"");
+            sb.AppendLine($"      ImageCache__PullUsername: \"{ImageCachePullUser}\"");
+            sb.AppendLine("      ImageCache__PullPassword: \"${IMAGE_CACHE_PULL_PASSWORD}\"");
+        }
+
         sb.AppendLine();
         sb.AppendLine("      # --- Telemetry (Lucene/S3 segment engine — logs / traces / RUM) ---");
         sb.AppendLine("      # Base URL clusters use to reach this server; the app appends /ingest/otlp to it.");
