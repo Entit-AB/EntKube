@@ -117,12 +117,16 @@ public class CustomerEnvironmentMembershipTests : IDisposable
     }
 
     [Fact]
-    public async Task DeletingAnEnvironment_ClearsItsMemberships()
+    public async Task UnregisteringAnEnvironment_ClearsItsMemberships()
     {
-        // The membership FK is Restrict, so the delete would otherwise fail.
+        // The membership FK is Restrict, so the delete would otherwise fail. The membership is
+        // listed for the person, and goes with the environment.
         Customer customer = await service.CreateCustomerAsync(tenantId, "Big Corp", devId);
 
-        (await service.DeleteEnvironmentAsync(tenantId, devId)).Should().BeTrue();
+        EnvironmentUnregisterPlan plan = (await service.GetEnvironmentUnregisterPlanAsync(tenantId, devId))!;
+        plan.Settings.Should().Contain("Customer memberships: Big Corp");
+
+        (await service.UnregisterEnvironmentAsync(tenantId, devId, plan)).Succeeded.Should().BeTrue();
 
         (await service.GetCustomerEnvironmentsAsync(tenantId)).Should().BeEmpty();
         customer.Should().NotBeNull();
@@ -222,12 +226,13 @@ public class CustomerEnvironmentMembershipTests : IDisposable
     [Fact]
     public async Task A_stranger_cannot_delete_another_tenants_environment()
     {
-        (await service.DeleteEnvironmentAsync(strangerTenant, prodId)).Should().BeFalse();
+        (await service.UnregisterEnvironmentAsync(strangerTenant, prodId, EnvironmentUnregisterPlan.Empty)).Outcome
+            .Should().Be(EnvironmentUnregisterOutcome.NotFound);
 
         using ApplicationDbContext check = db.CreateContext();
         check.Environments.Should().Contain(e => e.Id == prodId);
 
-        (await service.DeleteEnvironmentAsync(tenantId, devId)).Should().BeTrue();
+        (await service.UnregisterEnvironmentAsync(tenantId, devId, EnvironmentUnregisterPlan.Empty)).Succeeded.Should().BeTrue();
     }
 
     [Fact]

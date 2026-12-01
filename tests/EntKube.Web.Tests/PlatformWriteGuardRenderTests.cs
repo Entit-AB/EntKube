@@ -97,6 +97,9 @@ public class PlatformWriteGuardRenderTests : BunitContext, IDisposable
             NullLogger<CertificateDistributionService>.Instance));
         Services.AddSingleton(toasts);
         Services.AddSingleton<AuthenticationStateProvider>(new SignedInAs());
+
+        // The environment's unregister confirmation records who unregistered it.
+        Services.AddScoped<CurrentActor>();
     }
 
     public new void Dispose()
@@ -135,6 +138,9 @@ public class PlatformWriteGuardRenderTests : BunitContext, IDisposable
         tab.WaitForAssertion(() => tab.Markup.Should().Contain("production"));
 
         await tab.InvokeAsync(() => tab.Find("button[title='Unregister environment (no cluster is touched)']").Click());
+
+        // The confirmation reads what unregistering would mean before it offers the button.
+        tab.WaitForElement("[data-test=unregister-plain]");
         return tab;
     }
 
@@ -158,8 +164,11 @@ public class PlatformWriteGuardRenderTests : BunitContext, IDisposable
 
         await tab.InvokeAsync(() => ButtonSaying(tab, "Unregister").Click());
 
-        using ApplicationDbContext db = factory.CreateDbContext();
-        db.Environments.AsNoTracking().Should().NotContain(e => e.Id == envId);
+        tab.WaitForAssertion(() =>
+        {
+            using ApplicationDbContext db = factory.CreateDbContext();
+            db.Environments.AsNoTracking().Should().NotContain(e => e.Id == envId);
+        });
     }
 
     [Fact]

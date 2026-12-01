@@ -247,12 +247,16 @@ else
                 <div class="list-group-item p-0">
                     @if (confirmDeleteEnvId == env.Id)
                     {
-                        <div class="d-flex align-items-center justify-content-between px-3 py-2 bg-body-secondary">
-                            <span class="small"><i class="bi bi-info-circle me-1"></i>Unregister <strong>@env.Name</strong>? EntKube forgets this environment and its cluster registrations — no cluster or workload is touched.</span>
-                            <div>
-                                <button class="btn btn-sm btn-secondary me-1" @onclick="() => Delete(env.Id)">Unregister</button>
-                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmDeleteEnvId = null">Cancel</button>
-                            </div>
+                        @* The confirmation works out what unregistering would mean and shows it before
+                           anything happens; the unregister and its permission checks live there. *@
+                        <div class="px-3 py-2">
+                            <EnvironmentUnregisterConfirm @key="env.Id"
+                                                          TenantId="TenantId"
+                                                          EnvironmentId="env.Id"
+                                                          EnvironmentName="@env.Name"
+                                                          OnCancel="() => confirmDeleteEnvId = null"
+                                                          OnUnregistered="() => EnvironmentUnregistered(env.Id)"
+                                                          OnGone="() => EnvironmentUnregistered(env.Id)" />
                         </div>
                     }
                     else
@@ -375,18 +379,30 @@ else
         }
     }
 
-    private async Task Delete(Guid id)
+    /// <summary>
+    /// The unregister itself, and the permissions it asks, live in
+    /// <see cref="EnvironmentUnregisterConfirm"/>. Once it has happened, the list reloads and the
+    /// confirmation closes.
+    /// </summary>
+    private async Task EnvironmentUnregistered(Guid environmentId)
     {
-        // Unregistering an environment makes EntKube forget it and every cluster registered in
-        // it, so it takes the top level too.
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Environments, AccessLevel.Manage, Toasts))
+        // The confirmation closes only if it is still this environment's: the person may have
+        // opened another one's while this unregister ran.
+        if (confirmDeleteEnvId == environmentId)
         {
-            return;
+            confirmDeleteEnvId = null;
         }
 
-        confirmDeleteEnvId = null;
-        await TenantService.DeleteEnvironmentAsync(TenantId, id);
-        await LoadEnvironments();
+        // The environment is gone either way. If the list cannot be read again, the page says so
+        // here, where it stays visible, so nobody reads the stale list and tries again.
+        try
+        {
+            await LoadEnvironments();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"The environment was unregistered, but the list could not be refreshed: {ex.Message}";
+        }
     }
 
     private async Task OpenEnvironment(Data.Environment env)

@@ -19,6 +19,7 @@ public class PlatformWriteGuardTests
     private static readonly string[] Components =
     [
         "Tenants/EnvironmentTab.razor",
+        "Tenants/EnvironmentUnregisterConfirm.razor",
         "Tenants/ClustersTab.razor",
         "Tenants/NewClusterWizard.razor",
         "Tenants/CloudConnectionsPanel.razor",
@@ -38,10 +39,14 @@ public class PlatformWriteGuardTests
     [
         // ── Environments ──
         // An environment is a top-level thing of its permission: adding one brings it into being and
-        // unregistering one makes EntKube forget it and every cluster registered in it. The tree's
-        // own "add environment" already asks for the top level; this tab asks the same.
+        // unregistering one makes EntKube forget it, with each app's settings for it. The tree's own
+        // "add environment" already asks for the top level; this tab asks the same. The unregister
+        // happens in its confirmation, which works out first what goes with it; removing the
+        // secrets bound to the environment, which the confirmation offers, is the secrets' top
+        // level as well.
         new("Tenants/EnvironmentTab.razor", "Create", TenantFeature.Environments, AccessLevel.Manage),
-        new("Tenants/EnvironmentTab.razor", "Delete", TenantFeature.Environments, AccessLevel.Manage),
+        new("Tenants/EnvironmentUnregisterConfirm.razor", "UnregisterAsync", TenantFeature.Environments, AccessLevel.Manage),
+        new("Tenants/EnvironmentUnregisterConfirm.razor", "UnregisterAsync", TenantFeature.Secrets, AccessLevel.Manage),
 
         // ── Bringing a cluster into being, from whichever page offers it ──
         // Registering a cluster (and storing its admin kubeconfig in the vault) or provisioning a new
