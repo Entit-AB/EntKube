@@ -221,7 +221,10 @@ public class KyvernoApplyTests : IDisposable
 
         k8s.Setup(x => x.GetJsonAsync("policies.kyverno.io", It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync("{\"items\":[" + string.Join(",", legacyPolicies.Select(n => "{\"metadata\":{\"name\":\"" + n + "\"}}")) + "]}");
+            // What is listed is what has not been deleted since, as on a real cluster.
+            .ReturnsAsync(() => "{\"items\":[" + string.Join(",", legacyPolicies
+                .Where(n => !deleted.Any(d => d.Name == n))
+                .Select(n => "{\"metadata\":{\"name\":\"" + n + "\"}}")) + "]}");
     }
 
     /// <summary>
@@ -280,6 +283,41 @@ public class KyvernoApplyTests : IDisposable
 
         success.Should().BeTrue(output);
         deleted.Should().BeEmpty("neither was applied, so removing either would drop an enforced rule");
+    }
+
+    /// <summary>
+    /// Left alone, but not in silence. The row used to read "applied" with both still on the cluster,
+    /// and the Kyverno upgrade was then refused over policies the operator had just been told were
+    /// dealt with.
+    /// </summary>
+    [Fact]
+    public async Task What_an_apply_leaves_behind_is_named_in_its_result()
+    {
+        KubernetesCluster cluster = await SeedClusterAsync();
+        ServeCel("3.8.1", "disallow-privileged-containers", "disallow-host-path", "somebody-elses");
+        Enforced("disallow-privileged-containers");
+
+        (bool success, string output) =
+            await sut.ApplyToNamespaceAsync(OnePolicy(), tenantId, cluster.Id, "billing-prod");
+
+        success.Should().BeTrue(output);
+
+        string? note = KyvernoPolicyService.LeftInPlaceNote(output);
+        note.Should().NotBeNull(output);
+        note.Should().Contain("disallow-host-path").And.Contain("somebody-elses");
+        note.Should().NotContain("disallow-privileged-containers", "that one was replaced and removed");
+    }
+
+    [Fact]
+    public async Task An_apply_that_leaves_nothing_behind_says_nothing_more()
+    {
+        KubernetesCluster cluster = await SeedClusterAsync();
+        ServeCel("3.8.1", "disallow-privileged-containers");
+        Enforced("disallow-privileged-containers");
+
+        (_, string output) = await sut.ApplyToNamespaceAsync(OnePolicy(), tenantId, cluster.Id, "billing-prod");
+
+        KyvernoPolicyService.LeftInPlaceNote(output).Should().BeNull();
     }
 
     /// <summary>Read as "old Kyverno", this would write policies a 1.20 cluster accepts and ignores.</summary>

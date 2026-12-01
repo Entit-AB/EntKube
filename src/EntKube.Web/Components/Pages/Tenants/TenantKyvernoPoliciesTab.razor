@@ -83,6 +83,12 @@
                         {
                             <li class="@(ok ? "text-success" : "text-danger")">
                                 <code>@target</code>: @(ok ? "✓ applied" : output)
+                                @* Applied, and something older is still there: said here, so it is not
+                                   first heard of from a refused Kyverno upgrade. *@
+                                @if (ok && KyvernoPolicyService.LeftInPlaceNote(output) is { } leftInPlace)
+                                {
+                                    <div class="text-warning-emphasis">@leftInPlace</div>
+                                }
                             </li>
                         }
                     </ul>

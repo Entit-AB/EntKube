@@ -898,9 +898,18 @@ public class KyvernoPolicyService(
             List<string> problems = new[] { replaced, retiredNote }
                 .Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToList();
 
-            return problems.Count == 0
-                ? (true, output.TrimEnd())
-                : (false, string.Join("\n", problems.Prepend(output.TrimEnd())));
+            if (problems.Count > 0)
+            {
+                return (false, string.Join("\n", problems.Prepend(output.TrimEnd())));
+            }
+
+            // Everything asked for was applied. What is left to say is what was NOT asked for and is
+            // still there: a kyverno.io policy this apply had no replacement for stays on the cluster,
+            // on purpose, and the operator has to hear that from the apply rather than from the next
+            // refused Kyverno upgrade.
+            string? leftInPlace = api.CelServed ? await DescribeLeftInPlaceAsync(access, ns, ct) : null;
+
+            return (true, leftInPlace is null ? output.TrimEnd() : $"{output.TrimEnd()}\n{leftInPlace}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -960,6 +969,38 @@ public class KyvernoPolicyService(
         }
 
         return waiting.Count == 0 ? null : NotReady(string.Join(", ", waiting));
+    }
+
+    private const string LeftInPlacePrefix = "Left in place:";
+
+    /// <summary>
+    /// The sentence naming the kyverno.io policies still in a namespace after an apply, or null when
+    /// there are none. They are the ones the apply had no replacement for: a built-in that is not
+    /// enabled in this environment, or a policy somebody else wrote.
+    /// </summary>
+    private static async Task<string?> DescribeLeftInPlaceAsync(
+        EntKube.Web.Services.Clusters.IClusterClient access, string ns, CancellationToken ct)
+    {
+        List<string> remaining = NamesIn(await access.GetJsonAsync(LegacyResource, ns, ct: ct))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        return remaining.Count == 0
+            ? null
+            : $"{LeftInPlacePrefix} {string.Join(", ", remaining)}. These kyverno.io policies have no replacement from "
+              + "this environment (not enabled here, or not EntKube's), so they were not touched. Kyverno 1.20 "
+              + "does not run them, and its upgrade is refused while they exist.";
+    }
+
+    /// <summary>
+    /// The part of an apply's output that says what it left behind, for a result list that otherwise
+    /// shows only "applied" for a target that succeeded. Null when it left nothing.
+    /// </summary>
+    public static string? LeftInPlaceNote(string output)
+    {
+        int at = output.IndexOf(LeftInPlacePrefix, StringComparison.Ordinal);
+
+        return at < 0 ? null : output[at..].Trim();
     }
 
     private static string NotReady(string names) =>
