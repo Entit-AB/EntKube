@@ -33,9 +33,15 @@
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span class="fw-semibold">Blueprints</span>
-                <button class="btn btn-sm btn-primary" @onclick="() => showCreate = !showCreate">
-                    <i class="bi bi-plus-lg"></i>
-                </button>
+                @* A blueprint is Lifecycle's top-level thing: creating or deleting one is Manage, and
+                   changing its steps, variables and settings is Edit. The buttons follow; every
+                   handler asks again. *@
+                @if (CanManage)
+                {
+                    <button class="btn btn-sm btn-primary" @onclick="() => showCreate = !showCreate">
+                        <i class="bi bi-plus-lg"></i>
+                    </button>
+                }
             </div>
             @if (showCreate)
             {
@@ -52,7 +58,7 @@
                     <div class="list-group-item">
                         <EmptyState Icon="bi-diagram-3" Title="No blueprints yet"
                                     Message="Create a reusable recipe of components and services to bootstrap clusters from."
-                                    ActionLabel="New blueprint" OnAction="() => showCreate = true" />
+                                    ActionLabel="@(CanManage ? "New blueprint" : null)" OnAction="() => showCreate = true" />
                     </div>
                 }
                 @foreach (ClusterBlueprint b in blueprints)
@@ -85,15 +91,21 @@
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <span class="fw-semibold">@selected.Name</span>
                     <div>
-                        <button class="btn btn-sm btn-outline-primary" @onclick="StartAddStep">
-                            <i class="bi bi-plus-lg me-1"></i>Add step
-                        </button>
-                        <button class="btn btn-sm btn-outline-danger"
-                                title="Delete blueprint"
-                                aria-label="@($"Delete blueprint {selected.Name}")"
-                                @onclick='() => pendingConfirm = new PendingConfirm($"Delete blueprint \"{selected.Name}\" and all its steps? This cannot be undone.", "Delete blueprint", () => DeleteBlueprint(selected.Id))'>
-                            <i class="bi bi-trash"></i>
-                        </button>
+                        @if (CanEdit)
+                        {
+                            <button class="btn btn-sm btn-outline-primary" @onclick="StartAddStep">
+                                <i class="bi bi-plus-lg me-1"></i>Add step
+                            </button>
+                        }
+                        @if (CanManage)
+                        {
+                            <button class="btn btn-sm btn-outline-danger"
+                                    title="Delete blueprint"
+                                    aria-label="@($"Delete blueprint {selected.Name}")"
+                                    @onclick='() => pendingConfirm = new PendingConfirm($"Delete blueprint \"{selected.Name}\" and all its steps? This cannot be undone.", "Delete blueprint", () => DeleteBlueprint(selected.Id))'>
+                                <i class="bi bi-trash"></i>
+                            </button>
+                        }
                     </div>
                 </div>
                 <div class="card-body">
@@ -118,7 +130,7 @@
                             </div>
 
                             <div class="d-flex align-items-center gap-2 mt-3">
-                                <button class="btn btn-sm btn-outline-secondary" @onclick="SaveProvisioning">
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="SaveProvisioning" disabled="@(!CanEdit)">
                                     <i class="bi bi-save me-1"></i>Save provisioning config
                                 </button>
                                 <div class="vr"></div>
@@ -129,7 +141,7 @@
                                         <option value="@env.Id">@env.Name</option>
                                     }
                                 </select>
-                                <button class="btn btn-sm btn-primary" disabled="@(provisionEnvironmentId == Guid.Empty)" @onclick="ProvisionAndBootstrap">
+                                <button class="btn btn-sm btn-primary" disabled="@(provisionEnvironmentId == Guid.Empty || !CanProvision)" @onclick="ProvisionAndBootstrap">
                                     <i class="bi bi-rocket-takeoff me-1"></i>Provision &amp; bootstrap
                                 </button>
                             </div>
@@ -144,7 +156,7 @@
                     {
                         <EmptyState Icon="bi-list-ol" Title="No steps yet"
                                     Message="Add components (installed via Helm) and services (CNPG, Redis, RabbitMQ) in the order they should be installed."
-                                    ActionLabel="Add step" OnAction="StartAddStep" />
+                                    ActionLabel="@(CanEdit ? "Add step" : null)" OnAction="StartAddStep" />
                     }
                     else
                     {
@@ -168,21 +180,24 @@
                                             @if (pc > 0) { <span> · @pc parameter@(pc == 1 ? "" : "s")</span> }
                                         </small>
                                     </div>
-                                    <div class="btn-group btn-group-sm">
-                                        <button class="btn btn-outline-secondary" title="Move up" aria-label="@($"Move step {step.Name} up")" @onclick="() => MoveStep(step.Id, -1)">
-                                            <i class="bi bi-arrow-up"></i>
-                                        </button>
-                                        <button class="btn btn-outline-secondary" title="Move down" aria-label="@($"Move step {step.Name} down")" @onclick="() => MoveStep(step.Id, 1)">
-                                            <i class="bi bi-arrow-down"></i>
-                                        </button>
-                                        <button class="btn btn-outline-primary" title="Edit" aria-label="@($"Edit step {step.Name}")" @onclick="() => StartEditStep(step)">
-                                            <i class="bi bi-pencil"></i>
-                                        </button>
-                                        <button class="btn btn-outline-danger" title="Delete" aria-label="@($"Delete step {step.Name}")"
-                                                @onclick='() => pendingConfirm = new PendingConfirm($"Delete step \"{step.Name}\"? This cannot be undone.", "Delete step", () => DeleteStep(step.Id))'>
-                                            <i class="bi bi-trash"></i>
-                                        </button>
-                                    </div>
+                                    @if (CanEdit)
+                                    {
+                                        <div class="btn-group btn-group-sm">
+                                            <button class="btn btn-outline-secondary" title="Move up" aria-label="@($"Move step {step.Name} up")" @onclick="() => MoveStep(step.Id, -1)">
+                                                <i class="bi bi-arrow-up"></i>
+                                            </button>
+                                            <button class="btn btn-outline-secondary" title="Move down" aria-label="@($"Move step {step.Name} down")" @onclick="() => MoveStep(step.Id, 1)">
+                                                <i class="bi bi-arrow-down"></i>
+                                            </button>
+                                            <button class="btn btn-outline-primary" title="Edit" aria-label="@($"Edit step {step.Name}")" @onclick="() => StartEditStep(step)">
+                                                <i class="bi bi-pencil"></i>
+                                            </button>
+                                            <button class="btn btn-outline-danger" title="Delete" aria-label="@($"Delete step {step.Name}")"
+                                                    @onclick='() => pendingConfirm = new PendingConfirm($"Delete step \"{step.Name}\"? This cannot be undone.", "Delete step", () => DeleteStep(step.Id))'>
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        </div>
+                                    }
                                 </li>
                             }
                         </ol>
@@ -321,9 +336,12 @@
                                     parameters as <code>${name}</code>; at bootstrap they resolve from the target cluster's environment.
                                 </div>
                             </div>
-                            <button class="btn btn-sm btn-outline-primary" @onclick="StartAddVariable">
-                                <i class="bi bi-plus-lg me-1"></i>Add variable
-                            </button>
+                            @if (CanEdit)
+                            {
+                                <button class="btn btn-sm btn-outline-primary" @onclick="StartAddVariable">
+                                    <i class="bi bi-plus-lg me-1"></i>Add variable
+                                </button>
+                            }
                         </div>
 
                         @if (showVariableForm)
@@ -382,22 +400,29 @@
                                                 @foreach (Data.Environment env in environments)
                                                 {
                                                     <td>
+                                                        @* Saved as soon as it changes, so below Edit the box is
+                                                           read-only: a refused change must not stay on screen
+                                                           as if it had been saved. *@
                                                         <input class="form-control form-control-sm"
                                                                value="@ValueFor(v, env.Id)"
+                                                               disabled="@(!CanEdit)"
                                                                @onchange="e => SetVariableValue(v.Id, env.Id, e.Value?.ToString())" />
                                                     </td>
                                                 }
                                                 <td><span class="text-muted small">@(v.DefaultValue ?? "—")</span></td>
                                                 <td class="text-end">
-                                                    <div class="btn-group btn-group-sm">
-                                                        <button class="btn btn-outline-primary" title="Edit" aria-label="@($"Edit variable {v.Name}")" @onclick="() => StartEditVariable(v)">
-                                                            <i class="bi bi-pencil"></i>
-                                                        </button>
-                                                        <button class="btn btn-outline-danger" title="Delete" aria-label="@($"Delete variable {v.Name}")"
-                                                                @onclick='() => pendingConfirm = new PendingConfirm($"Delete variable \"{v.Name}\"? Steps referencing ${{{v.Name}}} will keep the literal placeholder.", "Delete variable", () => DeleteVariable(v.Id))'>
-                                                            <i class="bi bi-trash"></i>
-                                                        </button>
-                                                    </div>
+                                                    @if (CanEdit)
+                                                    {
+                                                        <div class="btn-group btn-group-sm">
+                                                            <button class="btn btn-outline-primary" title="Edit" aria-label="@($"Edit variable {v.Name}")" @onclick="() => StartEditVariable(v)">
+                                                                <i class="bi bi-pencil"></i>
+                                                            </button>
+                                                            <button class="btn btn-outline-danger" title="Delete" aria-label="@($"Delete variable {v.Name}")"
+                                                                    @onclick='() => pendingConfirm = new PendingConfirm($"Delete variable \"{v.Name}\"? Steps referencing ${{{v.Name}}} will keep the literal placeholder.", "Delete variable", () => DeleteVariable(v.Id))'>
+                                                                <i class="bi bi-trash"></i>
+                                                            </button>
+                                                        </div>
+                                                    }
                                                 </td>
                                             </tr>
                                         }
@@ -416,6 +441,16 @@
 
 @code {
     [Parameter] public Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Manage) ?? false;
+
+    // Provisioning saves the blueprint's settings and then creates a cluster.
+    private bool CanProvision => CanEdit && (Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Manage) ?? false);
 
     private List<ClusterBlueprint> blueprints = [];
     private ClusterBlueprint? selected;
@@ -515,6 +550,12 @@
 
     private async Task SaveProvisioning()
     {
+        // How a blueprint provisions its cluster is part of its configuration: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await BlueprintService.SetProvisioningAsync(
@@ -529,6 +570,15 @@
 
     private async Task ProvisionAndBootstrap()
     {
+        // This saves the blueprint's provisioning settings (the blueprint's Edit) and then brings
+        // a new cluster into being on OpenStack (the top level of Clusters, as from every page
+        // that creates one). Both are asked before either happens.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         provisioningMessage = null;
         try
         {
@@ -545,6 +595,12 @@
 
     private async Task CreateBlueprint()
     {
+        // A blueprint is Lifecycle's top-level thing: bringing one into being is Manage.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -560,6 +616,13 @@
 
     private async Task DeleteBlueprint(Guid id)
     {
+        // Deleting a blueprint takes it and all its steps away for good: Manage. Asked here, in
+        // the action, not in the confirm dialog that runs it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         string? name = blueprints.FirstOrDefault(b => b.Id == id)?.Name;
         try
         {
@@ -599,6 +662,12 @@
 
     private async Task SaveVariable()
     {
+        // A variable is part of the blueprint's configuration: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -619,6 +688,12 @@
 
     private async Task DeleteVariable(Guid variableId)
     {
+        // Removing a variable changes the blueprint, not anything running: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await BlueprintService.DeleteVariableAsync(TenantId, variableId);
@@ -632,6 +707,12 @@
 
     private async Task SetVariableValue(Guid variableId, Guid environmentId, string? value)
     {
+        // A variable's value for one environment is configuration: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await BlueprintService.SetVariableValueAsync(TenantId, variableId, environmentId, value);
         variables = await BlueprintService.GetVariablesAsync(TenantId, selected!.Id);
     }
@@ -652,6 +733,19 @@
 
     private void StartEditStep(BlueprintStep step)
     {
+        // Opening a step to edit it is only for whoever could save it: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // The form writes each parameter into the page, a password parameter included, so a step
+        // that holds one is opened only for someone who may see secrets.
+        if (StepHoldsAPassword(step) && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         editingStepId = step.Id;
         stepType = step.StepType;
         stepName = step.Name;
@@ -660,6 +754,18 @@
         selectedCatalogKey = step.StepType == BlueprintStepType.Component ? step.Key : null;
         selectedServiceKind = step.StepType == BlueprintStepType.Service ? step.Key : null;
         showStepForm = true;
+    }
+
+    // Whether any of the step's catalog fields is a password the form would write into the page.
+    private static bool StepHoldsAPassword(BlueprintStep step)
+    {
+        if (step.StepType != BlueprintStepType.Component)
+        {
+            return false;
+        }
+
+        CatalogEntry? entry = ComponentCatalog.GetByKey(step.Key);
+        return entry is not null && entry.FormFields.Any(f => f.Type == FormFieldType.Password);
     }
 
     private void CancelStepForm()
@@ -713,6 +819,12 @@
 
     private async Task SaveStep()
     {
+        // Adding or changing a step is the blueprint's configuration: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -734,12 +846,25 @@
 
     private async Task MoveStep(Guid stepId, int direction)
     {
+        // Reordering steps changes the order they install in: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await BlueprintService.MoveStepAsync(TenantId, stepId, direction);
         selected = await BlueprintService.GetBlueprintAsync(TenantId, selected!.Id);
     }
 
     private async Task DeleteStep(Guid stepId)
     {
+        // Removing a step changes the recipe, not anything installed: Edit. Asked here, in the
+        // action, not in the confirm dialog that runs it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         string? name = selected?.Steps.FirstOrDefault(s => s.Id == stepId)?.Name;
         try
         {

@@ -3,6 +3,7 @@
 @inject VpnService VpnService
 @inject EntKube.Contracts.Catalog.ICatalogApi Catalog
 @inject TenantService TenantService
+@inject ToastService Toasts
 
 @* ============================================================================
    Networking Tab — manages site-to-site IPsec tunnels (StrongSwan) and
@@ -22,7 +23,7 @@
                 Site-to-site IPsec (StrongSwan) and cluster mesh (Submariner). Gateway components are upgraded via the cluster's Components tab.
             </p>
         </div>
-        @if (!showAddForm)
+        @if (!showAddForm && (Permissions?.Allows(TenantFeature.VPN, AccessLevel.Manage) ?? false))
         {
             <button class="btn btn-primary btn-sm" @onclick="OpenAddForm">
                 <i class="bi bi-plus-lg me-1"></i>Add Tunnel
@@ -773,6 +774,10 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. Tunnels and the
+    // cluster mesh are VPN's, whether the tab is opened tenant-wide or from one cluster.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     /// <summary>
     /// Optional cluster scope. When set, the tab only shows/creates tunnels whose
     /// StrongSwan gateway (local endpoint) runs on this cluster. When null, the
@@ -1098,6 +1103,13 @@
 
     private async Task CreateTunnel()
     {
+        // A tunnel is the VPN's top-level thing: creating one connects this tenant's clusters to a remote
+        // site (or to each other), with a pre-shared key in the vault. That takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
 
         if (newTunnelType == VpnTunnelType.SiteToSite &&
@@ -1226,6 +1238,12 @@
 
     private async Task RotatePsk(Guid tenantId)
     {
+        // Rotating a remote site's pre-shared key is running a tunnel that exists.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (rotatePskEndpointId is null || string.IsNullOrWhiteSpace(rotatePskValue)) return;
         errorMessage = null;
         saving = true;
@@ -1247,6 +1265,12 @@
 
     private async Task AddRemoteEndpoint(Guid tenantId)
     {
+        // A remote site is added inside a tunnel that exists: its configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (addRemoteEndpointTunnelId is null) return;
         errorMessage = null;
         saving = true;
@@ -1283,6 +1307,12 @@
 
     private async Task SyncConfig(Guid localEndpointId, Guid tenantId)
     {
+        // Syncing writes the gateway's config to its cluster: what is already decided, applied again.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         saving = true;
         syncResult = null;
         try
@@ -1306,6 +1336,12 @@
 
     private async Task DeleteTunnel(Guid tunnelId)
     {
+        // Deleting a tunnel takes it away and cuts the sites it joined. That is the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         saving = true;
         errorMessage = null;
         try

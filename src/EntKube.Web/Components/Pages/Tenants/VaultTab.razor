@@ -25,9 +25,16 @@
             <i class="bi bi-shield-exclamation text-warning" style="font-size: 3rem;"></i>
             <h5 class="mt-3">Vault Not Initialized</h5>
             <p class="text-muted mb-3">A per-tenant encryption key will be generated and sealed with the platform root key.</p>
-            <button class="btn btn-primary" @onclick="InitializeVault">
-                <i class="bi bi-key me-1"></i>Initialize Vault
-            </button>
+            @if (CanManageSecrets)
+            {
+                <button class="btn btn-primary" @onclick="InitializeVault">
+                    <i class="bi bi-key me-1"></i>Initialize Vault
+                </button>
+            }
+            else
+            {
+                <p class="small text-muted mb-0">Initialising the vault needs <strong>Secrets: Manage</strong>.</p>
+            }
         </div>
     </div>
 }
@@ -297,17 +304,24 @@ else
                                     <td><small class="text-muted">@kc.UpdatedAt.ToString("MMM d, HH:mm")</small></td>
                                     <td class="text-truncate"><small class="text-muted">@(kc.UpdatedBy ?? "—")</small></td>
                                     <td class="text-end">
-                                        <button class="btn btn-sm btn-outline-secondary me-1" @onclick="() => RevealKubeconfig(kc)"
-                                                disabled="@kubeconfigRevealLoading"
-                                                title="@(revealedKubeconfigId == kc.Id ? "Hide kubeconfig" : "Reveal kubeconfig")"
-                                                aria-label="@($"{(revealedKubeconfigId == kc.Id ? "Hide" : "Reveal")} kubeconfig for cluster {kc.OwnerCluster?.Name ?? "unknown"}")">
-                                            <i class="bi @(revealedKubeconfigId == kc.Id ? "bi-eye-slash" : "bi-eye")"></i>
-                                        </button>
-                                        <button class="btn btn-sm btn-outline-warning" @onclick="() => StartKubeconfigUpdate(kc)"
-                                                title="Update kubeconfig"
-                                                aria-label="@($"Update kubeconfig for cluster {kc.OwnerCluster?.Name ?? "unknown"}")">
-                                            <i class="bi bi-pencil"></i>
-                                        </button>
+                                        @* A kubeconfig is a cluster's admin credential, so revealing it also takes Clusters: Edit. *@
+                                        @if (CanEditClusters)
+                                        {
+                                            <button class="btn btn-sm btn-outline-secondary me-1" @onclick="() => RevealKubeconfig(kc)"
+                                                    disabled="@kubeconfigRevealLoading"
+                                                    title="@(revealedKubeconfigId == kc.Id ? "Hide kubeconfig" : "Reveal kubeconfig")"
+                                                    aria-label="@($"{(revealedKubeconfigId == kc.Id ? "Hide" : "Reveal")} kubeconfig for cluster {kc.OwnerCluster?.Name ?? "unknown"}")">
+                                                <i class="bi @(revealedKubeconfigId == kc.Id ? "bi-eye-slash" : "bi-eye")"></i>
+                                            </button>
+                                        }
+                                        @if (CanEditSecrets && CanEditClusters)
+                                        {
+                                            <button class="btn btn-sm btn-outline-warning" @onclick="() => StartKubeconfigUpdate(kc)"
+                                                    title="Update kubeconfig"
+                                                    aria-label="@($"Update kubeconfig for cluster {kc.OwnerCluster?.Name ?? "unknown"}")">
+                                                <i class="bi bi-pencil"></i>
+                                            </button>
+                                        }
                                     </td>
                                 </tr>
                                 @if (revealedKubeconfigId == kc.Id)
@@ -358,7 +372,7 @@ else
             <div class="card-header bg-white d-flex align-items-center py-2">
                 <i class="bi bi-lock me-2 text-primary"></i>
                 <strong>Secrets</strong>
-                @if (scope == "app" && secrets?.Any(s => s.SyncToKubernetes) == true)
+                @if (scope == "app" && secrets?.Any(s => s.SyncToKubernetes) == true && CanEditSecrets)
                 {
                     <button class="btn btn-sm btn-outline-success ms-auto" @onclick="SyncAllAppSecrets" disabled="@syncingSecrets">
                         @if (syncingSecrets) { <span class="spinner-border spinner-border-sm me-1"></span> }
@@ -375,7 +389,7 @@ else
                                OnConfirm="RunPendingConfirmAsync"
                                OnCancel="() => pendingConfirm = null" />
                 @* Add secret form — hidden for read-only DB scopes *@
-                @if (scope is not "mongodb" and not "regpostgres")
+                @if (scope is not "mongodb" and not "regpostgres" && CanEditSecrets)
                 {
                     @* Certificates and OAuth clients are only meaningful for app secrets. *@
                     @if (scope == "app")
@@ -632,11 +646,15 @@ else
                                                     aria-label="@($"{(revealedSecretId == secret.Id ? "Hide" : "Reveal")} value of secret {secret.Name}")">
                                                 <i class="bi @(revealedSecretId == secret.Id ? "bi-eye-slash" : "bi-eye")"></i>
                                             </button>
-                                            <button class="btn btn-sm btn-outline-warning me-1" @onclick="() => StartEdit(secret)" title="Edit value"
-                                                    aria-label="@($"Edit value of secret {secret.Name}")">
-                                                <i class="bi bi-pencil"></i>
-                                            </button>
-                                            @if (scope == "app")
+                                            @* Changing a secret is Secrets: Edit and deleting one is Manage; the buttons follow, and each handler asks again. *@
+                                            @if (CanEditSecrets)
+                                            {
+                                                <button class="btn btn-sm btn-outline-warning me-1" @onclick="() => StartEdit(secret)" title="Edit value"
+                                                        aria-label="@($"Edit value of secret {secret.Name}")">
+                                                    <i class="bi bi-pencil"></i>
+                                                </button>
+                                            }
+                                            @if (scope == "app" && CanEditSecrets)
                                             {
                                                 <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => StartScopeEdit(secret)" title="Change scope"
                                                         aria-label="@($"Change scope of secret {secret.Name}")">
@@ -647,7 +665,7 @@ else
                                                     aria-label="@($"Version history of secret {secret.Name}")">
                                                 <i class="bi bi-clock-history"></i>
                                             </button>
-                                            @if (IsClusterOwned(secret))
+                                            @if (IsClusterOwned(secret) && CanEditSecrets)
                                             {
                                                 <button class="btn btn-sm btn-outline-secondary me-1" @onclick="() => RefreshFromCluster(secret)"
                                                         disabled="@(refreshingSecretId == secret.Id)"
@@ -656,16 +674,22 @@ else
                                                     <i class="bi @(refreshingSecretId == secret.Id ? "spinner-border spinner-border-sm" : "bi-arrow-repeat")"></i>
                                                 </button>
                                             }
-                                            <button class="btn btn-sm btn-outline-info me-1" @onclick="() => ToggleSync(secret)"
-                                                    title="@(secret.SyncToKubernetes ? "Disable K8s sync" : "Enable K8s sync")"
-                                                    aria-label="@($"{(secret.SyncToKubernetes ? "Disable" : "Enable")} Kubernetes sync for secret {secret.Name}")">
-                                                <i class="bi @(secret.SyncToKubernetes ? "bi-cloud-slash" : "bi-cloud-arrow-up")"></i>
-                                            </button>
-                                            <button class="btn btn-sm btn-outline-danger" title="Delete secret"
-                                                    aria-label="@($"Delete secret {secret.Name}")"
-                                                    @onclick='() => pendingConfirm = new PendingConfirm($"Delete secret \"{secret.Name}\"? This permanently removes it from the vault and cannot be undone.", "Delete secret", () => DeleteSecret(secret.Id))'>
-                                                <i class="bi bi-trash"></i>
-                                            </button>
+                                            @if (CanEditSecrets)
+                                            {
+                                                <button class="btn btn-sm btn-outline-info me-1" @onclick="() => ToggleSync(secret)"
+                                                        title="@(secret.SyncToKubernetes ? "Disable K8s sync" : "Enable K8s sync")"
+                                                        aria-label="@($"{(secret.SyncToKubernetes ? "Disable" : "Enable")} Kubernetes sync for secret {secret.Name}")">
+                                                    <i class="bi @(secret.SyncToKubernetes ? "bi-cloud-slash" : "bi-cloud-arrow-up")"></i>
+                                                </button>
+                                            }
+                                            @if (CanManageSecrets)
+                                            {
+                                                <button class="btn btn-sm btn-outline-danger" title="Delete secret"
+                                                        aria-label="@($"Delete secret {secret.Name}")"
+                                                        @onclick='() => pendingConfirm = new PendingConfirm($"Delete secret \"{secret.Name}\"? This permanently removes it from the vault and cannot be undone.", "Delete secret", () => DeleteSecret(secret.Id))'>
+                                                    <i class="bi bi-trash"></i>
+                                                </button>
+                                            }
                                         </td>
                                     </tr>
 
@@ -844,11 +868,14 @@ else
                                                                                     title="@(revealedVersionId == ver.Id ? "Hide" : "Reveal value")">
                                                                                 <i class="bi @(revealedVersionId == ver.Id ? "bi-eye-slash" : "bi-eye")"></i>
                                                                             </button>
-                                                                            <button class="btn btn-xs btn-outline-warning"
-                                                                                    @onclick="() => RollbackToVersion(secret.Id, ver.Id)"
-                                                                                    title="Restore this value">
-                                                                                <i class="bi bi-arrow-counterclockwise me-1"></i>Restore
-                                                                            </button>
+                                                                            @if (CanEditSecrets)
+                                                                            {
+                                                                                <button class="btn btn-xs btn-outline-warning"
+                                                                                        @onclick="() => RollbackToVersion(secret.Id, ver.Id)"
+                                                                                        title="Restore this value">
+                                                                                    <i class="bi bi-arrow-counterclockwise me-1"></i>Restore
+                                                                                </button>
+                                                                            }
                                                                         </td>
                                                                     </tr>
                                                                     @if (revealedVersionId == ver.Id)
@@ -930,6 +957,16 @@ else
 
 @code {
     [Parameter] public Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. Seeing the vault is
+    // the section's own Secrets: View; everything that changes it asks below, in the handler.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanEditSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.Edit) ?? false;
+
+    private bool CanManageSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.Manage) ?? false;
+
+    private bool CanEditClusters => Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Edit) ?? false;
 
     // A destructive action awaiting user confirmation.
     private sealed record PendingConfirm(string Message, string ConfirmText, Func<Task> Action);
@@ -1059,6 +1096,13 @@ else
 
     private async Task InitializeVault()
     {
+        // Initialising the vault generates and seals the tenant's data key — it brings the vault
+        // itself into being, so it takes the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await VaultService.InitializeVaultAsync(TenantId);
         vaultInitialized = true;
         await LoadOptions();
@@ -1178,6 +1222,14 @@ else
             return;
         }
 
+        // A cluster's kubeconfig is its admin credential: whoever holds it can do anything on the
+        // cluster. Reading the vault is not enough to see it — it also takes Clusters: Edit, asked
+        // before the YAML is loaded into the page at all.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         kubeconfigRevealLoading = true;
         try
         {
@@ -1221,6 +1273,14 @@ else
 
     private async Task SaveKubeconfigUpdate(VaultSecret secret)
     {
+        // Replacing a cluster's kubeconfig changes a secret in the vault AND repoints how EntKube
+        // reaches the cluster, so it takes the vault's Edit and the cluster's.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (secret.OwnerClusterId is not Guid clusterId)
         {
             kubeconfigError = "This kubeconfig is not linked to a cluster.";
@@ -1361,6 +1421,12 @@ else
 
     private async Task AddCertificate()
     {
+        // Adding a certificate to an app's secrets is day-to-day work on the vault: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
         successMessage = null;
         savingCertificate = true;
@@ -1391,6 +1457,12 @@ else
 
     private async Task SaveCertEdit(VaultSecret secret)
     {
+        // Replacing a certificate's material is changing a secret: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (editCertBundle is null || string.IsNullOrWhiteSpace(editCertBundle.Certificate)) return;
 
         errorMessage = null;
@@ -1418,6 +1490,12 @@ else
 
     private async Task AddOAuthClient()
     {
+        // Adding an OAuth client's credentials is adding a secret: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
         successMessage = null;
         savingCertificate = true;
@@ -1448,6 +1526,12 @@ else
 
     private async Task SaveOAuthEdit(VaultSecret secret)
     {
+        // Changing an OAuth client's credentials is changing a secret: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (editOAuthBundle is null || string.IsNullOrWhiteSpace(editOAuthBundle.ClientSecret)) return;
 
         errorMessage = null;
@@ -1475,6 +1559,13 @@ else
 
     private async Task AddSecret()
     {
+        // Adding (or overwriting) a secret on an app, component, storage link or database is
+        // day-to-day work on the vault: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
         successMessage = null;
 
@@ -1511,6 +1602,13 @@ else
 
     private async Task DeleteSecret(Guid secretId)
     {
+        // Deleting a secret removes it and its history for good: the top level. Asked here, in
+        // the action, not in the confirm dialog that runs it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
 
         try
@@ -1574,6 +1672,13 @@ else
 
     private async Task StartEdit(VaultSecret secret)
     {
+        // Opening a secret to edit loads a certificate's private key or an OAuth client's secret
+        // into the form. That form is only for whoever could save it, so it asks Edit first.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         editSecretId = secret.Id;
         editSecretValue = "";
         editCertBundle = null;
@@ -1603,6 +1708,12 @@ else
 
     private async Task SaveEdit()
     {
+        // Changing a secret's value keeps the old one as a version: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (editSecretId is null || string.IsNullOrWhiteSpace(editSecretValue))
         {
             return;
@@ -1645,6 +1756,12 @@ else
 
     private async Task SaveScopeEdit(VaultSecret secret)
     {
+        // Moving a secret between environments changes where it is delivered: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
         savingScope = true;
 
@@ -1683,6 +1800,13 @@ else
     // background refresher runs every few minutes, but immediate).
     private async Task RefreshFromCluster(VaultSecret secret)
     {
+        // Pulling the live value into the vault overwrites what is stored (the old value is kept
+        // as a version): day-to-day sync, so Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         refreshingSecretId = secret.Id;
         try
         {
@@ -1716,6 +1840,13 @@ else
 
     private void ToggleSync(VaultSecret secret)
     {
+        // Turning sync off is fired and forgotten below, so the question is asked here, before
+        // anything is started: changing where a secret is synced is Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (secret.SyncToKubernetes)
         {
             _ = DisableSync(secret.Id);
@@ -1743,6 +1874,12 @@ else
 
     private async Task SaveSync()
     {
+        // Turning sync on (and adopting the live value of a secret EntKube takes over) is Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (syncConfigSecretId is null)
         {
             return;
@@ -1770,6 +1907,12 @@ else
 
     private async Task SyncAllAppSecrets()
     {
+        // Pushing an app's secrets to its clusters now is day-to-day sync: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedAppId == Guid.Empty) return;
 
         syncingSecrets = true;
@@ -1822,6 +1965,13 @@ else
 
     private async Task RollbackToVersion(Guid secretId, Guid versionId)
     {
+        // Restoring an earlier value keeps the current one as a version, so it can itself be
+        // undone: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
         bool ok = await VaultService.RollbackToVersionAsync(TenantId, secretId, versionId);
 

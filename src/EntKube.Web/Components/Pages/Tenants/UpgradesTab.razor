@@ -7,6 +7,7 @@
 @inject ReleaseVolumeGuard VolumeGuard
 @inject NodeManagementService NodeService
 @inject IDbContextFactory<ApplicationDbContext> DbFactory
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Fleet upgrade planner — "what is out of date across this tenant?"
@@ -188,7 +189,7 @@
                                            genuinely needs attention and belongs in "Needs attention". It is
                                            only the ACTION that does not exist — hence the note below, rather
                                            than a row that quietly disappears. *@
-                                        @if (c.IsActionable && SemVer.OffersUpgrade(c.InstalledVersion, c.LatestVersion))
+                                        @if (c.IsActionable && SemVer.OffersUpgrade(c.InstalledVersion, c.LatestVersion) && CanUpgrade)
                                         {
                                             <button class="btn btn-sm btn-primary me-1"
                                                     @onclick="() => BeginUpgrade(c)"
@@ -468,6 +469,12 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. Upgrading is
+    // Lifecycle: Edit; the kind that takes workloads offline or crosses a major version is Manage.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private bool CanUpgrade => Permissions?.Allows(TenantFeature.Lifecycle, AccessLevel.Edit) ?? false;
+
     /// <summary>Tenant slug, used to build deep links back into the cluster view.</summary>
     [Parameter] public string? TenantSlug { get; set; }
 
@@ -691,6 +698,12 @@
     /// </summary>
     private async Task BeginUpgrade(ComponentUpgrade component)
     {
+        // The dialog is the first step of an upgrade, so it opens only for whoever may run one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         target = component;
         preflight = null;
         outcome = null;
@@ -713,7 +726,27 @@
 
     private async Task RunUpgradeAsync()
     {
-        if (target is null) return;
+        if (target is null)
+        {
+            return;
+        }
+
+        // An upgrade is operation (Edit) — unless it takes workloads offline or crosses a major
+        // version, which is the kind that cannot quietly be undone (Manage). "Offline" counts
+        // whenever the volume check found workloads to scale down, or could not look at all:
+        // the runner checks again and scales down whatever it finds, so an unknown is treated as
+        // the worst case.
+        bool disruptive = preflight is null
+            || preflight.Error is not null
+            || preflight.RequiresScaleDown
+            || target.Lag == VersionLag.Major;
+
+        if (disruptive
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Lifecycle, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
 
         running = target.ComponentId;
         StateHasChanged();
@@ -726,7 +759,10 @@
                 ComponentId = target.ComponentId,
                 TargetChartVersion = target.LatestVersion,
                 // The dialog listed every workload that goes offline; confirming it is the consent.
-                AllowScaleDown = true,
+                // An upgrade asked only at Edit was one the dialog showed going nowhere offline, so
+                // it gives no consent to scale anything down: if the runner's own check now finds
+                // a workload in the way, it refuses rather than taking it offline.
+                AllowScaleDown = disruptive,
             });
         }
         catch (Exception ex)

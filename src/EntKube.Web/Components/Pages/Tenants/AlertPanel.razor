@@ -1,3 +1,4 @@
+@using EntKube.Web.Data
 @using EntKube.Web.Services
 @inject ToastService Toasts
 
@@ -178,6 +179,9 @@
     [Parameter] public Guid ClusterId { get; set; }
     [Parameter] public PrometheusService PrometheusService { get; set; } = null!;
 
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<AlertInfo>? alerts;
     private List<SilenceInfo>? silences;
     private string view = "alerts";
@@ -268,6 +272,14 @@
 
     private async Task SubmitSilence()
     {
+        // A silence changes which alerts reach anyone, for hours. That is the alerting team's
+        // day-to-day work, the same answer as on the tenant's Alerts page, whichever panel the
+        // silence is made from.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         silenceError = null;
 
         // Parse matcher input "label=value" into a SilenceMatcher.
