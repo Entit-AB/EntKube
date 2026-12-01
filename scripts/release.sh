@@ -36,7 +36,8 @@
 # Everything lands under artifacts/, in the same layout as before.
 #
 # Pushing needs an authenticated registry session. For an *.azurecr.io registry this script runs
-# `az acr login` itself, so an `az login` is enough. For any other registry, log in first:
+# `az acr login` itself when the Azure CLI is signed in, so an `az login` is enough. Without a signed-in
+# `az` (CI, for one) or for any other registry, log in first:
 #   docker login <registry> && helm registry login <registry>
 
 set -euo pipefail
@@ -215,15 +216,20 @@ read_rids() {
 # renews the Azure session and leaves the registry token exactly as stale as it was — so "my az login
 # worked" and "the push is unauthorized" are both true at the same time, which is what makes this failure
 # so confusing. Refresh it here rather than documenting it and hoping.
+#
+# Only where the Azure CLI is actually signed in. Having `az` installed is not that: GitHub's runners ship
+# it with no session, and there `az acr login` fails with "Please run 'az login'" although the workflow
+# has already logged docker in with the registry's own username and password. That session is the one to
+# use, so a signed-out `az` is treated the same as no `az` at all.
 ensure_registry_session() {
   step "registry session"
-  if [[ "$REGISTRY" == *.azurecr.io ]] && command -v az > /dev/null 2>&1; then
+  if [[ "$REGISTRY" == *.azurecr.io ]] && command -v az > /dev/null 2>&1 && az account show > /dev/null 2>&1; then
     az acr login --name "${REGISTRY%%.*}" >> "$LOG" 2>&1 \
       || fail_with_log "az acr login failed for ${REGISTRY%%.*}.
    If the Azure session itself has expired, run: az login"
     echo "refreshed"
   else
-    # Non-ACR registry, or no az CLI: nothing to refresh, so the credential is whatever docker login and
+    # Non-ACR registry, no az CLI, or az not signed in: nothing to refresh, so the credential is whatever docker login and
     # helm registry login last left behind. The push step reports it if it is not enough.
     echo "assuming docker login / helm registry login"
   fi
