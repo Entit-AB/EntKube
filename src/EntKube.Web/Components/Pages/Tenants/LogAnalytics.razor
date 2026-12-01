@@ -8,6 +8,7 @@
 @inject LogPipelineService Pipeline
 @inject SavedLogQueryService Saved
 @inject AuthenticationStateProvider Auth
+@inject ToastService Toasts
 
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div class="me-auto">
@@ -133,6 +134,10 @@
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private const int MaxRenderedRows = 1000;
 
     private static readonly System.Globalization.CultureInfo Invariant = System.Globalization.CultureInfo.InvariantCulture;
@@ -191,6 +196,13 @@
 
     private async Task SaveAsync()
     {
+        // A saved query is shared with everyone in the tenant, but it is only a way of looking at
+        // logs already collected: keeping one is day-to-day monitoring work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         string? actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
         string? problem = await Saved.SaveAsync(TenantId, saveName, query, actor);
 
@@ -212,6 +224,12 @@
 
     private async Task DeleteAsync(SavedLogQuery s)
     {
+        // Removing a saved query loses no logs, only a shortcut to them: the same level as saving one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Saved.DeleteAsync(TenantId, s.Id);
         saved = await Saved.ListAsync(TenantId);
     }

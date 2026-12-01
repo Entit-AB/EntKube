@@ -224,6 +224,10 @@ else
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<MaintenanceWindow> windows = [];
     private List<MaintenanceWindow> activeWindows = [];
     private List<KubernetesCluster> clusters = [];
@@ -326,6 +330,13 @@ else
 
     private async Task Save()
     {
+        // A maintenance window quiets alerts for the clusters it covers for a while, the weight
+        // of a silence: day-to-day alerting work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         saving = true;
         try
         {
@@ -356,6 +367,12 @@ else
 
     private async Task Delete(Guid id)
     {
+        // Ending a window early lets its alerts through again: the same level as scheduling one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await IncidentService.DeleteMaintenanceWindowAsync(TenantId, id);

@@ -4,6 +4,7 @@
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<TelemetryDbContext> DbFactory
 @inject SloService Slos
+@inject ToastService Toasts
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
@@ -157,6 +158,10 @@ else if (rows.Count > 0)
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private static readonly System.Globalization.CultureInfo Invariant = System.Globalization.CultureInfo.InvariantCulture;
 
     private List<SloRow> rows = [];
@@ -200,10 +205,39 @@ else if (rows.Count > 0)
 
     private async Task SaveAsync()
     {
-        if (editing is null) return;
+        if (editing is null)
+        {
+            return;
+        }
 
+        // The check list holds the chosen check as text. It is read into the objective first, so
+        // the question below and the save both see the check the person actually chose. This only
+        // copies what the list already shows; nothing on screen changes.
         editing.CheckId = Guid.TryParse(checkIdStr, out Guid checkId) ? checkId : null;
-        problem = await Slos.SaveAsync(TenantId, editing);
+
+        // A new objective starts measuring a service against a promise, and may bring an alert
+        // rule with it: bringing one into being is the top level. Changing an existing one —
+        // its name, target, window, or adding or clearing its alert, which is the objective's own
+        // rule — is day-to-day. But pointing an existing objective at something else to measure
+        // (another kind, check, service, cluster or latency threshold) makes it forget every day
+        // it has measured, and the raw data those days were counted from is long gone: that
+        // takes the top level too.
+        bool isNew = editing.Id == Guid.Empty;
+        bool changesWhatIsMeasured = !isNew && await Slos.WouldForgetMeasuredDaysAsync(TenantId, editing);
+
+        if ((isNew || changesWhatIsMeasured)
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // The answer above was given a moment ago, and someone else may have changed the objective
+        // since. So the save is told whether this person may forget the measured days, and makes
+        // the same decision again itself from the objective as it stands when it saves: without
+        // the top level, it refuses rather than forgets.
+        bool mayForgetMeasuredDays = Permissions?.Allows(TenantFeature.Monitoring, AccessLevel.Manage) ?? false;
+        problem = await Slos.SaveAsync(TenantId, editing, mayForgetMeasuredDays);
 
         if (problem is null)
         {
@@ -214,6 +248,12 @@ else if (rows.Count > 0)
 
     private async Task DeleteAsync(ServiceLevelObjective s)
     {
+        // Deleting an objective takes away its history of measured days and its alert rule: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await Slos.DeleteAsync(TenantId, s.Id);
         await ReloadAsync();
     }

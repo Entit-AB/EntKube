@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using EntKube.Web.Data;
 using ICatalogApi = EntKube.Contracts.Catalog.ICatalogApi;
 using InstalledComponent = EntKube.Contracts.Catalog.InstalledComponent;
@@ -450,6 +451,55 @@ public class VeleroService(
         _ => VeleroPhase.Unknown,
     };
 
+    /// <summary>What a schedule's name may be, in the words the page shows when one is not.</summary>
+    public const string ScheduleNameRule =
+        "A schedule name is lower-case letters, digits and hyphens, starts and ends with a letter or digit, and is at most 63 characters.";
+
+    /// <summary>What a schedule's cron may be, in the words the page shows when it is not.</summary>
+    public const string ScheduleCronRule =
+        "A schedule is a cron expression such as 0 2 * * *, or a macro such as @daily, optionally after a time zone such as CRON_TZ=Europe/Stockholm: letters, digits, spaces and * / , - ? @ = _ + only, at most 100 characters.";
+
+    /// <summary>What a namespace to back up may be, in the words the page shows when one is not.</summary>
+    public const string NamespaceRule =
+        "A namespace name is lower-case letters, digits and hyphens, starts and ends with a letter or digit, and is at most 63 characters.";
+
+    /// <summary>What a storage location's name may be.</summary>
+    public const string StorageLocationRule =
+        "A storage location name is lower-case letters, digits and hyphens, starts and ends with a letter or digit, and is at most 63 characters.";
+
+    /// <summary>The longest cron expression or macro a schedule may be written with.</summary>
+    private const int MaxCronLength = 100;
+
+    // A Kubernetes object name (RFC 1123 label). \z rather than $, because $ also matches just
+    // before a trailing line break, and a line break is exactly what must not get through.
+    private static readonly Regex KubernetesNameShape = new(@"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z", RegexOptions.Compiled);
+
+    // A cron expression or an @-macro: letters (for month and day names and the macros), digits,
+    // spaces and the few marks cron uses. Velero also takes a time zone in front, written
+    // CRON_TZ=Europe/Stockholm or TZ=Etc/GMT+1, so = _ and + are allowed too. No quote, backslash,
+    // colon, hash, tab or line break can appear, so nothing written inside the schedule's quotes
+    // can step outside them.
+    private static readonly Regex CronShape = new(@"^[0-9A-Za-z*/,\- @?=_+]+\z", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Whether a schedule name is one Kubernetes accepts as it is, so that what is written into
+    /// the manifest is read back as the very same name.
+    /// </summary>
+    public static bool IsScheduleName(string? name) => name is not null && KubernetesNameShape.IsMatch(name);
+
+    /// <summary>
+    /// Whether a namespace is one Kubernetes accepts as it is, so that it is written into the
+    /// manifest as one list item and read back as the very same namespace.
+    /// </summary>
+    public static bool IsNamespaceName(string? ns) => ns is not null && KubernetesNameShape.IsMatch(ns);
+
+    /// <summary>
+    /// Whether a cron is a plain cron expression or an @-macro, so that written inside the
+    /// schedule's quotes it is read back as itself and nothing more.
+    /// </summary>
+    public static bool IsScheduleCron(string? cron) =>
+        !string.IsNullOrWhiteSpace(cron) && cron.Length <= MaxCronLength && CronShape.IsMatch(cron);
+
     /// <summary>
     /// Builds a Velero Schedule manifest.
     ///
@@ -461,6 +511,38 @@ public class VeleroService(
         string name, string cron, int retentionDays,
         IReadOnlyList<string>? includedNamespaces, bool snapshotVolumes, string? storageLocation)
     {
+        // The name goes into the manifest exactly as it was given. Anything other than a name
+        // Kubernetes itself accepts could be read by YAML as a different name — quoted, cut short
+        // by a comment, or spilling onto a line of its own — and the schedule applied would then
+        // not be the one the person asked for, or the one the page checked before applying it.
+        if (!IsScheduleName(name))
+        {
+            throw new ArgumentException(ScheduleNameRule, nameof(name));
+        }
+
+        // The rest of what was typed is written the same way, so it is held to the same care. The
+        // cron sits inside quotes: one that closes them and starts new lines could add a whole
+        // second schedule — named like one that already exists — to what is applied.
+        if (!IsScheduleCron(cron))
+        {
+            throw new ArgumentException(ScheduleCronRule, nameof(cron));
+        }
+
+        // Each namespace becomes a list item of its own, and one carrying a line break could end
+        // the list and write anything after it. A blank entry is simply skipped, as before.
+        List<string> namespaces = [.. (includedNamespaces ?? []).Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim())];
+
+        if (namespaces.Any(ns => !IsNamespaceName(ns)))
+        {
+            throw new ArgumentException(NamespaceRule, nameof(includedNamespaces));
+        }
+
+        // The storage location is written bare after its key. Left out, Velero uses its default.
+        if (!string.IsNullOrWhiteSpace(storageLocation) && !KubernetesNameShape.IsMatch(storageLocation))
+        {
+            throw new ArgumentException(StorageLocationRule, nameof(storageLocation));
+        }
+
         System.Text.StringBuilder yaml = new();
         yaml.Append("apiVersion: velero.io/v1\n");
         yaml.Append("kind: Schedule\n");
@@ -485,13 +567,12 @@ public class VeleroService(
         // An omitted includedNamespaces means "everything" to Velero. Emitting an empty
         // list instead would be read as "nothing", producing a schedule that backs up
         // no resources at all while still looking configured.
-        List<string> namespaces = [.. (includedNamespaces ?? []).Where(n => !string.IsNullOrWhiteSpace(n))];
         if (namespaces.Count > 0)
         {
             yaml.Append("    includedNamespaces:\n");
             foreach (string ns in namespaces)
             {
-                yaml.Append($"      - {ns.Trim()}\n");
+                yaml.Append($"      - {ns}\n");
             }
         }
 
