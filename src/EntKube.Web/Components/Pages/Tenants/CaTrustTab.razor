@@ -225,6 +225,10 @@ else
     [Parameter, EditorRequired] public Guid ClusterId { get; set; }
     [Parameter] public string ClusterName { get; set; } = "cluster";
 
+    // What this person may do in the tenant, handed down by the tenant page. The CA trust tab is
+    // the cluster's own: managing its trust bundles is running the cluster (Clusters: Edit).
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private bool loading = true;
     private string? loadError;
     private bool busy;
@@ -296,6 +300,13 @@ else
 
     private async Task CreateBundle()
     {
+        // A trust bundle hands public CA certificates (never keys) to the cluster's namespaces:
+        // configuration of the cluster's trust, not a new thing the cluster runs.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -328,6 +339,12 @@ else
 
     private async Task AddSource(Guid bundleId)
     {
+        // Adding a CA to a bundle widens what the cluster's workloads trust: the bundle's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -342,6 +359,12 @@ else
 
     private async Task RemoveSource(Guid sourceId)
     {
+        // Taking a CA out of a bundle is the same configuration, in the other direction.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -354,6 +377,12 @@ else
 
     private async Task ApplyBundle(Guid bundleId)
     {
+        // Applying writes the trust-manager Bundle to the cluster: a sync of what is already decided.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -369,6 +398,13 @@ else
 
     private async Task DeleteBundle(Guid bundleId)
     {
+        // A bundle holds only public certificates and is built again from them in a moment, so removing
+        // one is configuration too, not the loss of anything that cannot be had back.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {

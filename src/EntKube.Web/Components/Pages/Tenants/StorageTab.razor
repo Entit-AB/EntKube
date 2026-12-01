@@ -190,7 +190,7 @@
                                 }
                                 else if (registeringInstance != instance)
                                 {
-                                    <button class="btn btn-sm btn-outline-primary border-0 py-0 small"
+                                    <button class="btn btn-sm btn-outline-primary border-0 py-0 small" disabled="@(!CanManage)"
                                             @onclick="() => ShowRegisterForm(instance)">
                                         <i class="bi bi-plug me-1"></i>Register
                                     </button>
@@ -213,7 +213,7 @@
                     <span class="badge bg-info rounded-pill">@storageLinks.Count</span>
                 }
             </h5>
-            <button class="btn btn-sm btn-primary" @onclick="ShowAddForm">
+            <button class="btn btn-sm btn-primary" @onclick="ShowAddForm" disabled="@(!CanManage)">
                 <i class="bi bi-plus-lg me-1"></i>Add Storage Link
             </button>
         </div>
@@ -255,7 +255,7 @@
                                         {
                                             <button class="btn btn-sm btn-outline-warning border-0 py-0"
                                                     @onclick='() => pendingConfirm = new PendingConfirm($"Rotate EC2 credentials for \"{link.Name}\"? The current access/secret keys will be permanently invalidated and any consumer still using them will break.", "Rotate", () => RotateCredentials(link.Id))'
-                                                    disabled="@rotatingLinkId.HasValue"
+                                                    disabled="@(rotatingLinkId.HasValue || !CanEdit)"
                                                     title="Rotate EC2 credentials"
                                                     aria-label="@($"Rotate EC2 credentials for {link.Name}")">
                                                 @if (rotatingLinkId == link.Id)
@@ -298,7 +298,7 @@
                                             }
                                             <button class="btn btn-sm btn-outline-danger border-0 py-0"
                                                     @onclick='() => pendingConfirm = new PendingConfirm($"Delete the Cleura S3 bucket and storage link \"{link.Name}\"? This permanently deletes the bucket \"{link.BucketName}\" and ALL objects it contains. This cannot be undone.", "Delete bucket", () => DeleteCleuraS3Bucket(link.Id))'
-                                                    disabled="@deletingLinkId.HasValue"
+                                                    disabled="@(deletingLinkId.HasValue || !CanManage)"
                                                     title="Delete bucket and storage link"
                                                     aria-label="@($"Delete Cleura S3 bucket and storage link {link.Name}")">
                                                 @if (deletingLinkId == link.Id)
@@ -345,6 +345,7 @@
                                             }
                                             <button class="btn btn-sm btn-outline-danger border-0 py-0"
                                                     @onclick='() => pendingConfirm = new PendingConfirm($"Remove the MinIO storage link \"{link.Name}\"? This unregisters it from EntKube (the bucket itself is not deleted).", "Remove", () => DeleteLink(link.Id))'
+                                                    disabled="@(!CanManage)"
                                                     title="Remove registration"
                                                     aria-label="@($"Remove MinIO registration {link.Name}")">
                                                 <i class="bi bi-trash"></i>
@@ -363,6 +364,7 @@
                                             }
                                             <button class="btn btn-sm btn-outline-danger border-0 py-0"
                                                     @onclick='() => pendingConfirm = new PendingConfirm($"Delete the storage link \"{link.Name}\"? This unregisters it from EntKube (the underlying bucket/container is not deleted).", "Delete", () => DeleteLink(link.Id))'
+                                                    disabled="@(!CanManage)"
                                                     title="Delete"
                                                     aria-label="@($"Delete storage link {link.Name}")">
                                                 <i class="bi bi-trash"></i>
@@ -762,6 +764,18 @@
     // classic tenant-wide behaviour is unchanged (show/allow everything).
     [Parameter] public Guid? EnvironmentId { get; set; }
 
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page and on to the bucket
+    /// browser. Every handler that changes something asks it first; the buttons a role cannot use
+    /// are disabled as a courtesy.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this page asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Storage, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Storage, AccessLevel.Manage) ?? false;
+
     // Cluster ids belonging to the scoped environment; used to filter
     // cluster-tied MinIO instances. Populated only when EnvironmentId is set.
     private HashSet<Guid> _envClusterIds = [];
@@ -953,6 +967,14 @@
 
     private async Task SaveLink()
     {
+        // A storage link is the top-level thing of the Storage permission. Saving the form provisions a
+        // Cleura or CubeFS bucket, or registers an AWS or Azure one with its keys, so it takes the
+        // permission's top level whichever provider it is.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(formName))
         {
             return;
@@ -1046,6 +1068,13 @@
 
     private async Task DeleteLink(Guid linkId)
     {
+        // Removing a storage link takes a top-level thing of the permission away, even though the bucket
+        // itself is kept.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await StorageService.DeleteStorageLinkAsync(TenantId, linkId);
@@ -1062,6 +1091,13 @@
 
     private async Task RotateCredentials(Guid linkId)
     {
+        // Rotating a link's keys changes how an existing bucket is reached; the old keys stop working, but
+        // nothing is lost. Day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         rotatingLinkId = linkId;
         StateHasChanged();
 
@@ -1086,6 +1122,12 @@
 
     private async Task DeleteCleuraS3Bucket(Guid linkId)
     {
+        // Deleting the bucket destroys every object in it along with the link, and none of it comes back.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deletingLinkId = linkId;
         deleteError = null;
         StateHasChanged();
@@ -1209,6 +1251,12 @@
 
     private async Task SaveCors()
     {
+        // CORS rules are bucket configuration: changing them is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (managedLink is null)
         {
             return;
@@ -1259,6 +1307,12 @@
 
     private async Task RemoveCors()
     {
+        // Removing the CORS rules is bucket configuration, the same as changing them.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (managedLink is null)
         {
             return;
@@ -1310,6 +1364,12 @@
 
     private async Task SavePolicy()
     {
+        // A bucket policy is bucket configuration: changing it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (managedLink is null)
         {
             return;
@@ -1338,6 +1398,12 @@
 
     private async Task RemovePolicy()
     {
+        // Removing the bucket policy is bucket configuration, the same as changing it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (managedLink is null)
         {
             return;
@@ -1386,6 +1452,13 @@
 
     private async Task RegisterMinioTenant(MinioBucketInfo instance)
     {
+        // Registering a MinIO instance creates a new storage link, a top-level thing of the permission,
+        // and stores its keys.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(regFormName) || string.IsNullOrWhiteSpace(regFormEndpoint)
             || string.IsNullOrWhiteSpace(regFormAccessKey) || string.IsNullOrWhiteSpace(regFormSecretKey))
         {

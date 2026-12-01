@@ -719,6 +719,9 @@
     /// </summary>
     [Parameter] public string? ActorName { get; set; }
 
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private string? resolvedActor;
 
     private string Actor => ActorName ?? resolvedActor ?? EntKube.Web.Services.CurrentActor.Unattributed;
@@ -1036,6 +1039,13 @@
 
     private async Task SaveSectionAsync()
     {
+        // The written sections are answers in the tenant's knowledge base, listed under this
+        // app. Writing or changing one is editing the knowledge base.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.KnowledgeBase, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (editing is null || string.IsNullOrWhiteSpace(editing.Title))
         {
             Toasts.Error("A title is needed.");
@@ -1070,6 +1080,12 @@
 
     private async Task MarkReviewedAsync(Guid answerId)
     {
+        // Confirming an answer is still true stamps it: the same.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.KnowledgeBase, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await KnowledgeBase.MarkReviewedAsync(TenantId, answerId, Actor, DateTime.UtcNow);
         Toasts.Success("Confirmed as still true.");
         await LoadAsync();
@@ -1077,6 +1093,12 @@
 
     private async Task RestoreAsync(KbAnswerRevision revision)
     {
+        // Restoring an earlier version keeps what it said until now in the history: the same.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.KnowledgeBase, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (Selected is null)
         {
             return;
@@ -1092,6 +1114,12 @@
 
     private async Task DeleteSectionAsync()
     {
+        // Deleting an answer takes it out of the knowledge base: its top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.KnowledgeBase, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (pendingDeleteSectionId is Guid id)
         {
             await KnowledgeBase.DeleteAnswerAsync(TenantId, id);
@@ -1122,6 +1150,12 @@
 
     private async Task SaveProfileAsync()
     {
+        // The app's classification is recorded about the app itself: Apps: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         profile.TenantId = TenantId;
         profile.AppId = App.Id;
         profile.UpdatedBy = Actor;
@@ -1136,6 +1170,12 @@
 
     private async Task SaveDependencyAsync()
     {
+        // A service the app depends on is recorded about the app: Apps: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (newDependency is null || string.IsNullOrWhiteSpace(newDependency.Name))
         {
             Toasts.Error("A name is needed.");
@@ -1149,6 +1189,12 @@
 
     private async Task DeleteDependencyAsync(Guid id)
     {
+        // Removing that record: the same.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Knowledge.DeleteDependencyAsync(TenantId, id);
         await LoadAsync();
     }
@@ -1158,6 +1204,12 @@
 
     private async Task SaveNoticeAsync()
     {
+        // An end-of-life notice is recorded about the app: Apps: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (newNotice is null || string.IsNullOrWhiteSpace(newNotice.Component))
         {
             Toasts.Error("Name the component.");
@@ -1171,6 +1223,13 @@
 
     private async Task RecordNoticeAsync(EndOfLifeNotice notice)
     {
+        // Stamping that notice was given starts the contract's clock: the same. Asked before
+        // the notice on screen is stamped, so a refusal leaves it as it was.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         notice.NoticeGivenAt = DateTime.UtcNow;
         notice.NoticeGivenBy = Actor;
         await Knowledge.SaveEndOfLifeAsync(TenantId, notice);
@@ -1180,6 +1239,12 @@
 
     private async Task RecordUpgradedAsync(EndOfLifeNotice notice)
     {
+        // Stamping that the component was upgraded: the same, and asked first for the same reason.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         notice.UpgradedAt = DateTime.UtcNow;
         await Knowledge.SaveEndOfLifeAsync(TenantId, notice);
         await LoadAsync();

@@ -506,6 +506,13 @@ public class ElasticsearchService(
 
         ElasticsearchCluster before = Clone(cluster);
         CopyTopology(from: edited, to: cluster);
+
+        // An edit resizes the cluster; it does not move it to another version. That is the upgrade's
+        // job alone (UpgradeAsync), which plans the jump, refuses the ones Elasticsearch cannot take
+        // and is asked for at a higher level than an edit. So whatever version the edit carries, the
+        // cluster keeps the one it runs.
+        cluster.Version = before.Version;
+
         ValidateTopology(cluster);
 
         if (!acknowledgeCapacity)

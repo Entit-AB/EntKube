@@ -37,6 +37,11 @@ public sealed class ScrapeMonitorsPanelRenderTests : BunitContext
     public ScrapeMonitorsPanelRenderTests()
     {
         Services.AddSingleton(monitors.Object);
+
+        // The panel asks for Monitoring: Edit before it applies (ClusterPageGuardRenderTests holds
+        // that); these tests are about what it shows, so the person may do everything.
+        Services.AddSingleton(new ToastService());
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
     }
 
     // ──────── Plans ────────
@@ -495,6 +500,10 @@ public sealed class ClusterMonitoringMonitorsPanelTests : BunitContext, IDisposa
             new PromQueryCache(),
             NullLogger<PrometheusService>.Instance));
         Services.AddSingleton(monitors.Object);
+
+        // This is about what the page shows someone who may act on it, so they may do everything.
+        Services.AddSingleton(new ToastService());
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
     }
 
     public new void Dispose()

@@ -21,7 +21,7 @@
 
     @if (_mode == "visual")
     {
-        <button class="btn btn-sm btn-primary" @onclick="SaveVisual" disabled="@_saving">
+        <button class="btn btn-sm btn-primary" @onclick="SaveVisual" disabled="@(_saving || !MayEdit)">
             @if (_saving) { <span class="spinner-border spinner-border-sm me-1"></span> }
             <i class="bi bi-floppy me-1"></i>Save &amp; Deploy
         </button>
@@ -51,7 +51,7 @@
                 </button>
             }
         </div>
-        <button class="btn btn-sm btn-primary" @onclick="SaveRawCss" disabled="@_saving">
+        <button class="btn btn-sm btn-primary" @onclick="SaveRawCss" disabled="@(_saving || !MayEdit)">
             @if (_saving) { <span class="spinner-border spinner-border-sm me-1"></span> }
             <i class="bi bi-floppy me-1"></i>Save CSS
         </button>
@@ -843,7 +843,7 @@ else
                         bool busy = _realmBusy.Contains(realm.Id);
                         <button class="btn btn-sm @(assigned ? "btn-success" : "btn-outline-secondary")"
                                 @onclick="() => ToggleRealmAssignment(realm)"
-                                disabled="@busy"
+                                disabled="@(busy || !MayEdit)"
                                 title="@(assigned ? "Click to detach this theme from the realm" : "Click to apply this theme to the realm")">
                             @if (busy)
                             {
@@ -877,6 +877,12 @@ else
     [Parameter, EditorRequired] public Guid ComponentId { get; set; }
     [Parameter, EditorRequired] public KeycloakTheme Theme { get; set; } = null!;
     [Parameter] public bool IsManagedKeycloak { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down through the Identity tab.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the buttons that save are offered at all. Only a courtesy: each handler asks again.
+    private bool MayEdit => Permissions?.Allows(TenantFeature.Keycloak, AccessLevel.Edit) ?? false;
 
     private string _previewId => $"kc-preview-{Theme.Id:N}";
 
@@ -1124,8 +1130,17 @@ else
 
     // ── Saving ────────────────────────────────────────────────────────────────
 
+    // A theme is configuration of an existing Keycloak instance. Saving it — its variables, its raw
+    // CSS, its images — and attaching it to a realm all change that instance (and redeploy the theme
+    // to a managed one), so each asks for Keycloak: Edit before anything is stored. Trying a theme
+    // out in the preview changes nothing and is open to anyone who can see it.
     private async Task SaveVisual()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _saving = true;
         _saveSuccess = false;
         _saveDeployed = false;
@@ -1158,6 +1173,11 @@ else
 
     private async Task SaveRawCss()
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _saving = true;
         _saveSuccess = false;
         _saveDeployed = false;
@@ -1185,6 +1205,11 @@ else
 
     private async Task ToggleRealmAssignment(KeycloakRealm realm)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (_realmBusy.Contains(realm.Id)) return;
         _realmBusy.Add(realm.Id);
         _realmError = null;
@@ -1209,6 +1234,11 @@ else
 
     private async Task HandleUpload(InputFileChangeEventArgs e)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _uploadError = null;
         _uploading = true;
         try
@@ -1239,8 +1269,14 @@ else
         }
     }
 
+    // An uploaded image can be uploaded again, so removing one is the same level as adding it.
     private async Task DeleteResource(string filename)
     {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KeycloakService.DeleteThemeResourceAsync(TenantId, ComponentId, Theme.Id, filename);

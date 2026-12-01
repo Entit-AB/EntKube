@@ -253,7 +253,7 @@
                 }
                 else if (step == Step.RegisterExisting)
                 {
-                    <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="RegisterExisting">
+                    <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="RegisterExistingClusterAsync">
                         @if (busy) { <span class="spinner-border spinner-border-sm me-1"></span> }
                         Register cluster
                     </button>
@@ -267,6 +267,9 @@
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
     [Parameter] public string? TenantSlug { get; set; }
     [Parameter] public Guid? InitialEnvironmentId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private enum Mode { Provision, Register }
     private enum Step { Target, Cloud, Sizing, Baseline, Review, RegisterExisting, Done }
@@ -385,6 +388,13 @@
 
     private async Task Launch()
     {
+        // Provisioning a cluster brings one into being on OpenStack, so it takes the top level of
+        // Clusters. The section already asks the same; a page left open is asked again here.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         busy = true;
         try
@@ -401,8 +411,14 @@
         catch (Exception ex) { error = $"Could not start provisioning: {ex.Message}"; busy = false; }
     }
 
-    private async Task RegisterExisting()
+    private async Task RegisterExistingClusterAsync()
     {
+        // Registering a cluster that already runs brings it into EntKube: the same top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         if (string.IsNullOrWhiteSpace(regName)) { error = "Cluster name is required."; return; }
         if (environmentId == Guid.Empty) { error = "Select an environment."; return; }

@@ -604,6 +604,10 @@ else
 
     [Parameter, EditorRequired] public Guid ClusterId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. Nodes are the
+    // cluster's own, so every change here is the Clusters permission's.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<ClusterServer> UnlinkedServers => servers
         .Where(s => string.IsNullOrEmpty(s.NodeName) || !nodes.Any(n => n.Name == s.NodeName))
         .ToList();
@@ -782,6 +786,12 @@ else
 
     private async Task CordonAsync(string nodeName)
     {
+        // Cordoning stops new pods landing on a node: day-to-day operation, undone by uncordoning.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await RunNodeActionAsync(nodeName, "Cordoning…", async () =>
         {
             string? user = await GetCurrentUserAsync();
@@ -791,6 +801,12 @@ else
 
     private async Task UncordonAsync(string nodeName)
     {
+        // Uncordoning lets pods land on the node again: the same operation, the other way.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await RunNodeActionAsync(nodeName, "Uncordoning…", async () =>
         {
             string? user = await GetCurrentUserAsync();
@@ -800,6 +816,13 @@ else
 
     private async Task DrainConfirmedAsync(string nodeName)
     {
+        // Draining evicts every pod from a node. It is disruptive, but the pods are rescheduled and the
+        // node comes back by uncordoning it: operation of the cluster, not taking anything away.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await RunNodeActionAsync(nodeName, "Draining…", async () =>
         {
             string? user = await GetCurrentUserAsync();
@@ -844,6 +867,12 @@ else
 
     private async Task SetLabelAsync(string nodeName)
     {
+        // A node label is the node's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(newLabelKey)) return;
         string? user = await GetCurrentUserAsync();
         string? value = string.IsNullOrWhiteSpace(newLabelValue) ? null : newLabelValue.Trim();
@@ -867,6 +896,12 @@ else
 
     private async Task AddTaintAsync(string nodeName, List<NodeTaintInfo> existing)
     {
+        // A taint is the node's configuration too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(newTaintKey)) return;
         string? user = await GetCurrentUserAsync();
 
@@ -894,6 +929,12 @@ else
 
     private async Task RemoveTaintAsync(string nodeName, List<NodeTaintInfo> existing, NodeTaintInfo remove)
     {
+        // The same configuration, in the other direction.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         string? user = await GetCurrentUserAsync();
         List<NodeTaintInfo> updated = existing
             .Where(t => !(t.Key == remove.Key && t.Effect == remove.Effect))
@@ -937,6 +978,13 @@ else
 
     private async Task SaveServerAsync(ClusterServer server)
     {
+        // A server record is the inventory EntKube keeps about a node: adding or changing one is keeping
+        // the cluster's records.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await NodeService.SaveServerAsync(TenantId, server);
         editingServer = null;
         showAddUnlinked = false;
@@ -951,6 +999,13 @@ else
 
     private async Task DeleteServerAsync(Guid serverId, string name)
     {
+        // Removing a server record takes it away, with everything written about how to reach the
+        // machine. Taking a thing away is the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await NodeService.DeleteServerAsync(TenantId, serverId);

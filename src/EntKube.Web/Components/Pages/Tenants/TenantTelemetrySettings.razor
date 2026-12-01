@@ -61,6 +61,10 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private bool loading = true;
     private bool saving;
     private List<StorageLink> links = [];
@@ -82,6 +86,13 @@
 
     private async Task SaveAsync()
     {
+        // Where telemetry is stored decides where the tenant's data lives from now on, and what
+        // was written before stays behind in the old store: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         saving = true;
         try
         {

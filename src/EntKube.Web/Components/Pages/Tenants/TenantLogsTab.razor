@@ -57,7 +57,18 @@
             <label class="form-label small mb-1">Ingest URL</label>
             <input class="form-control form-control-sm mb-2 font-monospace" readonly value="@IngestUrl" />
             <label class="form-label small mb-1">Ingest token (unique to this cluster)</label>
-            <input class="form-control form-control-sm font-monospace" readonly value="@IngestToken" />
+            @if (MaySeeIngestToken)
+            {
+                <input class="form-control form-control-sm font-monospace" readonly value="@IngestToken" />
+            }
+            else
+            {
+                <div class="small text-muted" data-withheld="ingest-token">
+                    <span class="bi bi-lock me-1"></span>
+                    The token lets anything holding it send telemetry as this cluster, so it is shown only to
+                    roles holding @(PermissionCatalog.Describe(TenantFeature.Secrets).Label): View.
+                </div>
+            }
             @if (string.IsNullOrWhiteSpace(Config["Telemetry:PublicIngestUrl"]))
             {
                 <div class="small text-warning mt-2">
@@ -93,6 +104,10 @@ else
 
 @code {
     [Parameter] public required Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. This tab writes
+    // nothing; it decides who is shown the cluster's ingest token.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private List<ClusterOption> clusterOptions = [];
     private ClusterOption? selectedCluster;
@@ -151,7 +166,13 @@ else
         }
     }
 
-    private string IngestToken => string.IsNullOrEmpty(selectedClusterId)
+    // The ingest token is a bearer credential: whoever holds it can push logs, traces and metrics
+    // into the tenant as this cluster. Seeing the logs section does not make someone a keeper of
+    // credentials, so the token is shown only to a role that may see secrets — and it is never
+    // even minted for anyone else, so it cannot reach the page by another path.
+    private bool MaySeeIngestToken => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.View) ?? false;
+
+    private string IngestToken => string.IsNullOrEmpty(selectedClusterId) || !MaySeeIngestToken
         ? ""
         : IngestTokens.Mint(Guid.Parse(selectedClusterId), TenantId);
 }

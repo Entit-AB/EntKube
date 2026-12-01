@@ -2,6 +2,7 @@
 @using EntKube.Web.Services
 @inject HarborService HarborService
 @inject TenantService TenantService
+@inject ToastService Toasts
 
 <LoadingPanel Loading="@loading" LoadingText="Scanning for Harbor instances…">
 @if (selectedProject is not null && selectedHarbor is not null)
@@ -155,7 +156,7 @@
     {
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(webhooks?.Count ?? 0) webhooks</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => showCreateWebhook = !showCreateWebhook">
+            <button class="btn btn-sm btn-primary" @onclick="() => showCreateWebhook = !showCreateWebhook" disabled="@(!CanEdit)">
                 <i class="bi bi-bell me-1"></i>New Webhook
             </button>
         </div>
@@ -352,7 +353,7 @@ else if (selectedHarbor is not null)
         {
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <span class="text-muted small">@(projects?.Count ?? 0) projects</span>
-                <button class="btn btn-sm btn-primary" @onclick="() => showCreateProject = !showCreateProject">
+                <button class="btn btn-sm btn-primary" @onclick="() => showCreateProject = !showCreateProject" disabled="@(!CanEdit)">
                     <i class="bi bi-plus-circle me-1"></i>New Project
                 </button>
             </div>
@@ -501,7 +502,7 @@ else if (selectedHarbor is not null)
                                                 <i class="bi bi-people me-1"></i>Link to app
                                             </button>
                                         }
-                                        <button class="btn btn-sm btn-outline-danger"
+                                        <button class="btn btn-sm btn-outline-danger" disabled="@(!CanManage)"
                                                 @onclick="() => confirmDeleteProject = project.Name"
                                                 title="Delete project" aria-label="Delete project">
                                             <i class="bi bi-trash"></i>
@@ -556,7 +557,7 @@ else if (selectedHarbor is not null)
                     <span class="text-muted small">@(registries?.Count ?? 0) remote registries</span>
                     <div class="text-muted small">Add remote registries to use as proxy caches when creating projects.</div>
                 </div>
-                <button class="btn btn-sm btn-primary" @onclick="() => showCreateRegistry = !showCreateRegistry">
+                <button class="btn btn-sm btn-primary" @onclick="() => showCreateRegistry = !showCreateRegistry" disabled="@(!CanEdit)">
                     <i class="bi bi-plus-circle me-1"></i>Add Registry
                 </button>
             </div>
@@ -733,7 +734,7 @@ else if (selectedHarbor is not null)
         {
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <span class="text-muted small">@(replications?.Count ?? 0) replication policies</span>
-                <button class="btn btn-sm btn-primary" @onclick="() => showCreateReplication = !showCreateReplication">
+                <button class="btn btn-sm btn-primary" @onclick="() => showCreateReplication = !showCreateReplication" disabled="@(!CanEdit)">
                     <i class="bi bi-plus-circle me-1"></i>New Policy
                 </button>
             </div>
@@ -918,7 +919,7 @@ else if (selectedHarbor is not null)
         {
             <div class="d-flex justify-content-between align-items-center mb-3">
                 <span class="text-muted small">@(robots?.Count ?? 0) robot accounts</span>
-                <button class="btn btn-sm btn-primary" @onclick="() => showCreateRobot = !showCreateRobot">
+                <button class="btn btn-sm btn-primary" @onclick="() => showCreateRobot = !showCreateRobot" disabled="@(!CanEdit)">
                     <i class="bi bi-robot me-1"></i>New Robot
                 </button>
             </div>
@@ -1260,6 +1261,17 @@ else
     /// When null the tab behaves exactly as before (all tenant Harbor instances).
     /// </summary>
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page. Every handler that
+    /// changes something in Harbor asks it first, and says so in a toast when it may not.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this page asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.ContainerRegistry, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.ContainerRegistry, AccessLevel.Manage) ?? false;
 
     private static readonly (string Id, string Label)[] InstanceTabs =
     [
@@ -1673,6 +1685,13 @@ else
 
     private async Task CreateProject()
     {
+        // A project is a namespace for images inside an existing Harbor, the way a queue lives inside a
+        // broker: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || string.IsNullOrWhiteSpace(newProjectName)) return;
         savingProject = true;
         projectError = null;
@@ -1702,6 +1721,13 @@ else
 
     private async Task DeleteProject(string projectName)
     {
+        // Deleting a project deletes every image in it, and none of them come back, so it takes the
+        // permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null) return;
         confirmDeleteProject = null;
         projectError = null;
@@ -1746,6 +1772,13 @@ else
 
     private async Task CreateRegistry()
     {
+        // A registry endpoint (a replication source or target, with its access keys) is configuration of
+        // an existing Harbor: day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || string.IsNullOrWhiteSpace(newRegistryName)) return;
         savingRegistry = true;
         registryError = null;
@@ -1774,6 +1807,12 @@ else
 
     private async Task DeleteRegistry(long registryId)
     {
+        // Removing an endpoint deletes no images, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null) return;
         confirmDeleteRegistry = null;
         registryListError = null;
@@ -1808,6 +1847,12 @@ else
 
     private async Task CreateReplication()
     {
+        // A replication rule is configuration of an existing Harbor: day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || string.IsNullOrWhiteSpace(newReplicationName)) return;
         savingReplication = true;
         replicationError = null;
@@ -1841,6 +1886,12 @@ else
 
     private async Task DeleteReplication(long policyId)
     {
+        // Removing a replication rule deletes no images, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null) return;
         confirmDeleteReplication = null;
         replicationListError = null;
@@ -1855,6 +1906,12 @@ else
 
     private async Task TriggerReplication(long policyId)
     {
+        // Starting a replication now runs a job, which is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null) return;
         triggeringReplicationId = policyId;
         triggerResults.Remove(policyId);
@@ -1878,6 +1935,12 @@ else
 
     private async Task CreateWebhook()
     {
+        // A webhook is configuration of a project: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || selectedProject is null) return;
         if (string.IsNullOrWhiteSpace(newWebhookName) || string.IsNullOrWhiteSpace(newWebhookUrl)) return;
 
@@ -1913,6 +1976,12 @@ else
 
     private async Task DeleteWebhook(long webhookId)
     {
+        // Removing a webhook is configuration of a project, like adding one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || selectedProject is null) return;
         confirmDeleteWebhook = null;
         webhookListError = null;
@@ -1928,6 +1997,14 @@ else
 
     private async Task CreateRobot()
     {
+        // A robot account is a push or pull credential inside an existing Harbor: creating one is day-to-
+        // day work. Its secret is shown once, to the person who just created it, so this level is all it
+        // takes to see it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || string.IsNullOrWhiteSpace(newRobotName)) return;
         savingRobot = true;
         robotError = null;
@@ -1958,6 +2035,12 @@ else
 
     private async Task DeleteRobot(long robotId)
     {
+        // Revoking a robot account takes a credential away, not images, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null) return;
         confirmDeleteRobot = null;
         robotListError = null;
@@ -1980,6 +2063,13 @@ else
 
     private async Task LinkProjectToApp(string projectName)
     {
+        // Linking a project to an app shows it to that app's customer in the portal: a change to who sees
+        // an existing project, which is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null || portalLinkAppId == Guid.Empty) return;
         savingPortalLink = true;
         portalLinkError = null;
@@ -1996,6 +2086,12 @@ else
 
     private async Task UnlinkProject(Guid projectId)
     {
+        // Unlinking a project hides it from the app's customer again, the same level as linking it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedHarbor?.Config is null) return;
         try
         {

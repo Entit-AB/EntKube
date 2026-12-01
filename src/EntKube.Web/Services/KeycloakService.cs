@@ -4447,11 +4447,62 @@ public class KeycloakService(
         };
     }
 
+    /// <summary>
+    /// What Keycloak sends in place of a stored secret, and what the Identity tab shows in place of
+    /// a realm's mail password to somebody who may not see secrets.
+    /// </summary>
+    public const string SecretMask = "**********";
+
     public async Task UpdateRealmSettingsAsync(
         Guid tenantId, Guid realmId, KeycloakRealmSettings settings, CancellationToken ct = default)
     {
         (KeycloakRealm realm, string token) = await LoadRealmAndTokenAsync(tenantId, realmId, ct);
         HttpClient http = CreateHttpClient();
+
+        // Somebody who may not see secrets was shown the mask in place of the mail server's
+        // password, and the form hands it back unchanged. A current Keycloak reads its mask as
+        // "keep the password you have", but an older or external one stores what it is sent: the
+        // real password would become ten asterisks. So the password Keycloak holds is read again
+        // here and sent back in the mask's place. It is never handed to the page, and leaving the
+        // password out instead is no safer — a mail server sent without one may lose it.
+        string smtpPassword = settings.SmtpPassword;
+
+        if (settings.SmtpAuth && smtpPassword == SecretMask)
+        {
+            // The stored password belongs to one mail server and one account on it. Whoever may
+            // change the realm but not see secrets could otherwise point the realm at a server of
+            // their own, leave the mask, and Keycloak would sign in there with the real password
+            // on the very next mail — a current Keycloak too, since it keeps the password it has.
+            // So the password is kept only for the server and user it was stored with, retyped
+            // in another case or with a stray space counting as the same. Moving it anywhere else
+            // takes somebody who knows the password and types it in again.
+            StoredSmtpServer stored = await StoredSmtpServerAsync(http, realm, token, ct);
+
+            bool sameServer = string.Equals(settings.SmtpHost.Trim(), stored.Host.Trim(), StringComparison.OrdinalIgnoreCase);
+            bool sameUser = string.Equals(settings.SmtpUser.Trim(), stored.User.Trim(), StringComparison.Ordinal);
+
+            if (!sameServer || !sameUser)
+            {
+                throw new InvalidOperationException("Changing the mail server or its user needs its password entered again.");
+            }
+
+            // The same server and user can still be reached another way. With SSL and STARTTLS
+            // both turned off where the stored server had either, the password would cross the
+            // network in plain text on the next mail, readable by anybody in between. And another
+            // port is not necessarily the same mail server — anything can listen there. Either
+            // way the stored password stays where it is until somebody who knows it types it in.
+            bool storedEncrypted = stored.Ssl || stored.StartTls;
+            bool submittedEncrypted = settings.SmtpSsl || settings.SmtpStarttls;
+            bool encryptionDropped = storedEncrypted && !submittedEncrypted;
+            bool samePort = string.Equals(settings.SmtpPort.Trim(), stored.Port.Trim(), StringComparison.Ordinal);
+
+            if (encryptionDropped || !samePort)
+            {
+                throw new InvalidOperationException("Changing how the mail server is reached needs its password entered again.");
+            }
+
+            smtpPassword = stored.Password;
+        }
 
         object smtpServer = string.IsNullOrWhiteSpace(settings.SmtpHost)
             ? new { }
@@ -4462,7 +4513,7 @@ public class KeycloakService(
                     port = settings.SmtpPort,
                     from = settings.SmtpFrom,
                     user = settings.SmtpUser,
-                    password = settings.SmtpPassword,
+                    password = smtpPassword,
                     ssl = settings.SmtpSsl ? "true" : "false",
                     starttls = settings.SmtpStarttls ? "true" : "false",
                     auth = "true"
@@ -4507,6 +4558,51 @@ public class KeycloakService(
         }, ct);
 
         resp.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
+    /// The mail server a realm holds now: its host and port, whether it is reached over SSL or
+    /// STARTTLS, the user Keycloak signs in as, and the password as Keycloak returns it — the
+    /// password itself from an older or external Keycloak, the mask from a current one (which
+    /// takes it back as "keep"). The texts are empty and the switches off when the realm has none.
+    /// </summary>
+    private sealed record StoredSmtpServer(string Host, string Port, bool Ssl, bool StartTls, string User, string Password);
+
+    /// <summary>
+    /// Reads the mail server the realm holds now, so a save can tell whether the password it
+    /// stands in for still belongs to the server and user the form names.
+    /// </summary>
+    private static async Task<StoredSmtpServer> StoredSmtpServerAsync(
+        HttpClient http, KeycloakRealm realm, string token, CancellationToken ct)
+    {
+        HttpResponseMessage resp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get,
+            $"{realm.ComponentConfig.AdminUrl}/admin/realms/{realm.RealmName}")
+        {
+            Headers = { Authorization = new AuthenticationHeaderValue("Bearer", token) }
+        }, ct);
+
+        resp.EnsureSuccessStatusCode();
+
+        using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+
+        // A realm that never had a mail server has no smtpServer at all, or an empty one: then
+        // nothing is stored, and any server the form names is a new one.
+        //
+        // Keycloak hands the port and both switches back as text ("465", "true"). A port it does
+        // not return is read as the settings form reads it, 465, so saving the form untouched is
+        // never taken for a move to another port.
+        if (doc.RootElement.TryGetProperty("smtpServer", out JsonElement smtp) && smtp.ValueKind == JsonValueKind.Object)
+        {
+            return new StoredSmtpServer(
+                Host: smtp.GetStringOrDefault("host") ?? "",
+                Port: smtp.GetStringOrDefault("port") ?? "465",
+                Ssl: smtp.GetStringOrDefault("ssl") == "true",
+                StartTls: smtp.GetStringOrDefault("starttls") == "true",
+                User: smtp.GetStringOrDefault("user") ?? "",
+                Password: smtp.GetStringOrDefault("password") ?? "");
+        }
+
+        return new StoredSmtpServer(Host: "", Port: "465", Ssl: false, StartTls: false, User: "", Password: "");
     }
 }
 

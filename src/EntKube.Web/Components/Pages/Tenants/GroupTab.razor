@@ -2,6 +2,7 @@
 @using EntKube.Web.Services
 @using Microsoft.EntityFrameworkCore
 @inject TenantService TenantService
+@inject ToastService Toasts
 
 <div class="d-flex align-items-center mb-2">
     <i class="bi bi-diagram-3 fs-4 me-2 text-primary"></i>
@@ -88,6 +89,10 @@ else if (groups is not null)
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<Group>? groups;
     private string newName = "";
     private string? errorMessage;
@@ -105,6 +110,12 @@ else if (groups is not null)
 
     private async Task Create()
     {
+        // A group is the top-level thing of its permission: bringing one into being.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Groups, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
 
         try
@@ -121,7 +132,15 @@ else if (groups is not null)
 
     private async Task Delete(Guid id)
     {
+        // The confirmation closes whatever happens next.
         confirmDeleteId = null;
+
+        // Deleting a group takes it away with its memberships: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Groups, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await TenantService.DeleteGroupAsync(TenantId, id);
         await Load();
     }

@@ -180,6 +180,11 @@
 @code {
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. The anchors are the
+    // tenant's (any app route can require one for mTLS), so they are Governance's, whichever
+    // cluster's CA trust tab shows them.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private bool loading = true;
     private bool busy;
     private List<ClientCaBundle> anchors = [];
@@ -226,6 +231,13 @@
 
     private async Task AddAnchor()
     {
+        // A trust anchor is a top-level piece of the tenant's mTLS: it decides which clients a gateway
+        // port lets in. Bringing one into being takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -243,6 +255,12 @@
 
     private async Task AddCertificate(Guid anchorId)
     {
+        // Adding a CA to an anchor that exists is that anchor's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -257,6 +275,12 @@
 
     private async Task RemoveCertificate(Guid certificateId)
     {
+        // Taking a CA out of an anchor is the same configuration, in the other direction.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {
@@ -270,6 +294,13 @@
 
     private async Task DeleteAnchor(Guid anchorId)
     {
+        // Removing an anchor takes it away: every route that relied on it loses its client
+        // authentication at once. That is the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         busy = true;
         try
         {

@@ -49,7 +49,7 @@
             <i class="bi bi-search text-primary"></i>Elasticsearch clusters
             <span class="badge bg-secondary rounded-pill">@clusters.Count</span>
             <button class="btn btn-sm btn-secondary ms-auto" @onclick="ShowCreateForm"
-                    disabled="@(form is not null || operatorStatus?.OperatorAvailable != true)">
+                    disabled="@(form is not null || operatorStatus?.OperatorAvailable != true || !CanManage)">
                 <i class="bi bi-plus-lg me-1"></i>Create cluster
             </button>
         </h5>
@@ -88,7 +88,11 @@
                         </div>
                         <div class="col-md-2">
                             <label class="form-label small">Stack version</label>
-                            <input class="form-control form-control-sm" @bind="form.Version" placeholder="9.5.0" />
+                            <input class="form-control form-control-sm" @bind="form.Version" disabled="@(editingId is not null)" placeholder="9.5.0" />
+                            @if (editingId is not null)
+                            {
+                                <div class="form-text small">Change it with Upgrade… in the cluster's Version section.</div>
+                            }
                         </div>
                     </div>
 
@@ -289,9 +293,12 @@
                             <dt class="col-sm-3">Credentials</dt>
                             <dd class="col-sm-9">
                                 user <code>elastic</code>, password in secret <code>@cluster.ElasticUserSecretName</code>
-                                <button class="btn btn-sm btn-link p-0 ms-2" @onclick="() => RevealPasswordAsync(cluster.Id)">
-                                    @(revealedPasswordFor == cluster.Id ? "Hide" : "Show")
-                                </button>
+                                @if (CanSeeSecrets)
+                                {
+                                    <button class="btn btn-sm btn-link p-0 ms-2" @onclick="() => RevealPasswordAsync(cluster.Id)">
+                                        @(revealedPasswordFor == cluster.Id ? "Hide" : "Show")
+                                    </button>
+                                }
                                 @if (revealedPasswordFor == cluster.Id)
                                 {
                                     <div><code>@(revealedPassword ?? "could not be read")</code></div>
@@ -1288,7 +1295,7 @@
                                                     }
                                                 </td>
                                                 <td class="text-nowrap">
-                                                    @if (u.KibanaAccess != ElasticsearchKibanaAccess.None)
+                                                    @if (u.KibanaAccess != ElasticsearchKibanaAccess.None && CanSeeSecrets)
                                                     {
                                                         <button class="btn btn-sm btn-outline-secondary border-0 py-0" title="Show password"
                                                                 aria-label="@($"Show the password for {u.Username}")"
@@ -1432,7 +1439,7 @@
                             {
                                 <div class="form-check mb-1">
                                     <input class="form-check-input" type="checkbox" id="indexMetrics"
-                                           checked="@cluster.MonitoringIndexMetrics" disabled="@monitoringBusy"
+                                           checked="@cluster.MonitoringIndexMetrics" disabled="@(monitoringBusy || !CanEdit)"
                                            @onchange="e => EnableMonitoringAsync(cluster, (bool)(e.Value ?? false))" />
                                     <label class="form-check-label small" for="indexMetrics">
                                         Per-index metrics
@@ -1560,7 +1567,7 @@
                                 <strong class="small"><i class="bi bi-arrow-up-circle me-1"></i>Version</strong>
                                 <span class="text-muted small ms-2">running @cluster.Version</span>
                                 <button class="btn btn-sm btn-outline-primary ms-auto py-0 px-2"
-                                        @onclick="() => ShowUpgradeForm(cluster)">
+                                        @onclick="() => ShowUpgradeForm(cluster)" disabled="@(!CanManage)">
                                     Upgrade…
                                 </button>
                             </div>
@@ -1624,10 +1631,10 @@
 
                         @* ── Actions ── *@
                         <div class="d-flex gap-2 border-top pt-3">
-                            <button class="btn btn-sm btn-outline-warning" @onclick="() => ShowEditForm(cluster)" disabled="@(form is not null)">
+                            <button class="btn btn-sm btn-outline-warning" @onclick="() => ShowEditForm(cluster)" disabled="@(form is not null || !CanEdit)">
                                 <i class="bi bi-pencil me-1"></i>Edit topology
                             </button>
-                            <button class="btn btn-sm btn-outline-danger ms-auto"
+                            <button class="btn btn-sm btn-outline-danger ms-auto" disabled="@(!CanManage)"
                                     @onclick='() => pendingConfirm = new PendingConfirm($"Delete Elasticsearch cluster \"{cluster.Name}\", its Kibana and ALL of its indices? The volumes go with it. This cannot be undone.", "Delete cluster", () => DeleteClusterAsync(cluster))'>
                                 <i class="bi bi-trash me-1"></i>Delete
                             </button>
@@ -1655,6 +1662,20 @@
     /// from) that environment.
     /// </summary>
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page. Search clusters
+    /// come under the Databases permission. Every handler that changes something asks it first;
+    /// the buttons a role cannot use are hidden or disabled as a courtesy.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this page asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Databases, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Databases, AccessLevel.Manage) ?? false;
+
+    private bool CanSeeSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.View) ?? false;
 
     private bool loading = true;
     private List<ElasticsearchCluster> clusters = [];
@@ -2094,6 +2115,16 @@
 
     private async Task SaveFormAsync()
     {
+        // Creating a search cluster brings a new database into being, which is the permission's top level;
+        // changing the size or settings of one that already runs is day-to-day work. The same form does
+        // both, so the role is asked for whichever this is.
+        if (editingId is null
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (form is null) return;
 
         if (form.K8sClusterId == Guid.Empty)
@@ -2137,6 +2168,13 @@
 
     private async Task DeleteClusterAsync(ElasticsearchCluster cluster)
     {
+        // Deleting the cluster takes Kibana, every index and the volumes with it, so only someone who may
+        // bring databases into being and take them away can do it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeleteClusterAsync(TenantId, cluster.Id);
@@ -2180,6 +2218,15 @@
     private async Task RevealPasswordAsync(Guid id)
     {
         if (revealedPasswordFor == id) { revealedPasswordFor = null; revealedPassword = null; return; }
+
+        // The elastic superuser's password already exists and opens everything in the cluster.
+        // Seeing the section is not enough to see it: it takes Secrets & certificates: View,
+        // asked before the password is even fetched.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         revealedPassword = await Search.GetElasticPasswordAsync(TenantId, id);
         revealedPasswordFor = id;
     }
@@ -2205,6 +2252,13 @@
 
     private async Task AddPolicyAsync(ElasticsearchCluster cluster)
     {
+        // A lifecycle policy is part of how an existing cluster keeps its indices: adding one is day-to-
+        // day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingPolicy = true;
         policyError = null;
         try
@@ -2240,6 +2294,12 @@
 
     private async Task ApplyPoliciesAsync(ElasticsearchCluster cluster)
     {
+        // Re-applying the policies writes them to the cluster again, like any sync.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyingPolicies = true;
         try
         {
@@ -2259,6 +2319,13 @@
 
     private async Task DeletePolicyAsync(Guid clusterId, Guid policyId, string name)
     {
+        // Removing a policy and its template leaves the indices it governed untouched, so it is day-to-day
+        // work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeletePolicyAsync(TenantId, policyId);
@@ -2287,6 +2354,12 @@
 
     private async Task SaveSnapshotsAsync(ElasticsearchCluster cluster)
     {
+        // Where snapshots go and how often they are taken is a backup schedule, which is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         snapshotBusy = true;
         snapshotError = null;
         try
@@ -2309,6 +2382,13 @@
 
     private async Task DisableSnapshotsAsync(ElasticsearchCluster cluster)
     {
+        // Stopping scheduled snapshots keeps the ones already taken, so it is a schedule change like any
+        // other.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         snapshotBusy = true;
         try
         {
@@ -2323,6 +2403,12 @@
 
     private async Task RunSnapshotNowAsync(ElasticsearchCluster cluster)
     {
+        // Taking a backup now is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         snapshotBusy = true;
         try
         {
@@ -2362,6 +2448,12 @@
 
     private async Task AddSpaceAsync(ElasticsearchCluster cluster)
     {
+        // A Kibana space lives inside an existing cluster: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingSpace = true;
         spaceError = null;
         try
@@ -2382,6 +2474,12 @@
 
     private async Task ApplySpaceAsync(ElasticsearchCluster cluster, ElasticsearchKibanaSpace space)
     {
+        // Re-applying a space writes it to Kibana again, like any sync.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.ApplySpaceAsync(TenantId, space.Id);
@@ -2393,6 +2491,13 @@
 
     private async Task DeleteSpaceAsync(Guid clusterId, Guid spaceRowId, string name)
     {
+        // Deleting a space throws away every dashboard, data view and saved search in it, and none of that
+        // comes back, so it takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeleteSpaceAsync(TenantId, spaceRowId, await Actor.NameAsync());
@@ -2415,6 +2520,12 @@
 
     private async Task AddUserAsync(ElasticsearchCluster cluster)
     {
+        // A user and its role live inside an existing cluster: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingUser = true;
         userError = null;
         try
@@ -2436,6 +2547,12 @@
 
     private async Task ApplyUserAsync(ElasticsearchCluster cluster, ElasticsearchUser user)
     {
+        // Re-applying a user writes it to the cluster again, like any sync.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.ApplyUserAsync(TenantId, user.Id);
@@ -2447,6 +2564,12 @@
 
     private async Task DeleteUserAsync(Guid clusterId, Guid userId, string username)
     {
+        // Removing a user takes away a login, not data, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeleteUserAsync(TenantId, userId);
@@ -2465,12 +2588,26 @@
             return;
         }
 
+        // A user's existing password is a secret like any other: showing it takes
+        // Secrets & certificates: View, asked before it is fetched.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         revealedUserPassword = await Search.GetUserPasswordAsync(TenantId, user.Id);
         revealedUserPasswordFor = user.Id;
     }
 
     private async Task ResetUserPasswordAsync(ElasticsearchCluster cluster, ElasticsearchUser user)
     {
+        // Resetting a password rotates a credential, which is day-to-day work. The new password is shown
+        // once, to the person who just made it, so this level is all it takes to see it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             revealedUserPassword = await Search.ResetPasswordAsync(TenantId, user.Id, await Actor.NameAsync());
@@ -2498,6 +2635,13 @@
 
     private async Task AddBindingAsync(ElasticsearchCluster cluster)
     {
+        // Binding an app writes the cluster's address and a user's credentials into the app's namespace:
+        // day-to-day work inside an existing cluster.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingBinding = true;
         bindingError = null;
         try
@@ -2517,6 +2661,12 @@
 
     private async Task SyncBindingAsync(Guid clusterId, Guid bindingId)
     {
+        // Re-syncing a binding writes the credentials into the app's namespace again.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.SyncBindingAsync(TenantId, bindingId);
@@ -2528,6 +2678,12 @@
 
     private async Task RemoveBindingAsync(Guid clusterId, Guid bindingId)
     {
+        // Unbinding an app removes its credentials, not the data, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeleteBindingAsync(TenantId, bindingId);
@@ -2574,6 +2730,12 @@
 
     private async Task AddDataViewAsync(ElasticsearchCluster cluster)
     {
+        // A data view is a Kibana setting inside an existing cluster: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingDataView = true;
         dataViewError = null;
         try
@@ -2594,6 +2756,12 @@
 
     private async Task ApplyDataViewAsync(ElasticsearchCluster cluster, ElasticsearchDataView view)
     {
+        // Re-applying a data view writes it to Kibana again, like any sync.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.ApplyDataViewAsync(TenantId, view.Id);
@@ -2605,6 +2773,12 @@
 
     private async Task DeleteDataViewAsync(Guid clusterId, Guid viewId, string title)
     {
+        // Removing a data view leaves the indices it looked at untouched, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeleteDataViewAsync(TenantId, viewId);
@@ -2668,6 +2842,12 @@
 
     private async Task SavePipelineAsync(ElasticsearchCluster cluster)
     {
+        // An ingest pipeline changes how documents are written into an existing cluster: day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingPipeline = true;
         pipelineError = null;
         try
@@ -2687,6 +2867,13 @@
 
     private async Task SimulatePipelineAsync(ElasticsearchCluster cluster)
     {
+        // Simulating a pipeline changes no data, but it starts a Job on the tenant's Kubernetes cluster to
+        // do it, and it belongs to the pipeline editor, so it asks what saving the pipeline asks.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingPipeline = true;
         pipelineError = null;
         try
@@ -2700,6 +2887,12 @@
 
     private async Task DeletePipelineAsync(Guid clusterId, Guid pipelineId, string name)
     {
+        // Removing a pipeline removes a configuration, not data, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeletePipelineAsync(TenantId, pipelineId);
@@ -2726,6 +2919,12 @@
 
     private async Task AddRemoteAsync(ElasticsearchCluster cluster)
     {
+        // A cross-cluster search link changes what an existing cluster can query: day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingRemote = true;
         remoteError = null;
         try
@@ -2746,6 +2945,12 @@
 
     private async Task RemoveRemoteAsync(Guid clusterId, Guid linkId, string alias)
     {
+        // Removing a cross-cluster link touches no data, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await Search.DeleteRemoteLinkAsync(TenantId, linkId);
@@ -2759,6 +2964,14 @@
 
     private async Task EnableMonitoringAsync(ElasticsearchCluster cluster, bool indexMetrics)
     {
+        // The metrics exporter is part of how the search cluster runs: deploying it or changing what it
+        // collects is day-to-day work on the cluster, not monitoring configuration of the whole Kubernetes
+        // cluster.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         monitoringBusy = true;
         try
         {
@@ -2772,6 +2985,12 @@
 
     private async Task DisableMonitoringAsync(ElasticsearchCluster cluster)
     {
+        // Removing the exporter changes how the cluster runs, the same as deploying it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         monitoringBusy = true;
         try
         {
@@ -2807,6 +3026,14 @@
 
     private void ConfirmUpgrade(ElasticsearchCluster cluster)
     {
+        // An upgrade cannot be undone, so it takes the permission's top level. Asked before the
+        // confirmation opens, so nobody is shown a question they may not answer; the upgrade
+        // itself asks again, because a confirmation can outlive the role that opened it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         pendingConfirm = new PendingConfirm(
             $"Upgrade \"{cluster.Name}\" from {cluster.Version} to {upgradeTarget}? Every node restarts in turn, and "
             + "Elasticsearch cannot be downgraded afterwards.",
@@ -2816,6 +3043,13 @@
 
     private async Task RunUpgradeAsync(ElasticsearchCluster cluster)
     {
+        // Elasticsearch cannot be downgraded once its nodes have moved to a newer version, so an upgrade
+        // cannot be undone and takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         upgrading = true;
         upgradeError = null;
         try
@@ -2868,6 +3102,16 @@
 
     private void ConfirmRestore(ElasticsearchCluster cluster)
     {
+        // The same question the restore asks: in place replaces live data (the top level), beside
+        // the live data is day-to-day work. Asked here first because a side-by-side restore starts
+        // straight from this button, without a confirmation in between.
+        if (restoreInPlace
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         // Side by side changes nothing that is live, so it runs on the button. In place replaces
         // data, and gets the same confirmation as any other destructive action here.
         if (!restoreInPlace)
@@ -2885,6 +3129,16 @@
 
     private async Task RunRestoreAsync(ElasticsearchCluster cluster)
     {
+        // A restore in place closes the live indices and replaces what is in them, which cannot be undone,
+        // so it takes the permission's top level. A restore beside them writes new restored-* indices and
+        // touches nothing that is live, which is day-to-day work.
+        if (restoreInPlace
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         restoring = true;
         restoreError = null;
         restoreLog = null;

@@ -25,6 +25,11 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
     private readonly InterceptingTestDb testDb = new(TestRootKey);
     private readonly ScrapedClusterFake cluster = new();
     private readonly RecordingMonitors monitors = new();
+    private readonly ToastService toasts = new();
+
+    // What the person looking at the panel may do. Everybody may do everything unless a test says
+    // otherwise: the panels' own behaviour is what most of these tests are about.
+    private EffectivePermissions permissions = EffectivePermissions.Everything;
 
     public MonitoringPanelRenderTests()
     {
@@ -35,6 +40,8 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         Services.AddSingleton(cluster.Prometheus);
         Services.AddSingleton<IDbContextFactory<DataServicesDbContext>>(testDb.Factory);
         Services.AddSingleton<IScrapeMonitors>(monitors);
+        Services.AddSingleton(toasts);
+        Services.AddCascadingValue(_ => permissions);
         Services.AddSingleton(new RabbitMQService(
             testDb.Factory, TestServices.NoClusterAccess, vault, catalog, delivery));
 
@@ -90,7 +97,7 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         cluster.ServeDatabasePods("web", "shop");
 
         IRenderedComponent<DatabaseMonitoringPanel> cut = Render<DatabaseMonitoringPanel>(
-            ps => ps.Add(p => p.ClusterId, cluster.ClusterId));
+            ps => ps.Add(p => p.TenantId, cluster.TenantId).Add(p => p.ClusterId, cluster.ClusterId));
         cut.WaitForAssertion(() => cut.FindAll("[data-database]").Should().HaveCount(2));
         return cut;
     }
@@ -363,8 +370,11 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
     private IRenderedComponent<RabbitMQMonitoringPanel> Brokers(params RabbitMQCluster[] brokers)
     {
         Seed([.. brokers]);
+        // Applying monitors asks Monitoring: Edit; these stories are about what the panel shows
+        // and does for someone who may, so it is handed a role that may do everything.
         IRenderedComponent<RabbitMQMonitoringPanel> cut = Render<RabbitMQMonitoringPanel>(ps => ps
-            .Add(p => p.ClusterId, cluster.ClusterId).Add(p => p.TenantId, cluster.TenantId));
+            .Add(p => p.ClusterId, cluster.ClusterId).Add(p => p.TenantId, cluster.TenantId)
+            .AddCascadingValue(EffectivePermissions.Everything));
         cut.WaitForAssertion(() => cut.Markup.Should().NotContain("Loading RabbitMQ metrics"));
         return cut;
     }
@@ -582,6 +592,28 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
 
         cut.WaitForAssertion(() => cut.Find("[data-apply] .text-danger").TextContent
             .Should().Contain("Cancelled. Nothing was changed."));
+    }
+
+    /// <summary>
+    /// The apply writes the monitors of every database and component on the cluster, so it is
+    /// Monitoring's change: running Keycloak, however fully, is not enough to make it.
+    /// </summary>
+    [Fact]
+    public async Task Managing_identity_is_not_enough_to_apply_the_clusters_monitors()
+    {
+        permissions = EffectivePermissions.Granting(new Dictionary<TenantFeature, AccessLevel>
+        {
+            [TenantFeature.Keycloak] = AccessLevel.Manage,
+            [TenantFeature.Monitoring] = AccessLevel.View,
+        });
+        IRenderedComponent<KeycloakMonitoringPanel> cut = UnscrapedKeycloak();
+
+        await cut.InvokeAsync(() => cut.FindAll("button").Single(b => b.TextContent.Trim() == ApplyButton).Click());
+
+        monitors.Applied.Should().BeEmpty();
+        string refusal = EntKube.Web.Components.Pages.Shared.PermissionGuard.RefusalFor(TenantFeature.Monitoring, AccessLevel.Edit);
+        toasts.Toasts.Should().Contain(t => t.Message == refusal);
+        cut.Find("[data-apply]").TextContent.Should().Contain(refusal, "the refusal is said where an apply's outcome always is");
     }
 
     [Fact]

@@ -10,6 +10,7 @@
 @inject CostLedgerService Ledger
 @inject IDbContextFactory<CostDbContext> DbFactory
 @inject AuthenticationStateProvider AuthState
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Cost & chargeback — what the fleet costs at current run rate, and
@@ -816,6 +817,10 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private CostReport? report;
     private bool calculating;
     private string? error;
@@ -987,6 +992,13 @@
 
     private async Task SaveRateAsync(Guid clusterId, RateForm form)
     {
+        // A cluster's price sheet drives chargeback and every hour the ledger records from now on.
+        // It changes how an existing cluster is priced: day-to-day cost work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cost, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {

@@ -142,7 +142,6 @@ public static partial class ModuleMap
         [typeof(DeploymentStatusNotifier)] = Module.Delivery,
         [typeof(DeploymentSyncService)] = Module.Delivery,
         [typeof(GitOperationsService)] = Module.Delivery,
-        [typeof(GitRepositoryService)] = Module.Delivery,
         [typeof(GitSyncService)] = Module.Delivery,
         [typeof(GitWebhookService)] = Module.Delivery,
         [typeof(KedaScalerService)] = Module.Delivery,

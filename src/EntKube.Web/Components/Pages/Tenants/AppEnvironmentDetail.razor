@@ -339,7 +339,7 @@ else
                     <div class="d-flex align-items-start gap-1">
                         <button class="btn btn-sm @(selectedDeployment.IsManaged ? "btn-outline-success" : "btn-outline-info")"
                                 title="@(selectedDeployment.IsManaged ? "EntKube manages this deployment — click to stop managing (observe only)" : "Observed only — click to refresh manifests from the live cluster and let EntKube manage it")"
-                                disabled="@managingDeployment" aria-label="Toggle deployment management"
+                                disabled="@(managingDeployment || !MayChangeDeployments)" aria-label="Toggle deployment management"
                                 @onclick="ToggleDeploymentManagement">
                             @if (managingDeployment)
                             {
@@ -358,11 +358,14 @@ else
                                 @onclick="OpenActivityTab">
                             @GetHealthBadge(selectedDeployment.HealthStatus)
                         </button>
-                        <button class="btn btn-sm btn-outline-secondary ms-2"
-                                @onclick="StartEditDeployment" title="Edit deployment" aria-label="Edit deployment">
-                            <i class="bi bi-pencil"></i>
-                        </button>
-                        @if (!confirmDeleteDeployment)
+                        @if (MayChangeDeployments)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary ms-2"
+                                    @onclick="StartEditDeployment" title="Edit deployment" aria-label="Edit deployment">
+                                <i class="bi bi-pencil"></i>
+                            </button>
+                        }
+                        @if (!confirmDeleteDeployment && MayCreateOrRemoveDeployments)
                         {
                             <button class="btn btn-sm btn-outline-danger" aria-label="Remove deployment" title="Remove deployment"
                                     @onclick="() => confirmDeleteDeployment = true">
@@ -581,7 +584,7 @@ else
                                         @onclick="StartEditGitSettings">
                                     <i class="bi bi-pencil"></i>
                                 </button>
-                                <button class="btn btn-sm btn-outline-primary" @onclick="TriggerGitSync" disabled="@syncingGit">
+                                <button class="btn btn-sm btn-outline-primary" @onclick="TriggerGitSync" disabled="@(syncingGit || !MayRunDeployments)">
                                     @if (syncingGit) { <span class="spinner-border spinner-border-sm me-1"></span> }
                                     else { <i class="bi bi-arrow-repeat me-1"></i> }
                                     Sync now
@@ -673,7 +676,7 @@ else
                         @if (selectedDeployment.IsManaged)
                         {
                             <button class="btn btn-sm btn-success" @onclick="ApplyYamlDeployment"
-                                    disabled="@(applyingYaml || manifests is null || manifests.Count == 0)">
+                                    disabled="@(applyingYaml || manifests is null || manifests.Count == 0 || !MayRunDeployments)">
                                 @if (applyingYaml) { <span class="spinner-border spinner-border-sm me-1"></span><span>Applying…</span> }
                                 else { <i class="bi bi-cloud-upload me-1"></i><span>Apply to Cluster</span> }
                             </button>
@@ -685,7 +688,7 @@ else
                                 <i class="bi bi-eye me-1"></i>observed — not applied by EntKube
                             </span>
                         }
-                        @if (!IsGitManaged)
+                        @if (!IsGitManaged && MayChangeDeployments)
                         {
                             <button class="btn btn-sm btn-outline-primary" @onclick="() => showAddManifest = !showAddManifest">
                                 <i class="bi bi-plus me-1"></i>Add Manifest
@@ -748,7 +751,7 @@ else
                                         <span class="fw-medium">@manifest.Name</span>
                                         <span class="text-muted small ms-2">#@manifest.SortOrder</span>
                                     </div>
-                                    @if (!IsGitManaged)
+                                    @if (!IsGitManaged && MayChangeDeployments)
                                     {
                                         <div class="d-flex gap-1">
                                             @if (editingManifestId == manifest.Id)
@@ -824,11 +827,11 @@ else
                     @if (helmValuesError is not null) { <div class="alert alert-danger py-1 small mb-2">@helmValuesError</div> }
                     <YamlEditor @bind-Value="helmValuesYaml" />
                     <div class="d-flex align-items-center gap-2 mt-2 flex-wrap">
-                        <button class="btn btn-sm btn-primary" @onclick="SaveHelmValues" disabled="@(savingHelmValues || installingHelm)">
+                        <button class="btn btn-sm btn-primary" @onclick="SaveHelmValues" disabled="@(savingHelmValues || installingHelm || !MayChangeDeployments)">
                             @if (savingHelmValues) { <span class="spinner-border spinner-border-sm me-1"></span> }
                             <i class="bi bi-floppy me-1"></i>Save Values
                         </button>
-                        <button class="btn btn-sm btn-success" @onclick="InstallOrUpgradeHelm" disabled="@(installingHelm || savingHelmValues)">
+                        <button class="btn btn-sm btn-success" @onclick="InstallOrUpgradeHelm" disabled="@(installingHelm || savingHelmValues || !MayRunDeployments)">
                             @if (installingHelm) { <span class="spinner-border spinner-border-sm me-1"></span><span>Running helm upgrade…</span> }
                             else { <i class="bi bi-cloud-upload me-1"></i><span>Install / Upgrade Release</span> }
                         </button>
@@ -866,7 +869,7 @@ else
                                        Namespace="@selectedDeployment?.Namespace"
                                        TenantId="TenantId"
                                        DeploymentId="@(selectedDeployment?.Id ?? Guid.Empty)"
-                                       AccessRole="@null"
+                                       AccessRole="@PortalRole"
                                        OnRefresh="OpenDeploymentResourcesTab"
                                        LastRefreshed="@resourceTreeRefreshedAt" />
                 </div>
@@ -968,9 +971,12 @@ else
         <div class="card shadow-sm">
             <div class="card-header bg-white py-2 d-flex align-items-center justify-content-between">
                 <div><i class="bi bi-rocket-takeoff me-2 text-primary"></i><strong>Deployments</strong></div>
-                <button class="btn btn-sm btn-outline-primary" @onclick="() => showCreateDeployment = !showCreateDeployment">
-                    <i class="bi bi-plus me-1"></i>New Deployment
-                </button>
+                @if (MayCreateOrRemoveDeployments)
+                {
+                    <button class="btn btn-sm btn-outline-primary" @onclick="() => showCreateDeployment = !showCreateDeployment">
+                        <i class="bi bi-plus me-1"></i>New Deployment
+                    </button>
+                }
             </div>
             <div class="card-body">
                 @if (showCreateDeployment)
@@ -1143,7 +1149,7 @@ else
 @if (section == "resources")
 {
     <div style="flex: 1; display: flex; flex-direction: column; min-height: 0;">
-        <AppResourcesPanel AppId="App.Id" EnvironmentId="Environment.Id" TenantId="TenantId" />
+        <AppResourcesPanel AppId="App.Id" EnvironmentId="Environment.Id" TenantId="TenantId" AccessRole="@PortalRole" />
     </div>
 }
 
@@ -1168,7 +1174,8 @@ else
    ══════════════════════════════════════════════════════ *@
 @if (section == "connectivity")
 {
-    <ConnectivityTab AppId="App.Id" EnvironmentId="Environment.Id" TenantId="TenantId" AppName="@App.Name" IsReadOnly="IsPortalView" />
+    <ConnectivityTab AppId="App.Id" EnvironmentId="Environment.Id" TenantId="TenantId" AppName="@App.Name"
+                     IsPortalView="IsPortalView" AccessRole="AccessRole" />
 }
 
 
@@ -1283,7 +1290,7 @@ else
 @if (section == "external-access")
 {
     <AppExternalAccessPanel App="App" TenantId="TenantId" EnvironmentId="Environment.Id" IsPortalView="IsPortalView" />
-    <AppL4RoutesPanel App="App" TenantId="TenantId" EnvironmentId="Environment.Id" IsPortalView="IsPortalView" />
+    <AppL4RoutesPanel App="App" TenantId="TenantId" EnvironmentId="Environment.Id" IsPortalView="IsPortalView" AccessRole="AccessRole" />
 }
 
 @* ══════════════════════════════════════════════════════
@@ -1505,6 +1512,7 @@ else
                          Environment="Environment"
                          TenantId="TenantId"
                          AccessRole="AccessRole"
+                         IsPortalView="IsPortalView"
                          InitialScope="app" />
 }
 
@@ -1513,6 +1521,7 @@ else
     <DockerRegistriesPanel TenantId="TenantId"
                            AppId="App.Id"
                            Environment="Environment"
+                           IsPortalView="IsPortalView"
                            IsAdmin="AccessRole >= CustomerAccessRole.Admin" />
 }
 
@@ -2541,14 +2550,30 @@ else
         return TenantSections.AppTabs.Keys.FirstOrDefault(opens) ?? preferred;
     }
 
-    // Database passwords are secrets; revealing one on the tenant page asks what the vault asks.
-    private bool MayRevealSecrets => IsPortalView || (Permissions ?? EffectivePermissions.Nothing).Allows(TenantFeature.Secrets, AccessLevel.View);
-
     [Parameter] public required Data.App App { get; set; }
     [Parameter] public required Data.Environment Environment { get; set; }
     [Parameter] public Guid TenantId { get; set; }
     [Parameter] public bool IsPortalView { get; set; }
     [Parameter] public CustomerAccessRole AccessRole { get; set; } = CustomerAccessRole.Admin;
+
+    // The customer's portal role, handed to the panels that ask it — and nothing on the tenant
+    // page, where AccessRole is only a default and the panels ask the permissions instead.
+    private CustomerAccessRole? PortalRole => IsPortalView ? AccessRole : null;
+
+    // Which deployment controls to draw. Courtesy only: every handler asks again, because a
+    // click reaches the server whatever the page drew. Running what is there is an Operator's in
+    // the portal; changing it, creating and removing are an Admin's.
+    private bool MayRunDeployments => IsPortalView
+        ? AccessRole >= CustomerAccessRole.Operator
+        : Permissions?.Allows(TenantFeature.Deployments, AccessLevel.Edit) ?? false;
+
+    private bool MayChangeDeployments => IsPortalView
+        ? AccessRole >= CustomerAccessRole.Admin
+        : Permissions?.Allows(TenantFeature.Deployments, AccessLevel.Edit) ?? false;
+
+    private bool MayCreateOrRemoveDeployments => IsPortalView
+        ? AccessRole >= CustomerAccessRole.Admin
+        : Permissions?.Allows(TenantFeature.Deployments, AccessLevel.Manage) ?? false;
     [Parameter] public EventCallback OnBack { get; set; }
 
     /// <summary>Show the "Back to {app}" link. Off in the portal, where the resource
@@ -2620,6 +2645,10 @@ else
     private AddManifestModel addManifestModel = new();
     private Guid? editingManifestId, confirmDeleteManifestId;
     private string editManifestYaml = "";
+
+    // Which of the loaded manifests are Secrets, decided from the manifests as they are stored —
+    // the copy kept in the page may be blanked or hidden and no longer say so.
+    private HashSet<Guid> secretManifestIds = [];
 
     // Helm
     private string helmValuesYaml = "";
@@ -2864,6 +2893,15 @@ else
 
     private async Task CreateDeployment()
     {
+        // Creating a deployment brings a new one into being: the top level of Deployments on the
+        // tenant page, and the customer's Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         createDeployError = null;
         bool isGit = newDeployType is DeploymentType.GitYaml or DeploymentType.GitHelm or DeploymentType.GitAppOfApps;
         bool isHelm = newDeployType is DeploymentType.HelmChart or DeploymentType.GitHelm;
@@ -2934,6 +2972,15 @@ else
     // deployed workload keeps running under its current owner.
     private async Task UnregisterDeployment()
     {
+        // Unregistering takes the deployment away from EntKube, even though its workloads keep
+        // running: the top level, as creating one is.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         deploymentRemoving = true;
         try
@@ -2959,6 +3006,15 @@ else
     // (reviewed in the change-ack dialog), then unregisters it from EntKube.
     private async Task DeleteDeploymentFromCluster()
     {
+        // Deleting from the cluster destroys what the deployment runs, then takes it away: the top
+        // level.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         deploymentRemoving = true;
         try
@@ -3035,6 +3091,15 @@ else
 
     private async Task SaveGitSettings()
     {
+        // Changing where an existing deployment takes its manifests from is a change to its
+        // settings: Edit here, and the customer's Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         editGitError = null;
         savingGitSettings = true;
@@ -3056,6 +3121,15 @@ else
 
     private async Task SaveDeployment()
     {
+        // Renaming a deployment, moving its namespace or changing its chart changes its settings:
+        // Edit here, and the customer's Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         editDeployError = null;
         try
@@ -3077,6 +3151,15 @@ else
 
     private async Task TriggerGitSync()
     {
+        // Syncing from git is day-to-day running of a deployment: Edit here, and an Operator in the
+        // portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         syncingGit = true; gitSyncResult = null; StateHasChanged();
         try
@@ -3103,12 +3186,56 @@ else
 
     private async Task LoadManifests()
     {
-        if (selectedDeployment is not null)
-            manifests = await DeploymentService.GetManifestsAsync(TenantId, selectedDeployment.Id);
+        if (selectedDeployment is null)
+        {
+            return;
+        }
+
+        List<DeploymentManifest> stored = await DeploymentService.GetManifestsAsync(TenantId, selectedDeployment.Id);
+
+        // Which of them are Secrets is noted first, from the YAML as it is stored, so the editor
+        // and the save below can still tell after the copy in the page has been blanked.
+        secretManifestIds = [.. stored.Where(m => SecretYaml.IsSecretManifest(m.Kind, m.YamlContent)).Select(m => m.Id)];
+
+        // A stored Secret manifest holds its values in the clear, and opening deployments is not
+        // the same as being allowed to see secret values. On the tenant page, somebody without
+        // Secrets: View is shown every Secret manifest with its values blanked (or, written in a
+        // shape the blanking cannot read, not shown at all) — decided here,
+        // before the manifests are kept in the page, so the values never reach it. The portal is
+        // unchanged: the customer's role already decides what they see there.
+        bool maySeeSecretValues = IsPortalView
+            || !PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View);
+
+        foreach (DeploymentManifest manifest in stored)
+        {
+            manifest.YamlContent = SecretYaml.ManifestAsShown(manifest.Kind, manifest.YamlContent, maySeeSecretValues);
+        }
+
+        manifests = stored;
     }
 
     private async Task AddManifest()
     {
+        // Adding a manifest changes what the deployment is: Edit here, and the customer's Admin in
+        // the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // A manifest whose YAML is a Secret — whatever kind it is recorded under — stores secret
+        // values in the clear. That is changing a secret, as it would be in the vault, so on the
+        // tenant page it also takes Secrets: Edit. The portal is unchanged: the customer's Admin
+        // adds manifests there.
+        if (!IsPortalView
+            && SecretYaml.IsSecretManifest(addManifestModel.Kind, addManifestModel.Yaml)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         savingManifest = true;
         try
@@ -3122,17 +3249,93 @@ else
         finally { savingManifest = false; }
     }
 
-    private void StartEditManifest(DeploymentManifest m) { editingManifestId = m.Id; editManifestYaml = m.YamlContent; }
+    private void StartEditManifest(DeploymentManifest m)
+    {
+        // Somebody without Secrets: View is shown a Secret manifest blanked. Opening that copy for
+        // editing would put the blanks in the editor, and saving would write them over the real
+        // values — so on the tenant page a Secret manifest opens for editing only with Secrets: View.
+        if (!IsPortalView
+            && (secretManifestIds.Contains(m.Id) || SecretYaml.IsSecretManifest(m.Kind, m.YamlContent))
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
+        editingManifestId = m.Id;
+        editManifestYaml = m.YamlContent;
+    }
 
     private async Task SaveManifest(Guid id)
     {
+        // Editing a manifest changes what the deployment is: Edit here, and the customer's Admin in
+        // the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // A stored Secret manifest holds its values in the clear. Saving over one replaces them,
+        // and saving a Secret's YAML into any manifest writes new ones: either is changing a
+        // secret, as it would be in the vault, so on the tenant page it also takes Secrets: Edit.
+        // Opening deployments is not enough — a save can be sent by hand without the editor ever
+        // having been opened. The portal is unchanged: the customer's Admin edits manifests there.
+        if (!IsPortalView
+            && SavesSecretValues(id, editManifestYaml)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingManifest = true;
         try { await DeploymentService.UpdateManifestAsync(TenantId, id, editManifestYaml); editingManifestId = null; await LoadManifests(); }
         finally { savingManifest = false; }
     }
 
+    /// <summary>
+    /// Whether saving this YAML into this manifest writes secret values: the manifest is a Secret,
+    /// or the YAML is one. A manifest this page has not loaded cannot be told apart, so it counts
+    /// as a Secret — refused rather than guessed.
+    /// </summary>
+    private bool SavesSecretValues(Guid id, string yaml)
+    {
+        return MayBeASecretManifest(id)
+            || SecretYaml.IsSecretManifest("", yaml);
+    }
+
+    /// <summary>
+    /// Whether the stored manifest with this id is a Secret, as noted when the manifests were
+    /// loaded. A manifest this page has not loaded cannot be told apart, so it counts as one.
+    /// </summary>
+    private bool MayBeASecretManifest(Guid id)
+    {
+        bool loadedHere = manifests is not null && manifests.Any(m => m.Id == id);
+
+        return !loadedHere || secretManifestIds.Contains(id);
+    }
+
     private async Task DeleteManifest(Guid id)
     {
+        // Removing one manifest changes what the deployment is, as adding one does. The deployment
+        // itself stays: Edit here, and the customer's Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // Removing a stored Secret manifest takes its values away, which is changing a secret too,
+        // so on the tenant page it also takes Secrets: Edit. A manifest the page has not loaded
+        // counts as a Secret — refused rather than guessed. The portal is unchanged.
+        if (!IsPortalView
+            && MayBeASecretManifest(id)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         confirmDeleteManifestId = null;
         await DeploymentService.DeleteManifestAsync(TenantId, id);
         await LoadManifests();
@@ -3142,6 +3345,15 @@ else
 
     private async Task ApplyYamlDeployment()
     {
+        // Applying the stored manifests to the cluster is day-to-day running: Edit here, and an
+        // Operator in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         applyingYaml = true; yamlApplyOutput = null; yamlApplySuccess = null;
         try
@@ -3168,6 +3380,16 @@ else
     // disable it (observe only). No manual step; the workload is never deleted.
     private async Task ToggleDeploymentManagement()
     {
+        // Turning management on replaces the stored manifests with what runs now; turning it off
+        // stops EntKube applying them. Either changes how the deployment is run: Edit here, and the
+        // customer's Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         managingDeployment = true; yamlApplyOutput = null; yamlApplySuccess = null;
         try
@@ -3188,6 +3410,15 @@ else
 
     private async Task InstallOrUpgradeHelm()
     {
+        // Installing or upgrading the release with the values it already has is day-to-day running:
+        // Edit here, and an Operator in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (selectedDeployment is null) return;
         installingHelm = true; helmInstallOutput = null; helmInstallSuccess = null;
         try
@@ -3212,6 +3443,15 @@ else
 
     private async Task SaveHelmValues()
     {
+        // Changing a release's values changes what the deployment is: Edit here, and the customer's
+        // Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingHelmValues = true; helmValuesSaved = false; helmValuesError = null;
         try
         {
@@ -3331,6 +3571,15 @@ else
 
     private async Task AddDatabaseBindingAppLevel()
     {
+        // Attaching the app to a database that already exists, and syncing its credentials, is Edit
+        // on Databases; the database itself is untouched. In the portal it would be the Admin's.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         bindingError = null;
         bindingWarning = null;
         Guid deploymentId = attachDbModel.DeploymentId!.Value;
@@ -3369,6 +3618,14 @@ else
 
     private async Task RemoveDatabaseBindingAppLevel(Guid id)
     {
+        // Detaching removes only the binding; the database and its data stay: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         confirmRemoveBindingId = null; bindingError = null;
         try
         {
@@ -3380,6 +3637,15 @@ else
 
     private async Task SyncDatabaseBinding(DatabaseBinding binding)
     {
+        // Syncing credentials into the cluster is day-to-day running: Edit, and an Operator in the
+        // portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingBindingIds.Add(binding.Id);
         bindingSyncErrors.Remove(binding.Id);
         try
@@ -3398,9 +3664,11 @@ else
 
     private async Task ToggleDbCredentials(DatabaseBinding binding)
     {
-        if (!MayRevealSecrets)
+        // These are the database's credentials — connection strings with the password in them
+        // among them — so on the tenant page they need Secrets: View on top of the tab's own
+        // permission, asked before anything is loaded. The portal's own rules decide there.
+        if (!IsPortalView && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
         {
-            Toasts.Error("Showing a password needs Secrets & certificates: View on your role.");
             return;
         }
 
@@ -3426,9 +3694,10 @@ else
 
     private async Task RevealDbPassword(VaultSecret secret)
     {
-        if (!MayRevealSecrets)
+        // A password is a secret: on the tenant page it needs Secrets: View, asked before it is
+        // loaded.
+        if (!IsPortalView && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
         {
-            Toasts.Error("Showing a password needs Secrets & certificates: View on your role.");
             return;
         }
 
@@ -3460,6 +3729,14 @@ else
 
     private async Task AddMessagingBinding()
     {
+        // Attaching the app to an existing broker is Edit on Messaging.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         msgAttachError = null;
         try
         {
@@ -3479,6 +3756,14 @@ else
 
     private async Task RemoveMessagingBinding(Guid id)
     {
+        // Detaching removes the binding only: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         confirmDetachMsgId = null;
         try
         {
@@ -3490,6 +3775,14 @@ else
 
     private async Task SyncMessagingBinding(MessagingBinding binding)
     {
+        // Syncing credentials is day-to-day running: Edit, and an Operator in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingBindingIds.Add(binding.Id);
         bindingSyncErrors.Remove(binding.Id);
         try
@@ -3505,6 +3798,14 @@ else
 
     private async Task AddCacheBindingAppLevel()
     {
+        // Attaching the app to an existing cache adds its own user there: Edit on Cache.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (attachingCache) return;
         attachingCache = true;
         cacheBindingError = null;
@@ -3524,6 +3825,14 @@ else
 
     private async Task RemoveCacheBindingAppLevel(Guid id)
     {
+        // Detaching removes the binding and its user, not the cache: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         confirmRemoveCacheBindingId = null; cacheBindingError = null;
         try
         {
@@ -3536,6 +3845,14 @@ else
 
     private async Task SyncCacheBinding(CacheBinding binding)
     {
+        // Syncing credentials is day-to-day running: Edit, and an Operator in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingBindingIds.Add(binding.Id);
         bindingSyncErrors.Remove(binding.Id);
         try
@@ -3551,6 +3868,14 @@ else
 
     private async Task AddStorageBinding()
     {
+        // Binding the app to an existing storage link is Edit on Storage.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         storageBindingError = null; addingStorageBinding = true;
         try
         {
@@ -3565,6 +3890,14 @@ else
 
     private async Task UnbindStorage(Guid bindingId)
     {
+        // Unbinding removes the binding only; the bucket and its data stay: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         confirmUnbindStorageId = null;
         storageBindingSyncErrors.Remove(bindingId);
         await StorageService.UnbindStorageAsync(TenantId, bindingId);
@@ -3627,10 +3960,31 @@ else
     private async Task LinkRealmToApp()
     {
         linkRealmError = null;
+
+        // Which level linking needs depends on where the realm is now, so it is looked up fresh
+        // rather than trusted from the list the form was drawn from. A realm linked to nothing,
+        // or already to this app, changes only this app: Edit. A realm linked to another app —
+        // possibly another customer's — is taken from it, and that app's portal users lose the
+        // realm: the top level of identity. In the portal it would be the customer's Admin.
+
+        Guid realmId = linkRealmModel.RealmId!.Value;
+        List<KeycloakRealm> realms = await KeycloakService.GetAllRealmsForTenantAsync(TenantId);
+        Guid? linkedTo = realms.FirstOrDefault(r => r.Id == realmId)?.LinkedAppId;
+        bool takesFromAnotherApp = TakesRealmFromAnotherApp(linkedTo, App.Id);
+
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : takesFromAnotherApp
+                ? PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Manage, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         linkingRealm = true;
         try
         {
-            await KeycloakService.LinkRealmToAppAsync(TenantId, linkRealmModel.RealmId!.Value, App.Id);
+            await KeycloakService.LinkRealmToAppAsync(TenantId, realmId, App.Id);
             identityRealm = null;
             linkRealmModel = new();
             await LoadAppIdentityBindings();
@@ -3640,8 +3994,24 @@ else
         finally { linkingRealm = false; }
     }
 
+    /// <summary>
+    /// Whether linking a realm to <paramref name="appId"/> takes it from another app: true only
+    /// when the realm is linked now, and to some other app.
+    /// </summary>
+    public static bool TakesRealmFromAnotherApp(Guid? linkedTo, Guid appId) =>
+        linkedTo is Guid other && other != appId;
+
     private async Task AddIdentityBinding()
     {
+        // Attaching an OIDC client of the app's realm to a deployment, and syncing its secret, is
+        // Edit on identity.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         identityBindingError = null; addingIdentityBinding = true;
         try
         {
@@ -3666,6 +4036,14 @@ else
 
     private async Task DetachIdentityBinding(Guid bindingId)
     {
+        // Detaching removes the binding only: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         confirmDetachIdentityId = null;
         identityBindingSyncErrors.Remove(bindingId);
         try
@@ -3678,6 +4056,14 @@ else
 
     private async Task SyncIdentityBinding(IdentityBinding binding)
     {
+        // Syncing the client secret is day-to-day running: Edit, and an Operator in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Keycloak, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingBindingIds.Add(binding.Id);
         identityBindingSyncErrors.Remove(binding.Id);
         try
@@ -3744,6 +4130,15 @@ else
 
     private async Task AddRepoPolicy()
     {
+        // The URL policies are an allow-list: they decide which repositories this customer may
+        // deploy from at all. Adding one is a security decision: the top level of Git Repositories.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.GitRepositories, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         repoPolicyError = null;
         try
         {
@@ -3760,6 +4155,14 @@ else
 
     private async Task DeleteRepoPolicy(Guid policyId)
     {
+        // Removing a URL policy changes the same allow-list: the top level.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.GitRepositories, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         confirmDeletePolicyId = null;
         await CustomerGitService.DeleteRepoPolicyAsync(TenantId, App.CustomerId, policyId);
         gitRepoPolicies = await CustomerGitService.GetRepoPoliciesAsync(TenantId, App.CustomerId, Environment.Id);
@@ -3767,6 +4170,14 @@ else
 
     private async Task AddGitCredential()
     {
+        // Adding a credential set inside the allow-list that already exists is Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.GitRepositories, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         credentialError = null;
         credentialSuccess = null;
         try
@@ -3790,6 +4201,15 @@ else
 
     private async Task DeleteGitCredential(Guid credentialId)
     {
+        // Deleting a credential throws its stored secret away, and every deployment using it stops
+        // syncing. It cannot be undone: the top level.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.GitRepositories, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         confirmDeleteCredentialId = null;
         credentialError = null;
         await CustomerGitService.DeleteCredentialAsync(TenantId, App.CustomerId, credentialId);
@@ -3801,6 +4221,15 @@ else
 
     private async Task SaveCredentialSecret(CustomerGitCredential cred)
     {
+        // Setting a credential's token, password or key changes one that exists. The value is
+        // written, never shown: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.GitRepositories, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         credSaveMessages[cred.Id] = null;
         if (!credSecretValues.TryGetValue(cred.Id, out string? value) || string.IsNullOrWhiteSpace(value))
         {

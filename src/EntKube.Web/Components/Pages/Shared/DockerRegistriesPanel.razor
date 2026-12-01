@@ -5,6 +5,7 @@
 @inject TenantService TenantService
 @inject VaultService VaultService
 @inject AppGovernanceService AppGovernanceService
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    Docker / OCI Registry Credentials panel.
@@ -13,9 +14,12 @@
    Secrets detail view. Pass AppId to scope credentials to one app;
    leave it as Guid.Empty for a tenant-wide view.
 
-   Access rules (controlled by IsAdmin parameter):
+   Access rules in the customer portal (IsPortalView, controlled by IsAdmin):
      Any user  — list credentials, reveal password on demand
      Admin     — add / edit / delete credentials, configure K8s sync, trigger sync
+   On the tenant page (the Vault section and the app's Registries tab) the
+   person's permissions decide: Container Registry Edit to change and sync,
+   Manage to add and delete; Secrets: View to reveal a password.
    ═══════════════════════════════════════════════════════════════════ *@
 
 @if (!vaultInitialized)
@@ -28,7 +32,7 @@
 else
 {
     @* ── Add credential form (Admin only, collapsible) ── *@
-    @if (IsAdmin)
+    @if (MayAdd)
     {
         <div class="card shadow-sm mb-3">
             <div class="card-header bg-white py-2 d-flex align-items-center justify-content-between"
@@ -164,7 +168,7 @@ else
                 <div class="text-center py-5">
                     <i class="bi bi-box-seam text-muted" style="font-size: 2rem;"></i>
                     <p class="text-muted small mt-2 mb-0">No registry credentials stored yet.</p>
-                    @if (IsAdmin)
+                    @if (MayAdd)
                     {
                         <p class="text-muted small mb-0">Use the form above to add one.</p>
                     }
@@ -233,7 +237,7 @@ else
                                             <i class="bi @(revealedId == cred.Id ? "bi-eye-slash" : "bi-eye")"></i>
                                         </button>
 
-                                        @if (IsAdmin)
+                                        @if (MayChange)
                                         {
                                             @* Edit *@
                                             <button class="btn btn-sm btn-outline-warning me-1" title="Edit credentials"
@@ -452,6 +456,30 @@ else
     [Parameter] public bool IsAdmin { get; set; }
 
     /// <summary>
+    /// Whether the panel is shown in the customer portal, where <see cref="IsAdmin"/> — the
+    /// customer's role — decides. Off on the tenant page, where the person's permissions decide
+    /// and IsAdmin is ignored. Off unless the host says so: a host that forgets is refused rather
+    /// than let through.
+    /// </summary>
+    [Parameter] public bool IsPortalView { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. The portal hands
+    // nothing down: portal users are not tenant members.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The customer's portal role as this panel knows it: an Admin, or someone who may only look.
+    private CustomerAccessRole PortalRole => IsAdmin ? CustomerAccessRole.Admin : CustomerAccessRole.Viewer;
+
+    // Which controls to draw. Courtesy only: each handler asks again.
+    private bool MayChange => IsPortalView
+        ? IsAdmin
+        : Permissions?.Allows(TenantFeature.ContainerRegistry, AccessLevel.Edit) ?? false;
+
+    private bool MayAdd => IsPortalView
+        ? IsAdmin
+        : Permissions?.Allows(TenantFeature.ContainerRegistry, AccessLevel.Manage) ?? false;
+
+    /// <summary>
     /// When set, this view is scoped to a single environment: only shared credentials and ones
     /// bound to this environment are shown, and new credentials bind to it (or "shared"). Leave
     /// null for an app-wide view (all of the app's environments) or a tenant-wide view.
@@ -615,6 +643,15 @@ else
 
     private async Task AddCredential()
     {
+        // Adding a registry credential brings a new one into being: the top level of Container
+        // Registry on the tenant page, and the customer's Admin in the portal.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(PortalRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         addError = null;
         addSuccess = null;
         saving = true;
@@ -656,6 +693,14 @@ else
             return;
         }
 
+        // A registry password is a secret: on the tenant page it needs Secrets: View on top of
+        // the section's own permission, asked before it is loaded. In the portal anyone may
+        // reveal one, as they always could.
+        if (!IsPortalView && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         revealLoading = true;
         revealedId = cred.Id;
         revealedPassword = null;
@@ -683,6 +728,14 @@ else
 
     private async Task SaveEdit()
     {
+        // Changing a credential's login changes one that exists: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(PortalRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (editId is null) return;
         saving = true;
         try
@@ -715,6 +768,14 @@ else
 
     private async Task SaveScopeEdit(Guid credId)
     {
+        // Moving a credential between environments changes where it is used: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(PortalRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await DockerRegistryService.ChangeScopeAsync(
             TenantId,
             credId, scopeEditValue == Guid.Empty ? null : scopeEditValue);
@@ -746,6 +807,14 @@ else
 
     private async Task SaveSyncConfig(Guid credId)
     {
+        // Pointing a credential at a cluster, namespace and Secret name is Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(PortalRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await DockerRegistryService.ConfigureSyncAsync(TenantId, credId, syncClusterId, syncSecretName, syncNamespace);
         syncConfigId = null;
         await LoadCredentials();
@@ -755,6 +824,14 @@ else
 
     private async Task SyncToKubernetes(DockerRegistryCredential cred)
     {
+        // Pushing the pull secret to the cluster is day-to-day running: Edit.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(PortalRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingId = cred.Id;
         syncOutput.Remove(cred.Id);
 
@@ -770,6 +847,15 @@ else
 
     private async Task DeleteCredential(Guid credId)
     {
+        // Deleting a credential throws its stored password away and cannot be undone: the top
+        // level.
+        if (IsPortalView
+            ? PortalRoleRules.Refuses(PortalRole, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.ContainerRegistry, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await DockerRegistryService.DeleteAsync(TenantId, credId);
         confirmDeleteId = null;
         revealedId = null;

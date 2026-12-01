@@ -5,6 +5,7 @@
 @inject TenantService TenantService
 @inject VaultService VaultService
 @inject AuthenticationStateProvider AuthStateProvider
+@inject ToastService Toasts
 
 @* ===========================================================================
    Three-level drill-down:  Environments ▸ Clusters ▸ Cluster Detail
@@ -132,8 +133,10 @@ else if (selectedEnv is not null)
             </div>
         </div>
     }
-    else
+    else if (Held.Allows(TenantFeature.Clusters, AccessLevel.Manage))
     {
+        @* Registering a cluster brings one into being, so the button is offered only to whoever
+           may do that; the handler asks again either way. *@
         <button class="btn btn-primary btn-sm mb-3" @onclick="() => showAddCluster = true">
             <i class="bi bi-plus-lg me-1"></i>Register Cluster
         </button>
@@ -204,19 +207,22 @@ else
     </div>
     <p class="text-muted small mb-3">Deployment stages for this tenant. Click an environment to manage its clusters.</p>
 
-    <div class="card border-0 shadow-sm mb-4">
-        <div class="card-body py-2">
-            <div class="input-group">
-                <span class="input-group-text bg-transparent border-end-0"><i class="bi bi-plus-circle"></i></span>
-                <input type="text" class="form-control border-start-0" placeholder="New environment name (e.g. Production)"
-                       @bind="newName" @bind:event="oninput"
-                       @onkeydown="@(async (e) => { if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newName)) await Create(); })" />
-                <button class="btn btn-primary" @onclick="Create" disabled="@string.IsNullOrWhiteSpace(newName)">
-                    <i class="bi bi-plus-lg me-1"></i>Add
-                </button>
+    @if (Held.Allows(TenantFeature.Environments, AccessLevel.Manage))
+    {
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-body py-2">
+                <div class="input-group">
+                    <span class="input-group-text bg-transparent border-end-0"><i class="bi bi-plus-circle"></i></span>
+                    <input type="text" class="form-control border-start-0" placeholder="New environment name (e.g. Production)"
+                           @bind="newName" @bind:event="oninput"
+                           @onkeydown="@(async (e) => { if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newName)) await Create(); })" />
+                    <button class="btn btn-primary" @onclick="Create" disabled="@string.IsNullOrWhiteSpace(newName)">
+                        <i class="bi bi-plus-lg me-1"></i>Add
+                    </button>
+                </div>
             </div>
         </div>
-    </div>
+    }
 
     @if (!string.IsNullOrEmpty(errorMessage))
     {
@@ -261,10 +267,13 @@ else
                                 </div>
                             </div>
                             <div class="d-flex align-items-center gap-1">
-                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmDeleteEnvId = env.Id"
-                                        @onclick:stopPropagation="true" title="Unregister environment (no cluster is touched)">
-                                    <i class="bi bi-box-arrow-right"></i>
-                                </button>
+                                @if (Held.Allows(TenantFeature.Environments, AccessLevel.Manage))
+                                {
+                                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmDeleteEnvId = env.Id"
+                                            @onclick:stopPropagation="true" title="Unregister environment (no cluster is touched)">
+                                        <i class="bi bi-box-arrow-right"></i>
+                                    </button>
+                                }
                                 <i class="bi bi-chevron-right text-muted ms-2"></i>
                             </div>
                         </div>
@@ -324,7 +333,10 @@ else
             if (env is not null)
             {
                 await OpenEnvironment(env);
-                showAddCluster = true;
+
+                // The form opens only for whoever may register a cluster; anyone else lands on
+                // the environment's clusters instead.
+                showAddCluster = Held.Allows(TenantFeature.Clusters, AccessLevel.Manage);
             }
         }
     }
@@ -342,6 +354,13 @@ else
 
     private async Task Create()
     {
+        // An environment is a top-level thing of its permission: adding one takes the top level,
+        // the same thing the tree's own "add environment" asks.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Environments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         errorMessage = null;
 
         try
@@ -358,6 +377,13 @@ else
 
     private async Task Delete(Guid id)
     {
+        // Unregistering an environment makes EntKube forget it and every cluster registered in
+        // it, so it takes the top level too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Environments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         confirmDeleteEnvId = null;
         await TenantService.DeleteEnvironmentAsync(TenantId, id);
         await LoadEnvironments();
@@ -463,6 +489,13 @@ else
 
     private async Task CreateCluster()
     {
+        // Registering a cluster brings one into being and stores its admin kubeconfig in the
+        // vault — the top level of Clusters, the same answer every page that registers one gives.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         clusterError = null;
 
         if (string.IsNullOrWhiteSpace(selectedServerUrl))

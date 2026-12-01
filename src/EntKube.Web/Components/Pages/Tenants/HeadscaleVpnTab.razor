@@ -3,6 +3,7 @@
 @inject HeadscaleService HeadscaleService
 @inject ComponentLifecycleService LifecycleService
 @inject ExternalRouteService RouteService
+@inject ToastService Toasts
 
 @* ══════════════════════════════════════════════════════
    Headscale VPN — cluster-level management
@@ -149,7 +150,7 @@ else
                                 }
                             </div>
                             <div class="d-flex align-items-center gap-2">
-                                @if (!string.IsNullOrEmpty(apiKey))
+                                @if (hasApiKey)
                                 {
                                     <i class="bi bi-key-fill text-success"></i>
                                     <span class="small">API key configured</span>
@@ -281,10 +282,10 @@ else
                         <strong>API Key</strong>
                     </div>
                     <div class="card-body py-2">
-                        @if (!string.IsNullOrEmpty(apiKey))
+                        @if (hasApiKey)
                         {
                             <div class="d-flex flex-wrap align-items-center gap-2">
-                                <code class="small user-select-all">@(revealedKeys.Contains("__apikey__") ? apiKey : MaskKey(apiKey))</code>
+                                <code class="small user-select-all">@(revealedApiKey ?? HiddenKey)</code>
                                 <button class="btn btn-sm btn-outline-secondary py-0 px-2"
                                         @onclick='() => ToggleReveal("__apikey__")'
                                         title="@(revealedKeys.Contains("__apikey__") ? "Hide" : "Reveal value")"
@@ -371,12 +372,12 @@ else
                                 </div>
                                 <button class="btn btn-sm btn-primary"
                                         @onclick="DeployRouterAsync"
-                                        disabled="@(routerWorking || string.IsNullOrWhiteSpace(serviceCidr) || string.IsNullOrEmpty(apiKey))">
+                                        disabled="@(routerWorking || string.IsNullOrWhiteSpace(serviceCidr) || !hasApiKey)">
                                     @if (routerWorking) { <span class="spinner-border spinner-border-sm me-1"></span> }
                                     <i class="bi bi-plus me-1"></i>Deploy subnet router
                                 </button>
                             </div>
-                            @if (string.IsNullOrEmpty(apiKey))
+                            @if (!hasApiKey)
                             {
                                 <div class="small text-warning mt-1">
                                     <i class="bi bi-exclamation-triangle me-1"></i>Configure the API key first.
@@ -843,6 +844,10 @@ else
     [Parameter] public Guid ClusterId { get; set; }
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. Everything on this
+    // tab runs the cluster's headscale, so it is the VPN permission's; seeing a key is Secrets'.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private RenderFragment ApiNotReady =>
         @<div class="alert alert-warning d-flex align-items-start gap-2 mt-2">
             <i class="bi bi-key-fill fs-5 mt-1"></i>
@@ -864,7 +869,15 @@ else
 
     private EntKube.Contracts.Catalog.InstalledComponent? component;
     private string? serverUrl;
-    private string? apiKey;
+
+    // Whether headscale has an API key in the vault. The key itself is not kept: every call to
+    // headscale fetches it for that call (ApiKeyAsync), so a VPN viewer's page holds no credential.
+    private bool hasApiKey;
+
+    // The key, once someone allowed to see secrets has asked to see it (ToggleReveal).
+    private string? revealedApiKey;
+    private const string ApiKeyRevealId = "__apikey__";
+    private const string HiddenKey = "••••••••••••••••";
     private bool? reachable;
     private bool checkingReachability;
     private bool hasExternalRoute;
@@ -894,7 +907,42 @@ else
     // Pre-auth keys
     private List<HeadscalePreAuthKey>? preAuthKeys;
     private readonly HashSet<string> revealedKeys = [];
-    private void ToggleReveal(string id) { if (!revealedKeys.Remove(id)) revealedKeys.Add(id); }
+
+    /// <summary>
+    /// Shows or hides a key. The headscale API key and the pre-auth keys are credentials: whoever
+    /// may run the VPN may not necessarily read them, so showing one asks for Secrets: View, and
+    /// the API key is only fetched from the vault into the page once that has been asked.
+    /// </summary>
+    private async Task ToggleReveal(string id)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
+        if (revealedKeys.Remove(id))
+        {
+            // Hidden again: the API key leaves the page with it.
+            if (id == ApiKeyRevealId)
+            {
+                revealedApiKey = null;
+            }
+
+            return;
+        }
+
+        revealedKeys.Add(id);
+
+        if (id == ApiKeyRevealId)
+        {
+            revealedApiKey = await ApiKeyAsync();
+        }
+    }
+
+    /// <summary>
+    /// The API key, fetched from the vault for the one call that needs it and kept nowhere.
+    /// </summary>
+    private async Task<string> ApiKeyAsync() => await HeadscaleService.GetApiKeyAsync(TenantId, ClusterId) ?? "";
 
     private string? keyUser;
     private bool showCreateKey;
@@ -918,13 +966,46 @@ else
     private string? policyText;
     private bool policyWorking;
 
-    private bool IsApiReady => !string.IsNullOrEmpty(serverUrl) && !string.IsNullOrEmpty(apiKey);
+    private bool IsApiReady => !string.IsNullOrEmpty(serverUrl) && hasApiKey;
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
     protected override async Task OnInitializedAsync()
     {
         await LoadSetupAsync();
+
+        // Opening the tab publishes headscale on its hostname when everything it needs is there —
+        // but only for someone who could have pressed "Create Route" (VPN: Edit). Nobody asked for
+        // it, so a viewer is not told no; the route is simply left for someone allowed to make it.
+        if (!PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit))
+        {
+            await CreateRouteOnFirstLoadAsync();
+        }
+    }
+
+    /// <summary>
+    /// Creates the external route on first load when the server URL and a TLS issuer are known and
+    /// no route exists yet. Asked for only by <see cref="OnInitializedAsync"/>, after the permission.
+    /// </summary>
+    private async Task CreateRouteOnFirstLoadAsync()
+    {
+        if (hasExternalRoute
+            || component is null
+            || string.IsNullOrEmpty(serverUrl)
+            || string.IsNullOrEmpty(routeClusterIssuer))
+        {
+            return;
+        }
+
+        try
+        {
+            await HeadscaleService.EnsureExternalRouteAsync(TenantId, component.Id, serverUrl, routeClusterIssuer);
+            hasExternalRoute = true;
+        }
+        catch (Exception ex)
+        {
+            tabError = ex.Message;
+        }
     }
 
     private async Task LoadSetupAsync()
@@ -937,7 +1018,8 @@ else
             if (component is null) return;
 
             serverUrl = await HeadscaleService.GetServerUrlAsync(TenantId, ClusterId);
-            apiKey = await HeadscaleService.GetApiKeyAsync(TenantId, ClusterId);
+            hasApiKey = !string.IsNullOrEmpty(await ApiKeyAsync());
+            revealedApiKey = null;
             hasExternalRoute = await ExternalRouteExistsAsync();
             if (hasExternalRoute && component is not null)
             {
@@ -950,17 +1032,6 @@ else
             string? storedIssuer = await HeadscaleService.GetClusterIssuerAsync(TenantId, ClusterId);
             routeClusterIssuer = storedIssuer
                 ?? (clusterIssuers.Count > 0 ? clusterIssuers[0] : "");
-
-            // Auto-create the external route on first load if all config is present.
-            if (!hasExternalRoute
-                && !string.IsNullOrEmpty(serverUrl)
-                && !string.IsNullOrEmpty(routeClusterIssuer)
-                && component is not null)
-            {
-                await HeadscaleService.EnsureExternalRouteAsync(
-                    TenantId, component.Id, serverUrl, routeClusterIssuer);
-                hasExternalRoute = true;
-            }
         }
         catch (Exception ex)
         {
@@ -1001,12 +1072,12 @@ else
 
     private async Task CheckReachabilityAsync()
     {
-        if (string.IsNullOrEmpty(serverUrl) || string.IsNullOrEmpty(apiKey)) return;
+        if (string.IsNullOrEmpty(serverUrl) || !hasApiKey) return;
         checkingReachability = true;
         StateHasChanged();
         try
         {
-            reachable = await HeadscaleService.IsReachableAsync(serverUrl, apiKey);
+            reachable = await HeadscaleService.IsReachableAsync(serverUrl, await ApiKeyAsync());
         }
         finally
         {
@@ -1016,6 +1087,12 @@ else
 
     private async Task CreateExternalRouteAsync()
     {
+        // Publishing headscale on its hostname exposes the instance that already runs: its configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (component is null || string.IsNullOrEmpty(serverUrl)) return;
         creatingRoute = true;
         tabError = null;
@@ -1037,13 +1114,21 @@ else
 
     private async Task GenerateApiKeyAsync()
     {
+        // Minting the API key EntKube uses to run headscale is a credential of the existing instance.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         generatingKey = true;
         tabError = null;
         try
         {
             string key = await HeadscaleService.GenerateApiKeyAsync(TenantId, ClusterId);
             await HeadscaleService.SaveApiKeyAsync(TenantId, ClusterId, key);
-            apiKey = key;
+            hasApiKey = true;
+            revealedApiKey = null;
+            revealedKeys.Remove(ApiKeyRevealId);
         }
         catch (Exception ex)
         {
@@ -1057,13 +1142,21 @@ else
 
     private async Task RegenerateApiKeyAsync()
     {
+        // Replacing that key is rotating the same credential.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         generatingKey = true;
         tabError = null;
         try
         {
             string key = await HeadscaleService.GenerateApiKeyAsync(TenantId, ClusterId);
             await HeadscaleService.SaveApiKeyAsync(TenantId, ClusterId, key);
-            apiKey = key;
+            hasApiKey = true;
+            revealedApiKey = null;
+            revealedKeys.Remove(ApiKeyRevealId);
         }
         catch (Exception ex)
         {
@@ -1077,11 +1170,19 @@ else
 
     private async Task SaveManualApiKeyAsync()
     {
+        // Storing a key someone pasted is the same credential, supplied by hand.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(manualApiKey)) return;
         try
         {
             await HeadscaleService.SaveApiKeyAsync(TenantId, ClusterId, manualApiKey.Trim());
-            apiKey = manualApiKey.Trim();
+            hasApiKey = true;
+            revealedApiKey = null;
+            revealedKeys.Remove(ApiKeyRevealId);
             manualApiKey = null;
         }
         catch (Exception ex)
@@ -1092,6 +1193,12 @@ else
 
     private async Task SwitchToPassthroughAsync()
     {
+        // Switching the route to TLS passthrough re-applies headscale's manifests: its configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         switchingPassthrough = true;
         passthroughMsg = null;
         try
@@ -1112,12 +1219,18 @@ else
 
     private async Task DeployRouterAsync()
     {
+        // The subnet router is a feature of the existing headscale, deployed onto the same cluster.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(serverUrl) || string.IsNullOrEmpty(serviceCidr)) return;
         routerWorking = true;
         tabError = null;
         try
         {
-            await HeadscaleService.SetupInfraAuthKeyAsync(TenantId, ClusterId, serverUrl, apiKey!);
+            await HeadscaleService.SetupInfraAuthKeyAsync(TenantId, ClusterId, serverUrl, await ApiKeyAsync());
             await HeadscaleService.DeploySubnetRouterAsync(TenantId, ClusterId, serverUrl, serviceCidr);
             routerRunning = true;
         }
@@ -1133,6 +1246,12 @@ else
 
     private async Task RemoveRouterAsync()
     {
+        // Removing it is the same feature, switched off.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routerWorking = true;
         tabError = null;
         try
@@ -1155,7 +1274,7 @@ else
     private async Task LoadUsersAsync()
     {
         if (!IsApiReady) return;
-        try { users = await HeadscaleService.ListUsersAsync(serverUrl!, apiKey!); }
+        try { users = await HeadscaleService.ListUsersAsync(serverUrl!, await ApiKeyAsync()); }
         catch (Exception ex) { tabError = ex.Message; }
         StateHasChanged();
     }
@@ -1169,12 +1288,18 @@ else
 
     private async Task CreateUserAsync()
     {
+        // A headscale user lives inside the instance: adding one is running it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(newUserName)) return;
         userWorking = true;
         tabError = null;
         try
         {
-            await HeadscaleService.CreateUserAsync(serverUrl!, apiKey!, newUserName.Trim());
+            await HeadscaleService.CreateUserAsync(serverUrl!, await ApiKeyAsync(), newUserName.Trim());
             newUserName = null;
             showCreateUser = false;
             await LoadUsersAsync();
@@ -1191,12 +1316,18 @@ else
 
     private async Task ConfirmDeleteUserAsync()
     {
+        // Removing a user is the same, in the other direction.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (pendingDeleteUser is null) return;
         userWorking = true;
         tabError = null;
         try
         {
-            await HeadscaleService.DeleteUserAsync(serverUrl!, apiKey!, pendingDeleteUser.Name);
+            await HeadscaleService.DeleteUserAsync(serverUrl!, await ApiKeyAsync(), pendingDeleteUser.Name);
             confirmDeleteUser = null;
             pendingDeleteUser = null;
             await LoadUsersAsync();
@@ -1207,19 +1338,52 @@ else
 
     // ── Pre-auth keys ─────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Lists the chosen user's pre-auth keys. Anyone who may look at the VPN sees which keys
+    /// exist, whose they are, whether they are reusable or ephemeral, when they expire and whether
+    /// they were used. The key itself is a credential — whoever holds it can join a machine to the
+    /// mesh — so it is kept only for someone who may also see secrets.
+    /// </summary>
     private async Task LoadPreAuthKeysAsync()
     {
-        if (!IsApiReady || string.IsNullOrEmpty(keyUser)) return;
+        if (!IsApiReady || string.IsNullOrEmpty(keyUser))
+        {
+            return;
+        }
+
         try
         {
-            preAuthKeys = await HeadscaleService.ListPreAuthKeysAsync(serverUrl!, apiKey!, keyUser!);
+            List<HeadscalePreAuthKey> listed = await HeadscaleService.ListPreAuthKeysAsync(serverUrl!, await ApiKeyAsync(), keyUser!);
+
+            // Headscale hands back every key in full. Without Secrets: View the values are blanked
+            // here, before the list reaches the page: what is in a component's state can be
+            // rendered, so masking in the markup alone is not enough. This runs on load and when the
+            // user is changed, not on a click, so it says nothing — the key column simply stays
+            // hidden.
+            if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View))
+            {
+                listed = [.. listed.Select(k => k with { Key = "" })];
+            }
+
+            preAuthKeys = listed;
         }
-        catch (Exception ex) { tabError = ex.Message; }
+        catch (Exception ex)
+        {
+            tabError = ex.Message;
+        }
+
         StateHasChanged();
     }
 
     private async Task CreatePreAuthKeyAsync()
     {
+        // A pre-auth key lets a machine join the mesh. Issuing one is running the instance, and the
+        // person who issues it sees it once, at this level: it is theirs, just made.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(keyUser)) return;
         keyWorking = true;
         tabError = null;
@@ -1227,7 +1391,7 @@ else
         try
         {
             HeadscalePreAuthKey key = await HeadscaleService.CreatePreAuthKeyAsync(
-                serverUrl!, apiKey!, keyUser!, newKeyReusable, newKeyEphemeral);
+                serverUrl!, await ApiKeyAsync(), keyUser!, newKeyReusable, newKeyEphemeral);
             newKeyResult = key.Key;
             showCreateKey = false;
             await LoadPreAuthKeysAsync();
@@ -1244,12 +1408,36 @@ else
 
     private async Task ConfirmExpireKeyAsync()
     {
+        // Expiring a pre-auth key revokes it: running the instance.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (pendingExpireKey is null || string.IsNullOrEmpty(keyUser)) return;
         keyWorking = true;
         tabError = null;
         try
         {
-            await HeadscaleService.ExpirePreAuthKeyAsync(serverUrl!, apiKey!, keyUser!, pendingExpireKey.Key);
+            // Headscale expires a key by its value, and the list on the page may hold the key
+            // blanked (its viewer may run the VPN without seeing its secrets). So we ask headscale
+            // for the user's keys again, find this one by its id, and hand its value straight on —
+            // it is used for this call and kept nowhere.
+            string expireId = pendingExpireKey.Id;
+            string apiKey = await ApiKeyAsync();
+            List<HeadscalePreAuthKey> current = await HeadscaleService.ListPreAuthKeysAsync(serverUrl!, apiKey, keyUser!);
+            HeadscalePreAuthKey? target = current.FirstOrDefault(k => k.Id == expireId);
+
+            if (target is null)
+            {
+                // The key is gone already (someone else removed it): there is nothing left to expire.
+                confirmExpireKey = null;
+                pendingExpireKey = null;
+                await LoadPreAuthKeysAsync();
+                return;
+            }
+
+            await HeadscaleService.ExpirePreAuthKeyAsync(serverUrl!, apiKey, keyUser!, target.Key);
             confirmExpireKey = null;
             pendingExpireKey = null;
             await LoadPreAuthKeysAsync();
@@ -1263,7 +1451,7 @@ else
     private async Task LoadNodesAsync()
     {
         if (!IsApiReady) return;
-        try { nodes = await HeadscaleService.ListNodesAsync(serverUrl!, apiKey!); }
+        try { nodes = await HeadscaleService.ListNodesAsync(serverUrl!, await ApiKeyAsync()); }
         catch (Exception ex) { tabError = ex.Message; }
         StateHasChanged();
     }
@@ -1276,10 +1464,16 @@ else
 
     private async Task ConfirmDeleteNodeAsync()
     {
+        // Removing a node from the mesh: it can join again with a key.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (pendingDeleteNode is null) return;
         try
         {
-            await HeadscaleService.DeleteNodeAsync(serverUrl!, apiKey!, pendingDeleteNode.Id);
+            await HeadscaleService.DeleteNodeAsync(serverUrl!, await ApiKeyAsync(), pendingDeleteNode.Id);
             confirmDeleteNode = null;
             pendingDeleteNode = null;
             await LoadNodesAsync();
@@ -1292,21 +1486,27 @@ else
     private async Task LoadRoutesAsync()
     {
         if (!IsApiReady) return;
-        try { routes = await HeadscaleService.ListRoutesAsync(serverUrl!, apiKey!); }
+        try { routes = await HeadscaleService.ListRoutesAsync(serverUrl!, await ApiKeyAsync()); }
         catch (Exception ex) { tabError = ex.Message; }
         StateHasChanged();
     }
 
     private async Task ToggleRouteAsync(HeadscaleRoute r, bool enable)
     {
+        // Approving or withdrawing a route a node advertises is the mesh's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeWorking = true;
         tabError = null;
         try
         {
             if (enable)
-                await HeadscaleService.EnableRouteAsync(serverUrl!, apiKey!, r.Id);
+                await HeadscaleService.EnableRouteAsync(serverUrl!, await ApiKeyAsync(), r.Id);
             else
-                await HeadscaleService.DisableRouteAsync(serverUrl!, apiKey!, r.Id);
+                await HeadscaleService.DisableRouteAsync(serverUrl!, await ApiKeyAsync(), r.Id);
             await LoadRoutesAsync();
         }
         catch (Exception ex) { tabError = ex.Message; }
@@ -1315,11 +1515,17 @@ else
 
     private async Task ApproveAllRoutesAsync()
     {
+        // The same, for every advertised route at once.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         routeWorking = true;
         tabError = null;
         try
         {
-            await HeadscaleService.EnableAllRoutesAsync(serverUrl!, apiKey!);
+            await HeadscaleService.EnableAllRoutesAsync(serverUrl!, await ApiKeyAsync());
             await LoadRoutesAsync();
         }
         catch (Exception ex) { tabError = ex.Message; }
@@ -1331,17 +1537,23 @@ else
     private async Task LoadPolicyAsync()
     {
         if (!IsApiReady) return;
-        try { policyText = await HeadscaleService.GetPolicyAsync(serverUrl!, apiKey!); }
+        try { policyText = await HeadscaleService.GetPolicyAsync(serverUrl!, await ApiKeyAsync()); }
         catch (Exception ex) { tabError = ex.Message; }
         StateHasChanged();
     }
 
     private async Task SavePolicyAsync()
     {
+        // The ACL policy is the mesh's configuration.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrEmpty(policyText)) return;
         policyWorking = true;
         tabError = null;
-        try { await HeadscaleService.SetPolicyAsync(serverUrl!, apiKey!, policyText); }
+        try { await HeadscaleService.SetPolicyAsync(serverUrl!, await ApiKeyAsync(), policyText); }
         catch (Exception ex) { tabError = ex.Message; }
         finally { policyWorking = false; }
     }
@@ -1350,6 +1562,12 @@ else
 
     private static string MaskKey(string key)
     {
+        // A key that was not loaded (no Secrets: View) shows as hidden rather than as nothing.
+        if (key.Length == 0)
+        {
+            return HiddenKey;
+        }
+
         if (key.Length <= 8) return new string('*', key.Length);
         return key[..4] + new string('*', key.Length - 8) + key[^4..];
     }

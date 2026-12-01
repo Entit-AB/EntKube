@@ -1,7 +1,9 @@
+@using EntKube.Web.Data
 @using EntKube.Web.Services
 @using EntKube.Web.Services.ScrapeMonitors
 @implements IDisposable
 @inject IScrapeMonitors Monitors
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════════════
    ScrapeMonitorsPanel — the ServiceMonitors and PodMonitors EntKube keeps for
@@ -164,6 +166,9 @@ else if (plan is not null)
 
     [Parameter] public required Guid ClusterId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private ScrapeMonitorPlan? plan;
     private string? planError;
     private bool loading = true;
@@ -237,6 +242,13 @@ else if (plan is not null)
 
     private async Task ApplyAsync()
     {
+        // Applying deletes and rewrites the cluster's ServiceMonitors and PodMonitors: monitoring
+        // configuration, which every panel that offers this button holds at Monitoring: Edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (Busy || plan is not { HasChanges: true } before) return;
 
         applying = true;

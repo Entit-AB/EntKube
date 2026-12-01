@@ -37,6 +37,14 @@ public class ApiTokenScopeGrantTests : BunitContext, IDisposable
         TestDbContextFactory factory = new(connection);
         Services.AddSingleton(new ApiTokenService(factory, NullLogger<ApiTokenService>.Instance));
         Services.AddSingleton(new TenantRoleService(factory));
+        Services.AddSingleton(new ToastService());
+
+        // Minting a token first asks the tenant page's permissions for API tokens: Manage, and these
+        // tests hand down everything so that question is always answered yes. What they are about is
+        // the rule after it - a token carries no more than its minter's role, which the tab reads
+        // from the signed-in person's own role, not from what the page hands down - so the role
+        // each test seeds still decides whether the token is minted.
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
         JSInterop.Mode = JSRuntimeMode.Loose;
     }
 

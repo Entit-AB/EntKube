@@ -1,7 +1,7 @@
 @using EntKube.Web.Data
 @using EntKube.Web.Services
 @inject ConnectivityGraphService ConnectivityService
-@inject ToastService Toast
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    ConnectivityTab — least-privilege connectivity for this app in this
@@ -278,7 +278,7 @@ else
                         <input class="form-control form-control-sm" placeholder="why" @bind="newRule.Description" />
                     </div>
                     <div class="col-auto">
-                        <button class="btn btn-sm btn-primary" @onclick="AddRule" disabled="@savingRule">
+                        <button class="btn btn-sm btn-primary" @onclick="AddRule" disabled="@(savingRule || !CanChange)">
                             @if (savingRule) { <span class="spinner-border spinner-border-sm"></span> } else { <i class="bi bi-plus-lg"></i> }
                             Add
                         </button>
@@ -301,7 +301,7 @@ else
                                         <td class="small">@(r.Port?.ToString() ?? "any")/@r.Protocol.ToString().ToUpperInvariant()</td>
                                         <td class="small text-muted">@r.Description</td>
                                         <td class="text-end">
-                                            <button class="btn btn-sm btn-link text-danger p-0" @onclick="() => DeleteRule(r.Id)" title="Delete">
+                                            <button class="btn btn-sm btn-link text-danger p-0" @onclick="() => DeleteRule(r.Id)" disabled="@(!CanChange)" title="Delete">
                                                 <i class="bi bi-trash"></i>
                                             </button>
                                         </td>
@@ -347,7 +347,7 @@ else
                         <input class="form-control form-control-sm" placeholder="why" @bind="newDep.Description" />
                     </div>
                     <div class="col-auto">
-                        <button class="btn btn-sm btn-primary" @onclick="AddDep" disabled="@savingDep">
+                        <button class="btn btn-sm btn-primary" @onclick="AddDep" disabled="@(savingDep || !CanChange)">
                             @if (savingDep) { <span class="spinner-border spinner-border-sm"></span> } else { <i class="bi bi-plus-lg"></i> }
                             Add
                         </button>
@@ -369,7 +369,7 @@ else
                                         <td class="small">@d.Port/@d.Protocol.ToString().ToUpperInvariant()</td>
                                         <td class="small text-muted">@d.Description</td>
                                         <td class="text-end">
-                                            <button class="btn btn-sm btn-link text-danger p-0" @onclick="() => DeleteDep(d.Id)" title="Delete">
+                                            <button class="btn btn-sm btn-link text-danger p-0" @onclick="() => DeleteDep(d.Id)" disabled="@(!CanChange)" title="Delete">
                                                 <i class="bi bi-trash"></i>
                                             </button>
                                         </td>
@@ -397,10 +397,10 @@ else
                     else { <i class="bi bi-eye me-1"></i> }
                     Preview policies
                 </button>
-                @if (!IsReadOnly)
+                @if (!IsPortalView)
                 {
                     <button class="btn btn-sm btn-success" @onclick="ApplyPolicies"
-                            disabled="@(applying || policyPlans is null || policyPlans.Count == 0)">
+                            disabled="@(applying || !CanChange || policyPlans is null || policyPlans.Count == 0)">
                         @if (applying) { <span class="spinner-border spinner-border-sm me-1"></span> }
                         else { <i class="bi bi-cloud-upload me-1"></i> }
                         Apply to clusters
@@ -499,10 +499,12 @@ else
     @* Who may call the app is decided above; whether those calls must prove their identity is here. *@
     @if (TenantId is { } tenantId)
     {
-        <MeshMtlsPanel AppId="AppId" EnvironmentId="EnvironmentId" TenantId="tenantId" />
+        <MeshMtlsPanel AppId="AppId" EnvironmentId="EnvironmentId" TenantId="tenantId"
+                       IsPortalView="IsPortalView" AccessRole="AccessRole" />
 
         @* Egress is declared above; this is the client certificate that authenticates it. *@
-        <OutboundMtlsPanel AppId="AppId" TenantId="tenantId" EnvironmentId="EnvironmentId" />
+        <OutboundMtlsPanel AppId="AppId" TenantId="tenantId" EnvironmentId="EnvironmentId"
+                           IsPortalView="IsPortalView" AccessRole="AccessRole" />
     }
 
     <div class="text-muted small mt-3">
@@ -525,8 +527,24 @@ else
     [Parameter] public required Guid TenantId { get; set; }
     [Parameter] public string? AppName { get; set; }
 
-    /// <summary>Portal (customer) view can preview policies but not apply them to clusters.</summary>
-    [Parameter] public bool IsReadOnly { get; set; }
+    /// <summary>
+    /// Shown in the customer portal: the person is a customer, handed no tenant permissions, and
+    /// their portal role decides what they may change. The portal previews policies but is not
+    /// offered the button that applies them.
+    /// </summary>
+    [Parameter] public bool IsPortalView { get; set; }
+
+    /// <summary>The customer's role, in the portal. Not told, it is Viewer: nothing changes.</summary>
+    [Parameter] public CustomerAccessRole AccessRole { get; set; } = CustomerAccessRole.Viewer;
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the authoring buttons are worth offering: a portal Admin, or Governance: Edit on
+    // the tenant page. Courtesy only — each handler asks for itself.
+    private bool CanChange => IsPortalView
+        ? AccessRole >= CustomerAccessRole.Admin
+        : Permissions?.Allows(TenantFeature.Governance, AccessLevel.Edit) ?? false;
 
     private ConnectivityGraph? graph;
     private List<ConnectivityFinding>? findings;
@@ -591,6 +609,15 @@ else
 
     private async Task AddRule()
     {
+        // Declaring who this app may call, or be called by, is governing it. On the tenant
+        // page that is Governance: Edit; in the portal, network rules are a customer Admin's.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingRule = true;
         try
         {
@@ -601,12 +628,12 @@ else
             await ConnectivityService.AddRuleAsync(TenantId, newRule);
             newRule = NewRule();
             newRulePort = null;
-            Toast.Success("Connectivity rule added.");
+            Toasts.Success("Connectivity rule added.");
             await Reload();
         }
         catch (Exception ex)
         {
-            Toast.Error(ex.Message);
+            Toasts.Error(ex.Message);
         }
         finally
         {
@@ -616,13 +643,29 @@ else
 
     private async Task DeleteRule(Guid id)
     {
+        // Removing a rule: the same as declaring one.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await ConnectivityService.DeleteRuleAsync(TenantId, id);
-        Toast.Info("Rule removed.");
+        Toasts.Info("Rule removed.");
         await Reload();
     }
 
     private async Task AddDep()
     {
+        // Declaring an internet host the app may reach: the same as a rule.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingDep = true;
         try
         {
@@ -630,12 +673,12 @@ else
             newDep.EnvironmentId = EnvironmentId;
             await ConnectivityService.AddExternalDependencyAsync(TenantId, newDep);
             newDep = NewDep();
-            Toast.Success("Internet egress added.");
+            Toasts.Success("Internet egress added.");
             await Reload();
         }
         catch (Exception ex)
         {
-            Toast.Error(ex.Message);
+            Toasts.Error(ex.Message);
         }
         finally
         {
@@ -645,8 +688,16 @@ else
 
     private async Task DeleteDep(Guid id)
     {
+        // Removing it: the same.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await ConnectivityService.DeleteExternalDependencyAsync(TenantId, id);
-        Toast.Info("Internet egress removed.");
+        Toasts.Info("Internet egress removed.");
         await Reload();
     }
 
@@ -661,7 +712,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Error(ex.Message);
+            Toasts.Error(ex.Message);
         }
         finally
         {
@@ -671,17 +722,27 @@ else
 
     private async Task ApplyPolicies()
     {
+        // Applying turns the declared rules into NetworkPolicies, ServiceEntries and
+        // AuthorizationPolicies on the clusters. The portal does not offer the button, but the
+        // handler holds the same rule as the rules it applies.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Governance, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applying = true;
         try
         {
             applyResults = await ConnectivityService.ApplyNetworkPoliciesAsync(TenantId, AppId, EnvironmentId);
             bool allOk = applyResults.All(r => r.Success);
-            if (allOk) { Toast.Success("NetworkPolicies applied."); }
-            else { Toast.Warning("Some targets failed — see results."); }
+            if (allOk) { Toasts.Success("NetworkPolicies applied."); }
+            else { Toasts.Warning("Some targets failed — see results."); }
         }
         catch (Exception ex)
         {
-            Toast.Error(ex.Message);
+            Toasts.Error(ex.Message);
         }
         finally
         {
