@@ -6,6 +6,7 @@
 @inject PrometheusService PrometheusService
 @inject IScrapeMonitors Monitors
 @inject IDbContextFactory<DataServicesDbContext> DbFactory
+@inject ToastService Toasts
 
 @if (isLoading)
 {
@@ -165,7 +166,14 @@ else
 }
 
 @code {
+    // The tenant whose page the panel is on. A Kubernetes cluster can be shared by several
+    // tenants, so this is who the panel shows databases for and who it acts as.
+    [Parameter] public required Guid TenantId { get; set; }
+
     [Parameter] public required Guid ClusterId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
     private List<(CnpgRef Database, CnpgMetricsSummary Summary)> summaries = [];
     private List<string> errors = [];
@@ -195,8 +203,11 @@ else
         List<CnpgRef> databases;
         using (DataServicesDbContext db = DbFactory.CreateDbContext())
         {
+            // Only this tenant's databases. A Kubernetes cluster can be shared, and filtered by the
+            // cluster alone the panel listed every tenant's databases on it — their metrics, and a
+            // button that applied monitors as their owner.
             databases = await db.CnpgClusters
-                .Where(c => c.KubernetesClusterId == ClusterId)
+                .Where(c => c.KubernetesClusterId == ClusterId && c.TenantId == TenantId)
                 .OrderBy(c => c.Name).ThenBy(c => c.Namespace)
                 .Select(c => new CnpgRef(c.Id, c.TenantId, c.Name, c.Namespace))
                 .ToListAsync();
@@ -269,12 +280,21 @@ else
     /// </summary>
     private async Task ApplyMonitors(CnpgRef database)
     {
+        // The monitors are monitoring configuration for the whole Kubernetes cluster, not the
+        // database, so this asks for Monitoring: Edit — whoever runs the databases may not run
+        // monitoring.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applying = database.Id;
         applyMessages.Remove(database.Id);
         StateHasChanged();
         try
         {
-            KubernetesOperationResult<ScrapeMonitorPlan> result = await Monitors.ApplyAsync(database.TenantId, ClusterId);
+            // As the page's own tenant, and nobody else.
+            KubernetesOperationResult<ScrapeMonitorPlan> result = await Monitors.ApplyAsync(TenantId, ClusterId);
             applyMessages[database.Id] = MonitorsApplied.From(
                 result, MonitorsApplied.DatabaseKey(database.Namespace, database.Name));
         }

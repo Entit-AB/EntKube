@@ -1109,6 +1109,43 @@ public class ElasticsearchServiceTests : IDisposable
 
         applied.Single(m => m.Contains("kind: Elasticsearch")).Should().NotContain("secureSettings");
     }
+
+    /// <summary>
+    /// The "Edit topology" form resizes a running cluster, which a role with Databases: Edit may
+    /// do. The form used to carry the stack version too, and the update applied whatever it held —
+    /// an upgrade, or a downgrade Elasticsearch cannot perform, without the upgrade's plan, its
+    /// blockers or the Manage level it asks for. The version changes through the upgrade alone;
+    /// an edit keeps the one the cluster runs.
+    /// </summary>
+    [Fact]
+    public async Task AnEditOfTheTopology_KeepsTheVersionTheClusterRuns()
+    {
+        (ElasticsearchCluster c, _) = await SeedClusterWithStorageAsync(withCredentials: false);
+        ArrangeCluster(TwoNodes, NoPods);
+        ArrangeSucceedingJob();
+
+        List<string> applied = [];
+        k8s.Setup(x => x.ApplyManifestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, CancellationToken>((m, _, _) => applied.Add(m))
+            .ReturnsAsync(string.Empty);
+
+        // A resize that also names a different major version, as a hand-edited form would.
+        ElasticsearchCluster edited = SampleCluster();
+        edited.Id = c.Id;
+        edited.HotCount = 3;
+        edited.Version = "10.0.0";
+
+        await sut.UpdateClusterAsync(tenantId, edited);
+
+        // The resize is applied, at the version the cluster already runs.
+        applied.Single(m => m.Contains("kind: Elasticsearch")).Should().Contain("version: 9.5.0");
+        applied.Should().NotContain(m => m.Contains("version: 10.0.0"));
+
+        ElasticsearchCluster stored = await db.ElasticsearchClusters.AsNoTracking().SingleAsync(x => x.Id == c.Id);
+        stored.Version.Should().Be("9.5.0");
+        stored.HotCount.Should().Be(3);
+    }
+
     // ──────── Listing and restoring ────────
 
     private const string RepositoryListing = """

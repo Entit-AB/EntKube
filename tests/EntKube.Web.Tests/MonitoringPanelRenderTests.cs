@@ -25,6 +25,11 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
     private readonly InterceptingTestDb testDb = new(TestRootKey);
     private readonly ScrapedClusterFake cluster = new();
     private readonly RecordingMonitors monitors = new();
+    private readonly ToastService toasts = new();
+
+    // What the person looking at the panel may do. Everybody may do everything unless a test says
+    // otherwise: the panels' own behaviour is what most of these tests are about.
+    private EffectivePermissions permissions = EffectivePermissions.Everything;
 
     public MonitoringPanelRenderTests()
     {
@@ -35,6 +40,8 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         Services.AddSingleton(cluster.Prometheus);
         Services.AddSingleton<IDbContextFactory<DataServicesDbContext>>(testDb.Factory);
         Services.AddSingleton<IScrapeMonitors>(monitors);
+        Services.AddSingleton(toasts);
+        Services.AddCascadingValue(_ => permissions);
         Services.AddSingleton(new RabbitMQService(
             testDb.Factory, TestServices.NoClusterAccess, vault, catalog, delivery));
 
@@ -90,7 +97,7 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
         cluster.ServeDatabasePods("web", "shop");
 
         IRenderedComponent<DatabaseMonitoringPanel> cut = Render<DatabaseMonitoringPanel>(
-            ps => ps.Add(p => p.ClusterId, cluster.ClusterId));
+            ps => ps.Add(p => p.TenantId, cluster.TenantId).Add(p => p.ClusterId, cluster.ClusterId));
         cut.WaitForAssertion(() => cut.FindAll("[data-database]").Should().HaveCount(2));
         return cut;
     }
@@ -363,8 +370,11 @@ public sealed class MonitoringPanelRenderTests : BunitContext, IDisposable
     private IRenderedComponent<RabbitMQMonitoringPanel> Brokers(params RabbitMQCluster[] brokers)
     {
         Seed([.. brokers]);
+        // Applying monitors asks Monitoring: Edit; these stories are about what the panel shows
+        // and does for someone who may, so it is handed a role that may do everything.
         IRenderedComponent<RabbitMQMonitoringPanel> cut = Render<RabbitMQMonitoringPanel>(ps => ps
-            .Add(p => p.ClusterId, cluster.ClusterId).Add(p => p.TenantId, cluster.TenantId));
+            .Add(p => p.ClusterId, cluster.ClusterId).Add(p => p.TenantId, cluster.TenantId)
+            .AddCascadingValue(EffectivePermissions.Everything));
         cut.WaitForAssertion(() => cut.Markup.Should().NotContain("Loading RabbitMQ metrics"));
         return cut;
     }
