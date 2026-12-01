@@ -2,6 +2,7 @@
 @using EntKube.Web.Data
 @using EntKube.Web.Services
 @inject KeycloakService KeycloakService
+@inject ToastService Toasts
 
 @* Realm management for customer portal — same as IdentityTab realm detail
    but without the ability to create realms or manage themes. *@
@@ -44,7 +45,7 @@
     {
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(users?.Count ?? 0) users</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => showAddUser = !showAddUser">
+            <button class="btn btn-sm btn-primary" @onclick="() => showAddUser = !showAddUser" disabled="@(!IsAdmin)">
                 <i class="bi bi-person-plus me-1"></i>Add User
             </button>
         </div>
@@ -129,6 +130,7 @@
                                 </button>
                                 <button class="btn btn-sm btn-outline-danger border-0"
                                         aria-label="@($"Delete user {user.Username}")"
+                                        disabled="@(!IsAdmin)"
                                         @onclick="() => confirmDeleteUserId = user.Id">
                                     <i class="bi bi-trash"></i>
                                 </button>
@@ -293,7 +295,7 @@
     {
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(pClients?.Count ?? 0) clients</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => pShowAddClient = !pShowAddClient">
+            <button class="btn btn-sm btn-primary" @onclick="() => pShowAddClient = !pShowAddClient" disabled="@(!IsAdmin)">
                 <i class="bi bi-plus-circle me-1"></i>Add Client
             </button>
         </div>
@@ -368,6 +370,7 @@
                             <div class="d-flex gap-1" @onclick:stopPropagation>
                                 <button class="btn btn-sm btn-outline-danger border-0"
                                         aria-label="@($"Delete client {client.ClientId}")"
+                                        disabled="@(!IsAdmin)"
                                         @onclick="() => DeletePortalClient(client.Id)">
                                     <i class="bi bi-trash"></i>
                                 </button>
@@ -470,7 +473,7 @@
                                             </button>
                                         </div>
                                         <button class="btn btn-sm btn-warning" @onclick="RegeneratePortalSecret"
-                                                disabled="@pSavingClient">
+                                                disabled="@(pSavingClient || !IsAdmin)">
                                             @if (pSavingClient) { <span class="spinner-border spinner-border-sm me-1"></span> }
                                             Regenerate Secret
                                         </button>
@@ -786,7 +789,7 @@
     {
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(idps?.Count ?? 0) providers</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => showAddIdp = !showAddIdp">
+            <button class="btn btn-sm btn-primary" @onclick="() => showAddIdp = !showAddIdp" disabled="@(!IsAdmin)">
                 <i class="bi bi-plus-circle me-1"></i>Add Provider
             </button>
         </div>
@@ -854,7 +857,8 @@
                             </div>
                             <button class="btn btn-sm btn-outline-danger border-0"
                                     aria-label="@($"Delete identity provider {idp.Alias}")"
-                                    @onclick="() => confirmDeleteIdpAlias = idp.Alias">
+                                    disabled="@(!IsAdmin)"
+                                        @onclick="() => confirmDeleteIdpAlias = idp.Alias">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -883,7 +887,7 @@
     {
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(groups?.Count ?? 0) groups</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => showAddGroup = !showAddGroup">
+            <button class="btn btn-sm btn-primary" @onclick="() => showAddGroup = !showAddGroup" disabled="@(!IsAdmin)">
                 <i class="bi bi-people me-1"></i>Add Group
             </button>
         </div>
@@ -920,7 +924,8 @@
                             <span><i class="bi bi-people me-2 text-muted"></i>@g.Name <span class="text-muted small">@g.Path</span></span>
                             <button class="btn btn-sm btn-outline-danger border-0"
                                     aria-label="@($"Delete group {g.Name}")"
-                                    @onclick="() => confirmDeleteGroupId = g.Id">
+                                    disabled="@(!IsAdmin)"
+                                        @onclick="() => confirmDeleteGroupId = g.Id">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -949,7 +954,7 @@
     {
         <div class="d-flex justify-content-between align-items-center mb-3">
             <span class="text-muted small">@(orgs?.Count ?? 0) organizations (Keycloak 26+)</span>
-            <button class="btn btn-sm btn-primary" @onclick="() => showAddOrg = !showAddOrg">
+            <button class="btn btn-sm btn-primary" @onclick="() => showAddOrg = !showAddOrg" disabled="@(!IsAdmin)">
                 <i class="bi bi-building me-1"></i>Add Organization
             </button>
         </div>
@@ -1011,6 +1016,15 @@
 @code {
     [Parameter] public required KeycloakRealm Realm { get; set; }
     [Parameter] public Guid TenantId { get; set; }
+
+    /// <summary>
+    /// The customer's role. The portal hands its people no tenant permissions, so this decides
+    /// every change made here: a Viewer looks, an Operator also resets passwords, an Admin manages
+    /// the realm. Not told, it is Viewer — nothing changes.
+    /// </summary>
+    [Parameter] public CustomerAccessRole AccessRole { get; set; } = CustomerAccessRole.Viewer;
+
+    private bool IsAdmin => AccessRole >= CustomerAccessRole.Admin;
 
     private string activeTab = "users";
 
@@ -1135,6 +1149,12 @@
 
     private async Task AddUser()
     {
+        // Creating an account in the customer's realm changes who can sign in: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         savingUser = true;
         userError = null;
         try
@@ -1153,6 +1173,12 @@
 
     private async Task DeleteUser(string userId)
     {
+        // Deleting an account removes somebody's sign-in for good: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         deletingItem = true;
         try
         {
@@ -1166,6 +1192,12 @@
 
     private async Task AddIdp()
     {
+        // An identity provider decides who can sign in from elsewhere: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         savingIdp = true;
         idpError = null;
         try
@@ -1183,6 +1215,12 @@
 
     private async Task DeleteIdp(string alias)
     {
+        // Removing one: the same.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         deletingItem = true;
         try
         {
@@ -1196,6 +1234,12 @@
 
     private async Task AddGroup()
     {
+        // Groups shape what the realm's users are granted: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         savingGroup = true;
         groupError = null;
         try
@@ -1211,6 +1255,12 @@
 
     private async Task DeleteGroup(string groupId)
     {
+        // Removing one: the same.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         deletingItem = true;
         try
         {
@@ -1224,6 +1274,12 @@
 
     private async Task AddOrg()
     {
+        // An organisation in the realm: an Admin's, like a group.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         savingOrg = true;
         orgError = null;
         try
@@ -1301,6 +1357,14 @@
 
     private async Task SavePortalUserProfile(string userId)
     {
+        // The profile form also saves the user's attributes, and attributes become claims in
+        // tokens through the clients' mappers — they can carry authorisation. So this is an Admin's,
+        // not an Operator's day-to-day help.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         portalSavingUser = true;
         portalUserEditError = null;
         try
@@ -1319,6 +1383,12 @@
 
     private async Task SavePortalUserAttributes(string userId)
     {
+        // Attributes become token claims: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         portalSavingUser = true;
         portalUserEditError = null;
         try
@@ -1337,6 +1407,12 @@
 
     private async Task ResetPortalUserPassword(string userId)
     {
+        // Resetting a password for somebody locked out is the day-to-day help an Operator gives.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Operator, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(portalPasswordModel.NewPassword)) return;
         portalSavingUser = true;
         portalUserEditError = null;
@@ -1362,6 +1438,12 @@
 
     private async Task AddPortalClient()
     {
+        // A client is an application allowed to sign people in: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         pSavingClient = true;
         pClientError = null;
         try
@@ -1397,6 +1479,12 @@
         pClientEditError = null;
         if (tab == "secret" && pClientSecret is null && pSelectedClientUuid is not null)
         {
+            // The client's secret is a credential: only an Admin has it loaded into the page.
+            if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+            {
+                return;
+            }
+
             try { pClientSecret = await KeycloakService.GetClientSecretAsync(TenantId, Realm.Id, pSelectedClientUuid); }
             catch (Exception ex) { pClientEditError = ex.Message; }
         }
@@ -1416,6 +1504,12 @@
 
     private async Task SavePortalClientSettings()
     {
+        // Its redirect URIs and flows decide where tokens go: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         if (pClientDetail is null) return;
         pSavingClient = true;
         pClientEditError = null;
@@ -1430,6 +1524,12 @@
 
     private async Task DeletePortalClient(string clientUuid)
     {
+        // Removing a client: the same.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         pClientError = null;
         try
         {
@@ -1442,6 +1542,12 @@
 
     private async Task RegeneratePortalSecret()
     {
+        // Minting a new client secret is a credential, and it is shown once minted: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         if (pSelectedClientUuid is null) return;
         pSavingClient = true;
         pClientEditError = null;
@@ -1456,6 +1562,12 @@
 
     private async Task AddPortalMapper()
     {
+        // A mapper decides what goes into a client's tokens: an Admin's.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         if (pSelectedClientUuid is null || string.IsNullOrWhiteSpace(pNewMapperName)) return;
         pSavingMapper = true;
         pMapperError = null;
@@ -1490,6 +1602,12 @@
 
     private async Task SavePortalMapperEdit()
     {
+        // Changing one: the same.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         if (pSelectedClientUuid is null || pEditingMapperId is null) return;
         pSavingMapper = true;
         pMapperError = null;
@@ -1513,6 +1631,12 @@
 
     private async Task DeletePortalMapper(string mapperId)
     {
+        // Removing one: the same.
+        if (PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts))
+        {
+            return;
+        }
+
         if (pSelectedClientUuid is null) return;
         try
         {

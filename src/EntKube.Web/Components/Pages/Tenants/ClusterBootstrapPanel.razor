@@ -2,6 +2,7 @@
 @using EntKube.Web.Services
 @implements IDisposable
 @inject ClusterBlueprintService BlueprintService
+@inject ToastService Toasts
 
 @* Bootstrap a registered cluster from a tenant blueprint: pick a blueprint,
    review/override per-step parameters, launch, and watch live progress. The
@@ -28,8 +29,8 @@
     </div>
 }
 
-<!-- Launch a new bootstrap -->
-@if (activeRun is null || activeRun.Status is BootstrapRunStatus.Succeeded or BootstrapRunStatus.Failed or BootstrapRunStatus.Cancelled)
+<!-- Launch a new bootstrap: offered only to a role that may install onto the cluster -->
+@if (CanBootstrap && (activeRun is null || activeRun.Status is BootstrapRunStatus.Succeeded or BootstrapRunStatus.Failed or BootstrapRunStatus.Cancelled))
 {
     <div class="card mb-3">
         <div class="card-body">
@@ -214,6 +215,14 @@
     [Parameter] public Guid ClusterId { get; set; }
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A bootstrap installs
+    // onto this cluster, so it is the Clusters permission's.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Courtesy only: the launch card is shown to a role that may start a bootstrap. Picking a
+    // blueprint and starting one each ask again.
+    private bool CanBootstrap => Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Manage) ?? false;
+
     private List<ClusterBlueprint> blueprints = [];
     private List<BootstrapRun> runs = [];
     private BootstrapRun? activeRun;
@@ -256,6 +265,14 @@
 
     private void OnPickBlueprint(string? id)
     {
+        // The review shows every step's parameters, passwords included, in plain inputs. It exists only
+        // to start a bootstrap, so it opens at the same level — asked here, before the review is loaded
+        // by a task this method does not wait for.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         selectedBlueprintId = id;
         reviewBlueprint = null;
         variablePreview = null;
@@ -283,6 +300,13 @@
 
     private async Task StartBootstrap()
     {
+        // A bootstrap installs every component and service of the blueprint onto the cluster: an
+        // install, which takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -320,6 +344,12 @@
 
     private async Task Resume(Guid runId)
     {
+        // Retrying a run that was already started, from the step that failed, is operating it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {
@@ -331,6 +361,12 @@
 
     private async Task Cancel(Guid runId)
     {
+        // Stopping a run before its next step is operating it too.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await BlueprintService.CancelAsync(TenantId, runId);
         await RefreshRuns();
     }

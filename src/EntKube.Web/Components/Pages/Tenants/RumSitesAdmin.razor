@@ -7,6 +7,7 @@
 @inject NavigationManager Nav
 @inject IConfiguration Config
 @inject IJSRuntime JS
+@inject ToastService Toasts
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
@@ -98,6 +99,7 @@ else if (sites.Count > 0)
                         <td>
                             <div class="form-check form-switch mb-0">
                                 <input class="form-check-input" type="checkbox" checked="@s.IsEnabled"
+                                       disabled="@(!(Permissions?.Allows(TenantFeature.Monitoring, AccessLevel.Edit) ?? false))"
                                        @onchange="e => ToggleAsync(s, (bool)e.Value!)" />
                             </div>
                         </td>
@@ -143,6 +145,10 @@ else if (sites.Count > 0)
 
 @code {
     [Parameter] public required Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
     [Parameter] public EventCallback OnSitesChanged { get; set; }
 
     private List<RumSite> sites = [];
@@ -197,9 +203,34 @@ else if (sites.Count > 0)
 
     private async Task SaveAsync()
     {
-        if (editing is null) return;
+        if (editing is null)
+        {
+            return;
+        }
+
         Guid? clusterId = string.IsNullOrEmpty(clusterIdStr) ? null : Guid.Parse(clusterIdStr);
         Guid? appId = string.IsNullOrEmpty(appIdStr) ? null : Guid.Parse(appIdStr);
+
+        // A new site opens a public endpoint that browsers anywhere may post to: bringing one into
+        // being is the top level. Editing an existing site's origins, sampling or cluster is day-to-day.
+        if (editingIsNew
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // Except its owner. The app a site belongs to decides which customer's portal can read its
+        // visitors' sessions and errors, so handing a site to another app — or taking it from
+        // one — is the top level too. A site this page no longer lists is treated the same way.
+        RumSite? stored = sites.FirstOrDefault(s => s.Id == editing.Id);
+
+        if (!editingIsNew && (stored is null || stored.AppId != appId)
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (editingIsNew)
             await Sites.CreateAsync(TenantId, editing.Name, clusterId, editing.AllowedOrigins, editing.SampleRate, appId: appId, feedbackEnabled: editing.FeedbackEnabled);
         else
@@ -211,12 +242,26 @@ else if (sites.Count > 0)
     // Preserve the app owner (and cluster) when only toggling enabled — UpdateAsync would otherwise reset AppId.
     private async Task ToggleAsync(RumSite s, bool enabled)
     {
+        // Pausing or resuming a site that exists is day-to-day. The switch is disabled below this
+        // level too, because a refused change would otherwise leave it showing the wrong state.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Sites.UpdateAsync(TenantId, s.Id, s.Name, s.ClusterId, s.AllowedOrigins, s.SampleRate, enabled, appId: s.AppId);
         await ReloadAndNotify();
     }
 
     private async Task RotateAsync(RumSite s)
     {
+        // Rotating the key breaks every page still embedding the old one until it is updated, but
+        // it is how a leaked key is replaced on a site that stays: changing an existing thing.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Sites.RotateKeyAsync(TenantId, s.Id);
         expandedId = s.Id;   // reveal the new embed
         await ReloadAndNotify();
@@ -224,6 +269,13 @@ else if (sites.Count > 0)
 
     private async Task DeleteAsync(RumSite s)
     {
+        // Deleting a site closes its endpoint and removes its alert rules, resolving their open
+        // incidents: taking a top-level thing away.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         await Sites.DeleteAsync(TenantId, s.Id);
         if (expandedId == s.Id) expandedId = null;
         await ReloadAndNotify();

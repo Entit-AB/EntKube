@@ -1,6 +1,7 @@
 @using EntKube.Web.Data
 @using EntKube.Web.Services
 @inject DashboardService Dashboards
+@inject ToastService Toasts
 
 @if (selected is not null)
 {
@@ -44,6 +45,10 @@ else
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<Dashboard> list = [];
     private Dashboard? selected;
     private string newName = "";
@@ -54,6 +59,13 @@ else
 
     private async Task CreateAsync()
     {
+        // A dashboard is a saved way of looking at telemetry the tenant already collects, like a
+        // saved query: making one is day-to-day monitoring work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         Dashboard d = await Dashboards.CreateAsync(TenantId, newName.Trim());
         newName = "";
         await Reload();
@@ -70,6 +82,12 @@ else
 
     private async Task DeleteAsync(Dashboard d)
     {
+        // Deleting a dashboard loses no telemetry, only the arrangement of panels over it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         await Dashboards.DeleteAsync(TenantId, d.Id);
         await Reload();
     }

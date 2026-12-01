@@ -46,7 +46,7 @@
             <i class="bi bi-diagram-2 text-primary"></i>Kafka Clusters
             <span class="badge bg-secondary rounded-pill">@clusters.Count</span>
             <button class="btn btn-sm btn-secondary ms-auto" @onclick="ShowCreateForm"
-                    disabled="@(showCreateForm || operatorStatus?.OperatorAvailable != true)">
+                    disabled="@(showCreateForm || operatorStatus?.OperatorAvailable != true || !CanManage)">
                 <i class="bi bi-plus-lg me-1"></i>Create Cluster
             </button>
         </h5>
@@ -492,11 +492,11 @@
 
                         @* ── Actions ── *@
                         <div class="d-flex gap-2 border-top pt-3">
-                            <button class="btn btn-sm btn-outline-warning" @onclick="() => ShowEdit(cluster)">
+                            <button class="btn btn-sm btn-outline-warning" @onclick="() => ShowEdit(cluster)" disabled="@(!CanEdit)">
                                 <i class="bi bi-pencil me-1"></i>Edit
                             </button>
 
-                            <button class="btn btn-sm btn-outline-danger ms-auto"
+                            <button class="btn btn-sm btn-outline-danger ms-auto" disabled="@(!CanManage)"
                                     @onclick='() => pendingConfirm = new PendingConfirm($"Delete Kafka cluster \"{cluster.Name}\" and ALL of its data? This cannot be undone.", "Delete cluster", () => DeleteCluster(cluster))'>
                                 <i class="bi bi-trash me-1"></i>Delete
                             </button>
@@ -525,6 +525,18 @@
     /// When null, behaviour is unchanged (all of the tenant's clusters are shown/offered).
     /// </summary>
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page. Kafka comes under the
+    /// Messaging permission. Every handler that changes something asks it first; the buttons a role
+    /// cannot use are disabled as a courtesy.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this page asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Messaging, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Messaging, AccessLevel.Manage) ?? false;
 
     private bool loading = true;
     private List<KafkaCluster> clusters = [];
@@ -692,6 +704,13 @@
 
     private async Task CreateCluster()
     {
+        // A Kafka cluster is a top-level broker of the Messaging permission: provisioning one takes its
+        // top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(createName) || createK8sClusterId == Guid.Empty)
         {
             createError = "Cluster name and Kubernetes cluster are required.";
@@ -753,6 +772,21 @@
 
     private async Task SaveEdit(Guid id)
     {
+        // Changing the replicas, storage or resources of an existing cluster changes how it runs: day-to-day
+        // work. The same form carries the Kafka version, though, and moving a cluster to another major
+        // version is not a step Kafka can take back — so that edit takes the permission's top level. The
+        // version the cluster runs now is the one on its row; a cluster that cannot be found, or a version
+        // that cannot be read, counts as the major case, so the larger question is asked.
+        string? currentVersion = clusters.FirstOrDefault(k => k.Id == id)?.KafkaVersion;
+        bool isMajorUpgrade = DatabaseTab.IsMajorVersionChange(currentVersion, editVersion);
+
+        if (isMajorUpgrade
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingEdit = true;
         editError = null;
         try
@@ -770,6 +804,13 @@
     // Delete cluster
     private async Task DeleteCluster(KafkaCluster cluster)
     {
+        // Deleting a Kafka cluster destroys it and every message in it, so it takes the permission's top
+        // level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KafkaService.DeleteClusterAsync(TenantId, cluster.Id);
@@ -792,6 +833,12 @@
 
     private async Task AddTopic(Guid clusterId)
     {
+        // A topic lives inside an existing cluster: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         topicError = null;
         try
         {
@@ -805,6 +852,12 @@
 
     private async Task DeleteTopic(Guid clusterId, Guid topicId, string name)
     {
+        // Deleting a topic throws its messages away for good, so it takes the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KafkaService.DeleteTopicAsync(TenantId, topicId);
@@ -824,6 +877,12 @@
 
     private async Task AddUser(Guid clusterId)
     {
+        // A user and its ACLs live inside an existing cluster: adding one is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         userError = null;
         try
         {
@@ -837,6 +896,12 @@
 
     private async Task DeleteUser(Guid clusterId, Guid userId, string name)
     {
+        // Removing a user takes away a login and its ACLs, not messages, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KafkaService.DeleteUserAsync(TenantId, userId);
@@ -862,6 +927,13 @@
 
     private async Task AddBinding(KafkaCluster cluster)
     {
+        // Binding an app writes the cluster's address and credentials into the app's namespace: day-to-day
+        // work inside an existing cluster.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         bindingError = null;
         try
         {
@@ -875,6 +947,13 @@
 
     private async Task SyncBinding(Guid clusterId, Guid bindingId)
     {
+        // Re-syncing a binding writes the credentials into the app's namespace again. Asked before the try
+        // below, which swallows every failure: a refusal there would be invisible.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KafkaService.SyncBindingAsync(TenantId, bindingId);
@@ -885,6 +964,12 @@
 
     private async Task RemoveBinding(Guid clusterId, Guid bindingId, string name)
     {
+        // Unbinding an app removes its credentials, not messages, so it is day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Messaging, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await KafkaService.DeleteBindingAsync(TenantId, bindingId);

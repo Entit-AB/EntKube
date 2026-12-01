@@ -82,14 +82,17 @@
                         <i class="bi @(showKnowledgePanel ? "bi-chevron-up" : "bi-journal-text") me-1"></i>Knowledge
                     </button>
                     <button class="btn btn-sm btn-outline-primary" @onclick="() => showImportWizard = true"
+                            disabled="@(!Allows(TenantFeature.Deployments, AccessLevel.Manage))"
                             title="Adopt a running workload into this app">
                         <i class="bi bi-box-arrow-in-down me-1"></i>Import Deployment
                     </button>
                     <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmUnregister = true"
+                            disabled="@(!Allows(TenantFeature.Apps, AccessLevel.Manage))"
                             title="Remove this app from EntKube. Any deployed workloads keep running in the cluster.">
                         <i class="bi bi-box-arrow-right me-1"></i>Unregister
                     </button>
                     <button class="btn btn-sm btn-outline-danger" @onclick="() => confirmClusterDelete = true"
+                            disabled="@(!Allows(TenantFeature.Apps, AccessLevel.Manage) || !Allows(TenantFeature.Deployments, AccessLevel.Manage))"
                             title="Delete this app's workloads from the cluster, then remove it from EntKube.">
                         <i class="bi bi-trash me-1"></i>Delete from cluster
                     </button>
@@ -268,6 +271,12 @@
     /// jump straight into that environment's detail instead of the env-cards list.</summary>
     [Parameter] public Guid? InitialEnvironmentId { get; set; }
 
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether a button is worth offering. Courtesy only: each handler asks for itself.
+    private bool Allows(TenantFeature feature, AccessLevel level) => Permissions?.Allows(feature, level) ?? false;
+
     private bool confirmUnregister;
     private bool confirmClusterDelete;
     private bool deleting;
@@ -309,6 +318,12 @@
     {
         if (e.Key == "Enter")
         {
+            // Enter saves the new name, so it asks what saving asks: Apps: Edit.
+            if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+            {
+                return;
+            }
+
             await SaveRename();
         }
         else if (e.Key == "Escape")
@@ -319,6 +334,12 @@
 
     private async Task SaveRename()
     {
+        // A new name changes the app, not what it is: an everyday edit.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         string newName = renameValue.Trim();
         if (string.IsNullOrWhiteSpace(newName) || newName == App.Name)
         {
@@ -355,6 +376,13 @@
     // workloads the app deployed keep running under their current owner.
     private async Task UnregisterApp()
     {
+        // Unregistering takes the app away from EntKube — with its deployments, bindings and
+        // what was written about it — so it takes the app's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deleting = true;
         try
         {
@@ -377,6 +405,14 @@
     // (each removal is reviewed in the change-ack dialog), then unregisters it from EntKube.
     private async Task DeleteAppFromCluster()
     {
+        // This destroys the app's workloads on the cluster and then the app itself: the top level
+        // of both the app and its deployments, so the person must hold both.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Manage, Toasts)
+            || PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deleting = true;
         try
         {
@@ -430,10 +466,25 @@
 
     private async Task ToggleEnvironment(Guid envId, bool currentlyLinked)
     {
+        // One card does both, so the level depends on the direction. Linking the app to an
+        // environment adds it there: an everyday edit. Unlinking deletes the app's place in that
+        // environment, and the namespace governance locked for it there goes with it — that is
+        // the app's top level.
+        if (currentlyLinked
+                ? PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Manage, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (currentlyLinked)
+        {
             await TenantService.UnlinkAppFromEnvironmentAsync(TenantId, App.Id, envId);
+        }
         else
+        {
             await TenantService.LinkAppToEnvironmentAsync(TenantId, App.Id, envId);
+        }
 
         await LoadEnvironments();
     }

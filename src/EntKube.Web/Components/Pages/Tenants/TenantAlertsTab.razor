@@ -379,6 +379,11 @@ else
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. This tab's writes
+    // were guarded before the page handed permissions down, and still ask at the moment of
+    // writing (PermissionGuard.RefusesAsync below), which works wherever the tab is shown.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<ClusterAlertVm> clusterAlerts = [];
     private Dictionary<string, AlertIncident> incidentsByFingerprint = new();
     private string filterClusterId = "";

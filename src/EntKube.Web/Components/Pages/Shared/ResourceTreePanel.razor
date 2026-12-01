@@ -422,17 +422,31 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
     /// the credential came out of whatever cluster row that id named.
     /// </summary>
     [Parameter] public Guid TenantId { get; set; }
+    /// <summary>
+    /// The customer's portal role, when the tree is shown in the customer portal. Null on the
+    /// tenant page, where the person is a tenant member and their role's permissions decide.
+    /// </summary>
     [Parameter] public CustomerAccessRole? AccessRole { get; set; }
     [Parameter] public EventCallback OnRefresh { get; set; }
     [Parameter] public DateTime? LastRefreshed { get; set; }
 
-    // ── Access gates ────────────────────────────────────────────────────────
+    // What this person may do in the tenant, handed down by the tenant page. The portal hands
+    // nothing down — portal users are not tenant members — and passes AccessRole instead.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
-    private bool CanLogs    => AccessRole is null || AccessRole >= CustomerAccessRole.Viewer;
-    private bool CanEvents  => AccessRole is null || AccessRole >= CustomerAccessRole.Viewer;
-    private bool CanRestart => AccessRole is null || AccessRole >= CustomerAccessRole.Operator;
-    private bool CanDelete  => AccessRole is null || AccessRole >= CustomerAccessRole.Operator;
-    private bool CanScale   => AccessRole is null || AccessRole >= CustomerAccessRole.Admin;
+    // ── Access gates ────────────────────────────────────────────────────────
+    // Which buttons to draw. In the portal the customer's role decides, as it always has: a Viewer
+    // reads logs and events, an Operator also restarts and deletes pods and jobs, an Admin also
+    // scales. On the tenant page operating the deployment is Deployments: Edit. Courtesy only —
+    // every action asks again in its handler.
+
+    private bool MayOperate => Permissions?.Allows(TenantFeature.Deployments, AccessLevel.Edit) ?? false;
+
+    private bool CanLogs    => AccessRole is not CustomerAccessRole role || role >= CustomerAccessRole.Viewer;
+    private bool CanEvents  => AccessRole is not CustomerAccessRole role || role >= CustomerAccessRole.Viewer;
+    private bool CanRestart => AccessRole is CustomerAccessRole role ? role >= CustomerAccessRole.Operator : MayOperate;
+    private bool CanDelete  => AccessRole is CustomerAccessRole role ? role >= CustomerAccessRole.Operator : MayOperate;
+    private bool CanScale   => AccessRole is CustomerAccessRole role ? role >= CustomerAccessRole.Admin : MayOperate;
 
     // ── Layout constants ─────────────────────────────────────────────────────
 
@@ -665,6 +679,19 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private async Task LoadYamlAsync(DeploymentResource node)
     {
+        // A Secret's YAML is shown with its values blanked, but it is still the Secret — its keys,
+        // where it is used, what applied it. On the tenant page it needs Secrets: View on top of
+        // the deployment's own permission, asked before anything is fetched. In the portal the
+        // customer's role already opened the tree, and the values are blanked all the same.
+        if (node.Kind == "Secret" && AccessRole is null
+            && PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            _panelLoading = false;
+            _panelError = PermissionGuard.RefusalFor(TenantFeature.Secrets, AccessLevel.View);
+            StateHasChanged();
+            return;
+        }
+
         _panelLoading = true; _panelText = null; _panelError = null;
         StateHasChanged();
         var r = await K8sOps.GetResourceYamlAsync(TenantId, DeploymentId, node.Kind, node.Name);
@@ -672,40 +699,12 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
         if (r.IsSuccess)
         {
             _panelText = node.Kind == "Secret"
-                ? RedactSecretData(r.Data ?? "(empty)")
+                ? SecretYaml.Redact(r.Data ?? "(empty)")
                 : r.Data ?? "(empty)";
         }
         else
             _panelError = r.Error;
         StateHasChanged();
-    }
-
-    private static string RedactSecretData(string yaml)
-    {
-        bool inDataSection = false;
-        var sb = new System.Text.StringBuilder();
-        foreach (string raw in yaml.Split('\n'))
-        {
-            string line = raw.TrimEnd('\r');
-            string trimmed = line.TrimEnd();
-            if (trimmed is "data:" or "binaryData:" or "stringData:")
-            {
-                inDataSection = true;
-                sb.Append(line).Append('\n');
-            }
-            else if (inDataSection && line.Length > 0 && (line[0] == ' ' || line[0] == '\t'))
-            {
-                int colon = line.IndexOf(':');
-                sb.Append(colon >= 0 ? line[..(colon + 1)] + " [REDACTED]" : line).Append('\n');
-            }
-            else
-            {
-                if (line.Length > 0 && line[0] != ' ' && line[0] != '\t')
-                    inDataSection = false;
-                sb.Append(line).Append('\n');
-            }
-        }
-        return sb.ToString();
     }
 
     private async Task LoadEventsAsync(DeploymentResource node)
@@ -728,6 +727,15 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private async Task ApplyScaleAsync(DeploymentResource node)
     {
+        // Scaling changes how many copies of the workload run: Edit on Deployments on the tenant
+        // page, and an Admin in the portal, as the tree has always drawn its scale button.
+        if (AccessRole is CustomerAccessRole role
+            ? PortalRoleRules.Refuses(role, CustomerAccessRole.Admin, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _opBusy = true; StateHasChanged();
         var r = await K8sOps.ScaleWorkloadAsync(TenantId, DeploymentId, node.Kind, node.Name, _scaleValue);
         _opBusy = false; ClosePanel();
@@ -738,6 +746,15 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private async Task ApplyRestartAsync(DeploymentResource node)
     {
+        // A rolling restart is day-to-day running of the deployment: Edit on the tenant page, and an
+        // Operator in the portal.
+        if (AccessRole is CustomerAccessRole role
+            ? PortalRoleRules.Refuses(role, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _opBusy = true; StateHasChanged();
         var r = await K8sOps.RestartWorkloadAsync(TenantId, DeploymentId, node.Kind, node.Name);
         _opBusy = false; ClosePanel();
@@ -748,6 +765,15 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private async Task ApplyTriggerAsync(DeploymentResource node)
     {
+        // Running a cron job by hand is day-to-day running: Edit on the tenant page, and an Operator
+        // in the portal.
+        if (AccessRole is CustomerAccessRole role
+            ? PortalRoleRules.Refuses(role, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _opBusy = true; StateHasChanged();
         var r = await K8sOps.TriggerCronJobAsync(TenantId, DeploymentId, node.Name);
         _opBusy = false; ClosePanel();
@@ -760,6 +786,15 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private async Task ToggleSuspendCronJobAsync(DeploymentResource node)
     {
+        // Pausing or resuming a schedule is day-to-day running: Edit on the tenant page, and an
+        // Operator in the portal. Asked before anything else, so a refused click changes nothing.
+        if (AccessRole is CustomerAccessRole role
+            ? PortalRoleRules.Refuses(role, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (_opBusy) return;
         _opBusy = true;
         StateHasChanged();
@@ -775,6 +810,15 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private async Task ApplyDeleteAsync(DeploymentResource node)
     {
+        // Deleting a pod or a job (it comes back, or is history) or an old ReplicaSet loses no data:
+        // Edit on the tenant page, and an Operator in the portal.
+        if (AccessRole is CustomerAccessRole role
+            ? PortalRoleRules.Refuses(role, CustomerAccessRole.Operator, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Deployments, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         _opBusy = true; StateHasChanged();
         var r = await K8sOps.DeleteResourceAsync(TenantId, DeploymentId, node.Kind, node.Name);
         _opBusy = false; ClosePanel();

@@ -41,7 +41,7 @@
             <i class="bi bi-server text-warning"></i>Redis Clusters
             <span class="badge bg-secondary rounded-pill">@clusters.Count</span>
             <button class="btn btn-sm btn-secondary ms-auto" @onclick="ShowCreateForm"
-                    disabled="@(showCreateForm || operatorStatus?.OperatorAvailable != true)">
+                    disabled="@(showCreateForm || operatorStatus?.OperatorAvailable != true || !CanManage)">
                 <i class="bi bi-plus-lg me-1"></i>Create Cluster
             </button>
         </h5>
@@ -339,7 +339,7 @@
                                     }
                                     else
                                     {
-                                        <button class="btn btn-sm btn-outline-warning mt-2" @onclick="() => switchTarget = cluster.Id">
+                                        <button class="btn btn-sm btn-outline-warning mt-2" @onclick="() => switchTarget = cluster.Id" disabled="@(!CanEdit)">
                                             Switch to per-app users
                                         </button>
                                     }
@@ -356,7 +356,7 @@
                             <div class="d-flex align-items-center mb-2">
                                 <strong class="small">App Bindings</strong>
                                 <button class="btn btn-xs btn-sm btn-outline-primary ms-auto py-0 px-2"
-                                        @onclick="() => ShowAddBinding(cluster.Id)">
+                                        @onclick="() => ShowAddBinding(cluster.Id)" disabled="@(!CanEdit)">
                                     <i class="bi bi-plus-lg me-1"></i>Add
                                 </button>
                             </div>
@@ -487,10 +487,13 @@
                         </div>
 
                         <div class="d-flex gap-2 border-top pt-3">
-                            <button class="btn btn-sm btn-outline-secondary"
-                                    @onclick="() => ShowCredentials(cluster)">
-                                <i class="bi bi-key me-1"></i>Admin connection
-                            </button>
+                            @if (CanSeeSecrets)
+                            {
+                                <button class="btn btn-sm btn-outline-secondary"
+                                        @onclick="() => ShowCredentials(cluster)">
+                                    <i class="bi bi-key me-1"></i>Admin connection
+                                </button>
+                            }
 
                             @if (deleteTarget?.Id == cluster.Id)
                             {
@@ -510,7 +513,7 @@
                             }
                             else
                             {
-                                <button class="btn btn-sm btn-outline-danger ms-auto"
+                                <button class="btn btn-sm btn-outline-danger ms-auto" disabled="@(!CanManage)"
                                         @onclick="() => ConfirmDelete(cluster)">
                                     <i class="bi bi-trash me-1"></i>Delete
                                 </button>
@@ -536,6 +539,20 @@
     /// When set, the tab shows and creates Redis clusters only for this environment
     /// (i.e. those whose Kubernetes cluster belongs to it). Null = classic tenant view, unchanged.
     [Parameter] public Guid? EnvironmentId { get; set; }
+
+    /// <summary>
+    /// What the person may do in this tenant, handed down by the tenant page. Every handler that
+    /// changes something asks it first; the buttons a role cannot use are hidden or disabled as a
+    /// courtesy.
+    /// </summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // The levels this page asks for, worked out once per render for the buttons.
+    private bool CanEdit => Permissions?.Allows(TenantFeature.Cache, AccessLevel.Edit) ?? false;
+
+    private bool CanManage => Permissions?.Allows(TenantFeature.Cache, AccessLevel.Manage) ?? false;
+
+    private bool CanSeeSecrets => Permissions?.Allows(TenantFeature.Secrets, AccessLevel.View) ?? false;
 
     // ── State ──
     private bool loading = true;
@@ -701,6 +718,13 @@
 
     private async Task CreateCluster()
     {
+        // A Redis cluster is the top-level thing of the Cache permission: bringing one into being takes
+        // its top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         creating = true;
         createError = null;
 
@@ -764,6 +788,13 @@
 
     private async Task DeleteCluster()
     {
+        // Deleting a Redis cluster takes it and everything cached in it away, so it takes the permission's
+        // top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (deleteTarget is null) return;
 
         deleting = true;
@@ -808,6 +839,13 @@
 
     private async Task AddBinding(Guid clusterId)
     {
+        // Binding an app gives it its own Redis user inside an existing cluster and writes the credentials
+        // into its namespace: day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (addingBinding) return;
         addingBinding = true;
         addBindingError = null;
@@ -839,6 +877,13 @@
 
     private async Task RemoveBinding(Guid clusterId, Guid bindingId)
     {
+        // Unbinding an app removes its user and credentials, not the cluster's data, so it is day-to-day
+        // work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             string? warning = await RedisService.DeleteCacheBindingAsync(TenantId, bindingId);
@@ -851,6 +896,12 @@
 
     private async Task SyncBinding(Guid clusterId, Guid bindingId)
     {
+        // Re-syncing a binding writes the credentials into the app's namespace again.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await RedisService.SyncCacheBindingAsync(TenantId, bindingId);
@@ -868,6 +919,12 @@
 
     private async Task SavePrefix(Guid clusterId, Guid bindingId)
     {
+        // Changing which keys an app may touch reconfigures its user and re-syncs it: day-to-day work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await RedisService.SetCacheBindingKeyPrefixAsync(TenantId, bindingId, editPrefixValue);
@@ -880,6 +937,13 @@
 
     private async Task SwitchToPerAppUsers(RedisCluster cluster)
     {
+        // Switching to per-app users changes how an existing cluster authenticates and restarts its pods
+        // in turn: a change to how it runs, not to whether it exists.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Cache, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         switching = true;
         try
         {
@@ -905,6 +969,14 @@
         if (credClusterId == cluster.Id)
         {
             credClusterId = null;
+            return;
+        }
+
+        // The admin password opens the whole cluster, and it is fetched from the vault into the
+        // page before the eye ever unmasks it. Seeing the section is not enough: it takes
+        // Secrets & certificates: View, asked before anything is loaded.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
             return;
         }
 

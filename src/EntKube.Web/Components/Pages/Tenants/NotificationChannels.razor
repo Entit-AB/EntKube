@@ -43,6 +43,7 @@ else
                             <div class="ms-auto form-check form-switch mb-0">
                                 <input class="form-check-input" type="checkbox" role="switch"
                                        checked="@channel.IsEnabled"
+                                       disabled="@(!(Permissions?.Allows(TenantFeature.Alerting, AccessLevel.Edit) ?? false))"
                                        @onchange="() => ToggleEnabled(channel)" />
                             </div>
                         </div>
@@ -250,6 +251,10 @@ else
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<NotificationChannel> channels = [];
     private Dictionary<Guid, List<NotificationDelivery>> deliveries = new();
     private bool showModal;
@@ -374,6 +379,13 @@ else
 
     private async Task SaveChannel()
     {
+        // A channel is a destination alerts leave the platform for, and it stores that
+        // destination's webhook URL or token. Adding one is the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         modalError = null;
 
         string configJson;
@@ -442,6 +454,13 @@ else
 
     private async Task ToggleEnabled(NotificationChannel channel)
     {
+        // Pausing a channel that exists is day-to-day. The switch is disabled below this level
+        // too, because a refused change would otherwise leave it showing the wrong state.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         using TelemetryDbContext db = DbFactory.CreateDbContext();
         NotificationChannel? ch = await db.NotificationChannels.FindAsync(channel.Id);
         if (ch is null) return;
@@ -452,6 +471,13 @@ else
 
     private async Task DeleteChannel(NotificationChannel channel)
     {
+        // Removing a channel takes a destination away and with it everything routed there:
+        // the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             using TelemetryDbContext db = DbFactory.CreateDbContext();
@@ -469,6 +495,12 @@ else
 
     private async Task TestChannel(NotificationChannel channel)
     {
+        // A test sends a real message, but only to the destination already stored: day-to-day.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         testingId = channel.Id;
         testResults.Remove(channel.Id);
         StateHasChanged();

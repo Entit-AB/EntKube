@@ -134,4 +134,31 @@ public class SemVerTests
         versions.Select(v => v.Original).Should().ContainInOrder(
             "0.9.9", "1.2.3", "1.10.0-rc.1", "1.10.0", "2.0.0");
     }
+    // ──────── Is this a major-version move? ────────
+    //
+    // The cluster page asks this before it applies a chart version: moving across a major version
+    // expects breaking changes and is not undone by applying the old version again, so it takes the
+    // permission's top level rather than the everyday one.
+
+    [Theory]
+    [InlineData("1.2.3", "2.0.0")]
+    [InlineData("v1.17.0", "v2.0.1")]
+    [InlineData("0.24.0", "1.0.0")]
+    [InlineData("2.0.0", "1.9.0")]       // back down across one: charts migrate their data forward only
+    public void A_move_across_a_major_version_is_a_major_jump(string installed, string target)
+    {
+        SemVer.IsMajorJump(installed, target).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("1.2.3", "1.9.0")]       // a minor move
+    [InlineData("1.2.3", "1.2.4")]       // a patch
+    [InlineData("1.2.3", "1.2.3")]       // nothing changes
+    [InlineData("1.2.3", null)]          // no version given: the stored one is kept
+    [InlineData(null, "2.0.0")]          // an adopted release with no version: nothing to compare
+    [InlineData("latest", "2.0.0")]      // unparseable: nothing can be proven
+    public void Anything_else_is_not(string? installed, string? target)
+    {
+        SemVer.IsMajorJump(installed, target).Should().BeFalse();
+    }
 }

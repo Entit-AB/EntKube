@@ -4,6 +4,7 @@
 @inject ApiTokenService TokenService
 @inject AuthenticationStateProvider AuthState
 @inject TenantRoleService Roles
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════
    API tokens — scoped bearer credentials for the public REST API.
@@ -186,6 +187,10 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<ApiToken> tokens = [];
     private bool loading = true;
     private string? error;
@@ -240,6 +245,13 @@
 
     private async Task CreateAsync()
     {
+        // A token is a credential that acts on the tenant with nobody signed in. Minting one brings
+        // a credential into being: the top level. What it may carry is bounded below as well.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ApiTokens, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         creating = true;
         error = null;
         try
@@ -280,6 +292,12 @@
 
     private async Task RevokeAsync(ApiToken token)
     {
+        // Revoking a token cannot be undone, and whatever uses it stops working: the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.ApiTokens, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         error = null;
         try
         {

@@ -6,6 +6,7 @@
 @inject AdvisorDigestConfigService DigestConfig
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
+@inject ToastService Toasts
 
 @* Operations Advisor: turns raw signals (expiring secrets, open incidents, stale
    backups) into one prioritized "what needs doing" feed, bucketed by time-to-impact.
@@ -264,6 +265,10 @@ else
 @code {
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     /// <summary>Deep-links a finding to the relevant tenant-explorer section.</summary>
     [Parameter] public EventCallback<string> OnNavigateTab { get; set; }
 
@@ -297,7 +302,18 @@ else
 
     private async Task SaveDigest()
     {
-        if (digestCfg is null) return;
+        if (digestCfg is null)
+        {
+            return;
+        }
+
+        // How often the advisor's digest goes out to the tenant's notification channels: a
+        // setting of an advisor that exists, so day-to-day.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         savingDigest = true;
         try
         {
@@ -320,10 +336,52 @@ else
             ["env"] = null,
         }));
 
-    private async Task Acknowledge(OperationsFinding f) { await State.AcknowledgeAsync(TenantId, f.Id, currentUser); await Reload(); }
-    private async Task Snooze(OperationsFinding f, int days) { await State.SnoozeAsync(TenantId, f.Id, DateTime.UtcNow.AddDays(days), currentUser); await Reload(); }
-    private async Task Dismiss(OperationsFinding f) { await State.DismissAsync(TenantId, f.Id, currentUser); await Reload(); }
-    private async Task Reactivate(OperationsFinding f) { await State.ReactivateAsync(TenantId, f.Id); await Reload(); }
+    // Acknowledging, snoozing, dismissing and reactivating a finding is triage: it changes what
+    // everyone in the tenant sees in the feed, not the thing the finding is about. The same level
+    // the fleet advisor asks for the same actions.
+    private async Task Acknowledge(OperationsFinding f)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await State.AcknowledgeAsync(TenantId, f.Id, currentUser);
+        await Reload();
+    }
+
+    private async Task Snooze(OperationsFinding f, int days)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await State.SnoozeAsync(TenantId, f.Id, DateTime.UtcNow.AddDays(days), currentUser);
+        await Reload();
+    }
+
+    private async Task Dismiss(OperationsFinding f)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await State.DismissAsync(TenantId, f.Id, currentUser);
+        await Reload();
+    }
+
+    private async Task Reactivate(OperationsFinding f)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        await State.ReactivateAsync(TenantId, f.Id);
+        await Reload();
+    }
 
     private async Task Reload()
     {

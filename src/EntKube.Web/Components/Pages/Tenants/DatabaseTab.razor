@@ -93,7 +93,7 @@
             {
                 <span class="badge bg-secondary rounded-pill">@FilteredRegisteredPgInstances.Count</span>
             }
-            <button class="btn btn-sm btn-secondary ms-auto" @onclick="ShowRegisterPgForm" disabled="@showRegisterPgForm">
+            <button class="btn btn-sm btn-secondary ms-auto" @onclick="ShowRegisterPgForm" disabled="@(showRegisterPgForm || !CanManageDatabases)">
                 <i class="bi bi-plus-lg me-1"></i>Register Instance
             </button>
         </h5>
@@ -815,10 +815,10 @@
                 {
                     <span class="badge bg-primary rounded-pill">@FilteredManagedClusters.Count</span>
                 }
-                <button class="btn btn-sm btn-primary ms-auto" @onclick="ShowCreateForm" disabled="@(showCreate || showImportCnpg)">
+                <button class="btn btn-sm btn-primary ms-auto" @onclick="ShowCreateForm" disabled="@(showCreate || showImportCnpg || !CanManageDatabases)">
                     <i class="bi bi-plus-lg me-1"></i>Create Cluster
                 </button>
-                <button class="btn btn-sm btn-outline-primary" @onclick="ShowImportCnpgForm" disabled="@(showCreate || showImportCnpg)">
+                <button class="btn btn-sm btn-outline-primary" @onclick="ShowImportCnpgForm" disabled="@(showCreate || showImportCnpg || !CanManageDatabases)">
                     <i class="bi bi-box-arrow-in-down me-1"></i>Import Existing
                 </button>
             </h5>
@@ -2085,7 +2085,7 @@
                     <h6 class="mb-0"><i class="bi bi-bar-chart-line me-1"></i>Prometheus Metrics — @expandedCnpg.Name</h6>
                 </div>
                 <div class="card-body py-2">
-                    <DatabaseMonitoringPanel ClusterId="expandedCnpg.KubernetesClusterId" />
+                    <DatabaseMonitoringPanel TenantId="TenantId" ClusterId="expandedCnpg.KubernetesClusterId" />
                 </div>
             </div>
         }
@@ -2102,10 +2102,10 @@
                     <span class="badge bg-success rounded-pill">@FilteredManagedMongoClusters.Count</span>
                 }
                 <div class="ms-auto d-flex gap-2">
-                    <button class="btn btn-sm btn-outline-success" @onclick="ShowMongoRegisterForm" disabled="@showMongoRegister">
+                    <button class="btn btn-sm btn-outline-success" @onclick="ShowMongoRegisterForm" disabled="@(showMongoRegister || !CanManageDatabases)">
                         <i class="bi bi-box-arrow-in-down me-1"></i>Register Existing
                     </button>
-                    <button class="btn btn-sm btn-success" @onclick="ShowMongoCreateForm" disabled="@showMongoCreate">
+                    <button class="btn btn-sm btn-success" @onclick="ShowMongoCreateForm" disabled="@(showMongoCreate || !CanManageDatabases)">
                         <i class="bi bi-plus-lg me-1"></i>Create Cluster
                     </button>
                 </div>
@@ -3685,6 +3685,14 @@
 @code {
     [Parameter] public Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. Every handler below
+    // that changes something asks it first: a Blazor event reaches the server whatever the page
+    // showed, so hiding a button is a courtesy and the question in the handler is the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the buttons that bring a database server into EntKube are worth showing as live.
+    private bool CanManageDatabases => Permissions?.Allows(TenantFeature.Databases, AccessLevel.Manage) ?? false;
+
     // When set, this tab is scoped to a single environment: only databases whose Kubernetes
     // cluster belongs to that environment are shown, and create/register forms only offer that
     // environment's clusters. When null, behaviour is unchanged (tenant-wide view).
@@ -4253,6 +4261,12 @@
     /// </summary>
     private async Task ReapplyCnpgConfiguration(Guid cnpgClusterId)
     {
+        // Re-applying the generated manifest is a sync of an existing cluster.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         reapplyingCnpgId = cnpgClusterId;
         reapplyCnpgError = null;
 
@@ -4288,6 +4302,12 @@
     /// </summary>
     private async Task ExpandCnpgStorage(CnpgCluster cluster)
     {
+        // Growing the volumes changes how an existing cluster runs; the service refuses a shrink.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         expandingCnpgId = cluster.Id;
         expandCnpgError = null;
         StateHasChanged();
@@ -4504,6 +4524,13 @@
 
     private async Task CreateCluster()
     {
+        // Provisioning a PostgreSQL cluster brings a new top-level database into being, so it takes the
+        // permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         creating = true;
         createError = null;
         StateHasChanged();
@@ -4553,6 +4580,13 @@
 
     private async Task ImportCnpgCluster()
     {
+        // Adopting a running CNPG cluster makes it a new top-level database in EntKube, and stores its
+        // superuser in the vault: the permission's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         importingCnpg = true;
         importCnpgError = null;
         StateHasChanged();
@@ -4581,6 +4615,12 @@
 
     private async Task DeleteCluster(Guid cnpgClusterId)
     {
+        // Deleting a PostgreSQL cluster destroys it and every database in it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deletingId = cnpgClusterId;
         StateHasChanged();
 
@@ -4604,6 +4644,13 @@
 
     private async Task UnregisterCluster(Guid cnpgClusterId)
     {
+        // Unregistering takes a top-level database cluster out of EntKube (it keeps running), which is
+        // the same decision as adding one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deletingId = cnpgClusterId;
         StateHasChanged();
 
@@ -4627,6 +4674,12 @@
 
     private async Task RestartCnpgCluster(Guid cnpgClusterId)
     {
+        // Restarting a cluster is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         cnpgRestartingId = cnpgClusterId;
         StateHasChanged();
 
@@ -4650,6 +4703,12 @@
 
     private async Task TriggerBackup(Guid cnpgClusterId)
     {
+        // Taking a backup now is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         backingUpId = cnpgClusterId;
         StateHasChanged();
 
@@ -4695,6 +4754,12 @@
 
     private async Task SaveBackupSettings(Guid cnpgClusterId)
     {
+        // Setting the backup schedule and retention is changing how an existing cluster is run.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyingScheduledBackupId = cnpgClusterId;
         scheduleError = null;
         scheduleSuccess = null;
@@ -4725,6 +4790,13 @@
 
     private async Task CleanupBackups(CnpgCluster cluster)
     {
+        // Cleaning up deletes the oldest Backup resources and their records, so they can no longer be
+        // picked for a restore here. Deleting backups cannot be undone, so it takes the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         cleaningUpBackupsId = cluster.Id;
         StateHasChanged();
 
@@ -4752,26 +4824,6 @@
         }
     }
 
-    private async Task ApplyScheduledBackup(Guid cnpgClusterId, string? schedule)
-    {
-        applyingScheduledBackupId = cnpgClusterId;
-        StateHasChanged();
-
-        try
-        {
-            await CnpgService.ApplyScheduledBackupAsync(TenantId, cnpgClusterId, schedule);
-            managedClusters = await CnpgService.GetClustersAsync(TenantId);
-        }
-        catch (Exception ex)
-        {
-            createError = $"Apply scheduled backup failed: {ex.Message}";
-        }
-        finally
-        {
-            applyingScheduledBackupId = null;
-        }
-    }
-
     // ──────── Restore ────────
 
     private void ShowRestore(CnpgCluster source)
@@ -4784,6 +4836,12 @@
 
     private async Task ExecuteRestore()
     {
+        // A point-in-time restore brings a whole new cluster into being.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(restoreName))
         {
             restoreError = "New cluster name is required.";
@@ -4823,6 +4881,19 @@
 
     private async Task ExecuteUpgrade()
     {
+        // How much this asks for depends on the jump. A minor upgrade is a rolling update of the
+        // running cluster: day-to-day operation. A MAJOR one restores into a new cluster, swaps the
+        // names and removes the old one, with downtime and no way back, so it takes the top level.
+        // A version that cannot be read is treated as the major case: the larger question is asked.
+        bool isMajorUpgrade = IsMajorVersionChange(upgradeCluster?.PostgresVersion, upgradeVersion);
+
+        if (isMajorUpgrade
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         upgrading = true;
         upgradeError = null;
         StateHasChanged();
@@ -4858,6 +4929,32 @@
         }
     }
 
+    /// <summary>
+    /// Whether going from one version to another crosses a major version ("17.4" to "18.1",
+    /// "7.0.12" to "8.2.9"). Either side unreadable counts as crossing one, so the guard that
+    /// uses this errs towards asking for more.
+    /// </summary>
+    public static bool IsMajorVersionChange(string? currentVersion, string? targetVersion)
+    {
+        int? current = MajorOf(currentVersion);
+        int? target = MajorOf(targetVersion);
+
+        if (current is null || target is null)
+        {
+            return true;
+        }
+
+        return current != target;
+    }
+
+    // The leading number of a version string: "18" of "18.1", "8" of "8.2.9-ent".
+    private static int? MajorOf(string? version)
+    {
+        string head = (version ?? "").Trim().Split('.')[0].Split('-')[0];
+
+        return int.TryParse(head, out int major) ? major : null;
+    }
+
     // ──────── Database Management ────────
 
     private void ShowAddDatabase(CnpgCluster cluster)
@@ -4869,6 +4966,12 @@
 
     private async Task AddDatabase()
     {
+        // Adding an app's database inside an existing cluster is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         addingDb = true;
         dbError = null;
         StateHasChanged();
@@ -4930,6 +5033,12 @@
 
     private async Task ImportCnpgDatabase()
     {
+        // Tracking a database that is already in the cluster changes nothing on the server.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         importingDb = true;
         importDbError = null;
         StateHasChanged();
@@ -4957,6 +5066,12 @@
 
     private async Task DeleteDatabase(Guid cnpgClusterId, Guid databaseId)
     {
+        // Dropping a database destroys its data.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await CnpgService.DeleteDatabaseAsync(TenantId, cnpgClusterId, databaseId);
@@ -4982,6 +5097,13 @@
             return;
         }
 
+        // Showing them puts the database's password and connection string on the screen, which is
+        // Secrets: View on top of the section — asked before anything is read out of the vault.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         // Fetch credentials from the vault and display them.
 
         try
@@ -4997,6 +5119,12 @@
 
     private async Task SyncDatabaseCredentialsToK8s(Guid cnpgClusterId, Guid databaseId)
     {
+        // Pushing the credentials into the app's namespace again is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await CnpgService.SyncDatabaseCredentialsToK8sAsync(TenantId, cnpgClusterId, databaseId);
@@ -5010,6 +5138,13 @@
 
     private async Task RotateDatabasePassword(Guid cnpgClusterId, Guid databaseId)
     {
+        // Rotating an app's database password is day-to-day operation. The new password is shown only
+        // when the credentials were already open, which Secrets: View allowed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         rotatingDatabaseId = databaseId;
         dbError = null;
         try
@@ -5033,6 +5168,12 @@
 
     private async Task FixDatabaseOwnerPermissions(CnpgCluster cluster, CnpgDatabase database)
     {
+        // Re-granting the owner's rights inside an existing database is a repair, not a new thing.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         dbFixBusyId = database.Id;
         dbFixMessageId = database.Id;
         dbFixMessage = null;
@@ -5055,6 +5196,13 @@
 
     private async Task FetchMongoAdminPassword(MongoCluster cluster)
     {
+        // Copying the operator's admin secret into the vault is the service's own housekeeping; it is
+        // not shown, so no Secrets permission is needed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoAdminFetchingId = cluster.Id;
         mongoClusterMessages.Remove(cluster.Id);
         StateHasChanged();
@@ -5077,6 +5225,13 @@
 
     private async Task FetchClusterSuperuserPassword(CnpgCluster cluster)
     {
+        // Copying the operator's own superuser secret into the vault is the service's own housekeeping;
+        // only the user name is shown, so no Secrets permission is needed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         clusterSuperuserFetchingId = cluster.Id;
         clusterMessages.Remove(cluster.Id);
         StateHasChanged();
@@ -5100,6 +5255,12 @@
 
     private async Task ReleaseLiquibaseLock(CnpgCluster cluster, CnpgDatabase database)
     {
+        // Clearing a stuck Liquibase lock is a repair inside an existing database.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         dbFixBusyId = database.Id;
         dbFixMessageId = database.Id;
         dbFixMessage = null;
@@ -5142,6 +5303,12 @@
 
     private async Task StartAtlasRestore(MongoCluster mc)
     {
+        // Restoring from Atlas runs mongorestore into a live cluster and can overwrite the target database.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(atlasUri) || string.IsNullOrWhiteSpace(atlasSourceDb))
         {
             atlasRestoreError = "Connection string and source database are required.";
@@ -5189,6 +5356,12 @@
 
     private async Task RegisterMongoCluster()
     {
+        // Registering a MongoDB cluster makes it a new top-level database in EntKube.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         mongoRegistering = true;
         mongoRegisterError = null;
 
@@ -5231,6 +5404,12 @@
 
     private async Task CreateMongoCluster()
     {
+        // Provisioning a MongoDB cluster brings a new top-level database into being.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         mongoCreating = true;
         mongoCreateError = null;
         StateHasChanged();
@@ -5267,6 +5446,12 @@
 
     private async Task DeleteMongoCluster(Guid mongoClusterId)
     {
+        // Deleting a MongoDB cluster destroys it and its data.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         mongoDeletingId = mongoClusterId;
         StateHasChanged();
 
@@ -5290,6 +5475,12 @@
 
     private async Task UnregisterMongoCluster(Guid mongoClusterId)
     {
+        // Unregistering takes a top-level cluster out of EntKube, the same decision as adding one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         mongoDeletingId = mongoClusterId;
         StateHasChanged();
 
@@ -5352,6 +5543,12 @@
 
     private async Task SaveMongoBackupSettings(Guid mongoClusterId)
     {
+        // Setting the backup schedule is changing how an existing cluster is run.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoApplyingScheduleId = mongoClusterId;
         try
         {
@@ -5370,6 +5567,13 @@
 
     private async Task CleanupMongoBackups(MongoCluster cluster)
     {
+        // Cleaning up deletes the oldest backup Jobs and their records, so they can no longer be picked
+        // for a restore here. Deleting backups cannot be undone, so it takes the top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         mongoCleaningUpBackupsId = cluster.Id;
         try
         {
@@ -5392,6 +5596,12 @@
 
     private async Task TriggerMongoBackup(Guid mongoClusterId)
     {
+        // Taking a backup now is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoBackingUpId = mongoClusterId;
         StateHasChanged();
 
@@ -5413,6 +5623,12 @@
 
     private async Task RestartMongoCluster(Guid mongoClusterId)
     {
+        // Restarting a cluster is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoRestartingId = mongoClusterId;
         StateHasChanged();
 
@@ -5445,6 +5661,12 @@
 
     private async Task ExecuteMongoRestore()
     {
+        // Restoring runs mongorestore --drop over the live cluster: its current data is replaced.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (mongoRestoreBackupId == Guid.Empty)
         {
             mongoRestoreError = "Select a backup to restore from.";
@@ -5515,6 +5737,14 @@
 
     private async Task ExecuteBackupRestore()
     {
+        // Every target here is the top level: restoring over the live cluster replaces its data,
+        // restoring into a new cluster brings one into being, and restoring into an external MongoDB
+        // writes over whatever is there.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         backupRestoring = true;
         backupRestoreError = null;
         StateHasChanged();
@@ -5602,6 +5832,19 @@
 
     private async Task ExecuteMongoUpgrade()
     {
+        // A minor MongoDB upgrade is a rolling update: day-to-day operation. A MAJOR one can only
+        // be stepped back while the data's feature compatibility version has not moved on, and
+        // once it has there is no way back, so it takes the top level, as for PostgreSQL. A version
+        // that cannot be read is treated as the major case.
+        bool isMajorUpgrade = IsMajorVersionChange(mongoUpgradeCluster?.MongoVersion, mongoUpgradeVersion);
+
+        if (isMajorUpgrade
+            ? PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts)
+            : PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(mongoUpgradeVersion))
         {
             mongoUpgradeError = "Version is required (e.g. 8.2.9).";
@@ -5641,6 +5884,12 @@
 
     private async Task ExecuteMongoResize()
     {
+        // Resizing an existing cluster is day-to-day operation; the service refuses a storage shrink.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(mongoResizeStorageSize)
             && string.IsNullOrWhiteSpace(mongoResizeCpuRequest)
             && string.IsNullOrWhiteSpace(mongoResizeCpuLimit)
@@ -5695,6 +5944,12 @@
 
     private async Task AddMongoDatabase()
     {
+        // Adding an app's database inside an existing cluster is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoAddingDb = true;
         mongoDbError = null;
         StateHasChanged();
@@ -5724,6 +5979,12 @@
 
     private async Task DeleteMongoDatabase(Guid mongoClusterId, Guid databaseId)
     {
+        // Dropping a database destroys its data.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         mongoDroppingDbId = databaseId;
         StateHasChanged();
 
@@ -5747,6 +6008,12 @@
 
     private async Task UnregisterMongoDatabase(Guid mongoClusterId, Guid databaseId)
     {
+        // Unregistering stops tracking a database; its data stays where it is.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoDroppingDbId = databaseId;
         StateHasChanged();
 
@@ -5779,6 +6046,13 @@
             return;
         }
 
+        // Showing them puts the database's password and connection string on the screen, which is
+        // Secrets: View on top of the section — asked before anything is read out of the vault.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         mongoCredDbId = databaseId;
         mongoDbCredentials = null;
         mongoDbActionError = null;
@@ -5798,6 +6072,12 @@
 
     private async Task SyncMongoDatabaseCredentials(Guid mongoClusterId, Guid databaseId)
     {
+        // Pushing the credentials into the app's namespace again is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoSyncingDbId = databaseId;
         mongoDbActionError = null;
         mongoDbActionErrorId = null;
@@ -5820,6 +6100,12 @@
 
     private async Task RotateMongoDatabasePassword(Guid mongoClusterId, Guid databaseId)
     {
+        // Rotating an app's database password is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoRotatingDbId = databaseId;
         mongoDbActionError = null;
         mongoDbActionErrorId = null;
@@ -5858,6 +6144,13 @@
 
     private async Task ExecuteMongoDatabaseMigrate()
     {
+        // The migration runs mongorestore --drop into the target name, which defaults to the source's
+        // own and may already exist on the target cluster: it can overwrite live data.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (mongoMigrateDbTargetClusterId == Guid.Empty)
         {
             mongoMigrateDbError = "Select a target cluster.";
@@ -5907,6 +6200,12 @@
 
     private async Task SaveMongoExtSettings(Guid mongoClusterId)
     {
+        // Changing an external cluster's admin secret and backup settings is changing how it is run.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoExtSaving = true;
         mongoExtError = null;
         mongoExtSuccess = null;
@@ -5947,6 +6246,12 @@
 
     private async Task TrackExternalDatabase()
     {
+        // Tracking a database inside an existing cluster changes nothing on the server.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         mongoTrackingDb = true;
         mongoTrackDbError = null;
         StateHasChanged();
@@ -5986,6 +6291,13 @@
 
     private async Task ExecuteMongoMigrate()
     {
+        // Migrating restores an external cluster's data into a live managed cluster and can overwrite
+        // what is there.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         if (mongoMigrateTargetClusterId == Guid.Empty)
         {
             mongoMigrateError = "Select a target managed cluster.";
@@ -6090,6 +6402,13 @@
 
     private async Task RegisterPgInstance()
     {
+        // Registering a PostgreSQL server brings a new top-level database into EntKube and stores its
+        // admin password in the vault.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         registerPgError = null;
         registeringPg = true;
 
@@ -6168,6 +6487,13 @@
 
     private async Task DeleteRegPgInstance(Guid instanceId)
     {
+        // Deleting a registered instance takes a top-level database out of EntKube, with every
+        // credential it holds in the vault.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deletingRegPgId = instanceId;
         deleteRegPgError = null;
 
@@ -6207,6 +6533,12 @@
 
     private async Task CreateRegPgDatabase()
     {
+        // Creating an app's database inside an existing server is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         addRegPgDbError = null;
 
         if (addDbRegPgInstance is null)
@@ -6238,6 +6570,12 @@
 
     private async Task ImportRegPgDatabase()
     {
+        // Tracking a database that is already on the server changes nothing on it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         importRegPgError = null;
 
         if (importRegPgInstance is null)
@@ -6278,12 +6616,25 @@
             return;
         }
 
+        // Showing them puts the database's password and connection string on the screen, which is
+        // Secrets: View on top of the section — asked before anything is read out of the vault.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Secrets, AccessLevel.View, Toasts))
+        {
+            return;
+        }
+
         regPgCredDbId = databaseId;
         regPgCredentials = await RegisteredPostgresService.GetDatabaseCredentialsAsync(TenantId, databaseId);
     }
 
     private async Task SyncRegPgCredentials(Guid instanceId, Guid databaseId)
     {
+        // Pushing the credentials into the app's namespace again is day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         syncingRegPgDbId = databaseId;
         regPgDbActionError = null;
         regPgDbActionErrorId = null;
@@ -6305,6 +6656,13 @@
 
     private async Task RotateRegPgPassword(Guid instanceId, Guid databaseId)
     {
+        // Rotating an app's database password is day-to-day operation. The new password is shown only
+        // when the credentials were already open, which Secrets: View allowed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         rotatingRegPgDbId = databaseId;
         regPgDbActionError = null;
         regPgDbActionErrorId = null;
@@ -6330,6 +6688,12 @@
 
     private async Task DropRegPgDatabase(Guid instanceId, Guid databaseId)
     {
+        // Dropping removes the database and its role from the server: the data is gone.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         droppingRegPgDbId = databaseId;
         regPgDbActionError = null;
         regPgDbActionErrorId = null;
@@ -6355,6 +6719,12 @@
 
     private async Task UnregisterRegPgDatabase(Guid instanceId, Guid databaseId)
     {
+        // Unregistering stops tracking a database; the database and its role stay on the server.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         droppingRegPgDbId = databaseId;
         regPgDbActionError = null;
         regPgDbActionErrorId = null;
@@ -6444,6 +6814,12 @@
 
     private async Task CreateRegPgDump(RegisteredPostgresInstance rpi, RegisteredPostgresDatabase db)
     {
+        // Taking a dump is taking a backup: day-to-day operation.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         dumpingRegPgDbId = db.Id;
         dumpError = null;
         dumpSuccess = null;
@@ -6472,6 +6848,14 @@
 
     private async Task MigrateRegPgToCnpg(RegisteredPostgresInstance rpi, RegisteredPostgresDatabase db)
     {
+        // The migration creates the target database and loads the dump into it, and the psql session
+        // carries on when CREATE fails because the name is taken: into a name that exists, it
+        // writes over live data.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         migratingRegPgDbId = db.Id;
         migrateError = null;
         migrateSuccess = null;
@@ -6501,6 +6885,14 @@
 
     private async Task RestoreRegPgDump(RegisteredPostgresDump dump)
     {
+        // Restoring creates the target database and loads the dump into it, and the psql session
+        // carries on when CREATE fails because the name is taken: into a name that exists, it
+        // writes over live data.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         restoringDumpId = dump.Id;
         dumpRestoreError = null;
         dumpRestoreSuccess = null;
@@ -6526,6 +6918,12 @@
 
     private async Task DeleteRegPgDump(RegisteredPostgresDump dump, Guid instanceId)
     {
+        // Deleting a dump removes the backup object from S3 for good.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Databases, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         deletingDumpId = dump.Id;
 
         try

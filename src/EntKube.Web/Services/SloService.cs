@@ -109,8 +109,19 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
             s, Compute(s.TargetPercent, s.WindowDays, tallies.Where(t => t.SloId == s.Id), today)))];
     }
 
-    /// <summary>Creates or updates an objective and its alert rule. Returns the problem, or null when saved.</summary>
-    public async Task<string?> SaveAsync(Guid tenantId, ServiceLevelObjective input, CancellationToken ct = default)
+    /// <summary>
+    /// What a save refuses when it would forget the measured days and the person saving may not.
+    /// </summary>
+    public const string ForgettingMeasuredDaysNeedsManage = "Changing what this objective measures needs Monitoring: Manage.";
+
+    /// <summary>
+    /// Creates or updates an objective and its alert rule. Returns the problem, or null when saved.
+    /// <paramref name="mayForgetMeasuredDays"/> says whether the person saving holds the level that
+    /// pointing an existing objective at something else to measure takes. The save decides for
+    /// itself whether it would, from the row as it stands now, so a change someone else made since
+    /// the page asked cannot slip a loss of history through as a change of settings.
+    /// </summary>
+    public async Task<string?> SaveAsync(Guid tenantId, ServiceLevelObjective input, bool mayForgetMeasuredDays, CancellationToken ct = default)
     {
         string name = input.Name.Trim();
         if (name.Length is 0 or > 200) return "Give the objective a name of at most 200 characters.";
@@ -153,21 +164,31 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
             slo = new ServiceLevelObjective { Id = Guid.NewGuid(), TenantId = tenantId, CreatedAt = now };
             db.ServiceLevelObjectives.Add(slo);
         }
-        else if (slo.Kind != input.Kind || slo.CheckId != input.CheckId || slo.Service != input.Service
-                 || slo.ClusterId != clusterId || slo.LatencyThresholdMs != input.LatencyThresholdMs)
+        else if (MeasuresSomethingElse(slo, input, clusterId))
         {
-            // What is being measured changed, so the old days measured something else.
+            // What is being measured changed, so the old days measured something else and are
+            // forgotten — for good, since the raw data behind them is long gone. Only someone who
+            // holds the top level may do that; anyone else is told so, and nothing is touched.
+            if (!mayForgetMeasuredDays)
+            {
+                return ForgettingMeasuredDaysNeedsManage;
+            }
+
             await db.SloDailyTallies.Where(t => t.SloId == slo.Id).ExecuteDeleteAsync(ct);
         }
 
+        // What is measured is stored exactly as the comparison above saw it, so the two can never
+        // disagree about whether a save changed it.
+        WhatIsMeasured measured = Measured(input, clusterId);
+
         slo.Name = name;
-        slo.Kind = input.Kind;
+        slo.Kind = measured.Kind;
         slo.TargetPercent = input.TargetPercent;
         slo.WindowDays = input.WindowDays;
-        slo.CheckId = input.Kind == SloKind.SyntheticUptime ? input.CheckId : null;
-        slo.ClusterId = clusterId;
-        slo.Service = input.Kind == SloKind.SyntheticUptime ? null : input.Service!.Trim();
-        slo.LatencyThresholdMs = input.Kind == SloKind.ServiceLatency ? input.LatencyThresholdMs : null;
+        slo.CheckId = measured.CheckId;
+        slo.ClusterId = measured.ClusterId;
+        slo.Service = measured.Service;
+        slo.LatencyThresholdMs = measured.LatencyThresholdMs;
         slo.AlertAtBudgetSpentPercent = input.AlertAtBudgetSpentPercent;
         slo.Severity = input.Severity is "critical" or "warning" or "info" ? input.Severity : "warning";
         slo.UpdatedAt = now;
@@ -175,6 +196,83 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
         await db.SaveChangesAsync(ct);
         await SyncRuleAsync(db, slo, ct);
         return null;
+    }
+
+    /// <summary>
+    /// Whether saving <paramref name="input"/> over the stored objective changes what it measures —
+    /// its kind, check, service, cluster or latency threshold. When it does, the days already
+    /// measured counted something else, so the save forgets them; and the raw data they were
+    /// counted from is kept for far less than a window, so they cannot be measured again. The
+    /// cluster is the one the save will use: the check's own, for a synthetic objective.
+    ///
+    /// Both sides are compared as the save would store them. The form keeps every field it has
+    /// shown, so an objective flipped to synthetic and back still carries the check that was
+    /// picked; the save drops what the kind does not use and trims the service, and a value it
+    /// would never store is not something else to measure.
+    /// </summary>
+    public static bool MeasuresSomethingElse(ServiceLevelObjective stored, ServiceLevelObjective input, Guid clusterId) =>
+        Measured(stored, stored.ClusterId) != Measured(input, clusterId);
+
+    /// <summary>What an objective measures, exactly as a save stores it.</summary>
+    private readonly record struct WhatIsMeasured(
+        SloKind Kind, Guid? CheckId, Guid ClusterId, string? Service, double? LatencyThresholdMs);
+
+    /// <summary>
+    /// Keeps only what the objective's kind uses: the check for synthetic uptime, the service
+    /// (trimmed) for the two service kinds, and the threshold for latency alone.
+    /// </summary>
+    private static WhatIsMeasured Measured(ServiceLevelObjective slo, Guid clusterId) => new(
+        slo.Kind,
+        slo.Kind == SloKind.SyntheticUptime ? slo.CheckId : null,
+        clusterId,
+        slo.Kind == SloKind.SyntheticUptime ? null : slo.Service?.Trim(),
+        slo.Kind == SloKind.ServiceLatency ? slo.LatencyThresholdMs : null);
+
+    /// <summary>
+    /// Asked before a save, so the page can tell a change of settings from the loss of every day
+    /// the objective has measured — which needs a higher level. Gives the answer
+    /// <see cref="SaveAsync"/> will act on, and changes nothing itself.
+    /// </summary>
+    public async Task<bool> WouldForgetMeasuredDaysAsync(Guid tenantId, ServiceLevelObjective input, CancellationToken ct = default)
+    {
+        // A new objective has no days measured yet, so there is nothing to forget.
+        if (input.Id == Guid.Empty)
+        {
+            return false;
+        }
+
+        await using TelemetryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // An objective this tenant does not have is refused by the save as no longer existing,
+        // before anything is forgotten.
+        ServiceLevelObjective? stored = await db.ServiceLevelObjectives.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == input.Id && s.TenantId == tenantId, ct);
+
+        if (stored is null)
+        {
+            return false;
+        }
+
+        // The save takes a synthetic objective's cluster from its check, so this does too. A check
+        // the tenant does not have is refused by the save before anything is forgotten.
+        Guid clusterId = input.ClusterId;
+
+        if (input.Kind == SloKind.SyntheticUptime)
+        {
+            Guid? checkCluster = await db.SyntheticChecks.AsNoTracking()
+                .Where(c => c.Id == input.CheckId && c.TenantId == tenantId)
+                .Select(c => (Guid?)c.ClusterId)
+                .FirstOrDefaultAsync(ct);
+
+            if (checkCluster is not { } fromCheck)
+            {
+                return false;
+            }
+
+            clusterId = fromCheck;
+        }
+
+        return MeasuresSomethingElse(stored, input, clusterId);
     }
 
     /// <summary>The objective's alert, kept in step the same way a synthetic check's is.</summary>

@@ -31,6 +31,13 @@ public class StorageBrowseResult
 {
     public List<string> Folders { get; set; } = [];
     public List<StorageObject> Objects { get; set; } = [];
+
+    /// <summary>
+    /// Whether the folder holds more than this one page showed. The bucket hands back at most a
+    /// thousand entries at a time; when there are more, a name missing from the page may still be
+    /// in the bucket, so the page cannot be taken as the whole folder.
+    /// </summary>
+    public bool IsTruncated { get; set; }
 }
 
 /// <summary>
@@ -76,7 +83,12 @@ public class StorageBrowserService(StorageLinkClientFactory clientFactory)
 
         ListObjectsV2Response response = await client.ListObjectsV2Async(request, ct);
 
-        StorageBrowseResult result = new();
+        // The bucket says whether it stopped at the page limit with more still to come. That is kept
+        // with the listing, so anyone reading it knows whether it is the whole folder.
+        StorageBrowseResult result = new()
+        {
+            IsTruncated = response.IsTruncated == true
+        };
 
         foreach (string? cp in response.CommonPrefixes ?? [])
         {
@@ -101,6 +113,38 @@ public class StorageBrowserService(StorageLinkClientFactory clientFactory)
         }
 
         return result;
+    }
+
+    // ── Exists ──
+
+    /// <summary>
+    /// Before an upload, the page sometimes has to know whether a name is already taken in the
+    /// bucket — when the folder holds more than one listing page can show. This asks the bucket
+    /// about that one key, reading only the object's details, never its content.
+    /// </summary>
+    public async Task<bool> ExistsAsync(
+        Guid tenantId, StorageLink link, string key, CancellationToken ct = default)
+    {
+        (AmazonS3Client client, IDisposable? cleanup) = await GetClientAsync(tenantId, link, ct);
+        using AmazonS3Client _ = client;
+        using IDisposable? __ = cleanup;
+        string bucket = RequireBucket(link);
+
+        GetObjectMetadataRequest request = new() { BucketName = bucket, Key = key };
+
+        try
+        {
+            await client.GetObjectMetadataAsync(request, ct);
+
+            // The bucket described the object, so it is there.
+            return true;
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            // "Not found" is the bucket's plain answer that the name is free. Any other failure
+            // (no access, the endpoint down) is not an answer, so it is left to reach the caller.
+            return false;
+        }
     }
 
     // ── Upload ──

@@ -149,6 +149,7 @@ else
                                         else if (svc.Exposed)
                                         {
                                             <button class="btn btn-sm btn-outline-danger py-0 px-2"
+                                                    disabled="@(!CanExpose)"
                                                     @onclick="() => UnexposeAsync(svc)">
                                                 Remove
                                             </button>
@@ -156,6 +157,7 @@ else
                                         else
                                         {
                                             <button class="btn btn-sm btn-outline-primary py-0 px-2"
+                                                    disabled="@(!CanExpose)"
                                                     @onclick="() => StartExposeAsync(svc)">
                                                 Expose
                                             </button>
@@ -207,6 +209,7 @@ else
                 <span class="text-muted small ms-2">Expose HTTP services via Tailscale Ingress</span>
             </div>
             <button class="btn btn-sm btn-outline-primary py-0"
+                    disabled="@(!CanManageIngresses)"
                     @onclick="() => showCreateIngress = !showCreateIngress">
                 <i class="bi bi-plus me-1"></i>New Ingress
             </button>
@@ -330,6 +333,7 @@ else
                                     else
                                     {
                                         <button class="btn btn-sm btn-link text-danger p-0"
+                                                disabled="@(!CanManageIngresses)"
                                                 @onclick="() => StartDeleteIngress(ing)"
                                                 title="Delete ingress">
                                             <i class="bi bi-trash"></i>
@@ -365,6 +369,14 @@ else
     [Parameter, EditorRequired] public Guid TenantId { get; set; }
     [Parameter] public Guid AppId { get; set; }
     [Parameter] public Guid EnvironmentId { get; set; }
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    // Whether the buttons are worth offering. Courtesy only: each handler asks for itself.
+    private bool CanExpose => Permissions?.Allows(TenantFeature.VPN, AccessLevel.Edit) ?? false;
+
+    private bool CanManageIngresses => Permissions?.Allows(TenantFeature.VPN, AccessLevel.Manage) ?? false;
 
     private bool loading;
     private string? error;
@@ -517,6 +529,16 @@ else
 
     private async Task ConfirmExposeAsync(TailscaleExposedService svc)
     {
+        // Putting a Service on the tailnet is running the VPN: Edit.
+        //
+        // NOTE: this tab is opened from one app's page, but it lists and acts on every Service in
+        // the cluster, whatever namespace it is in — the AppId and EnvironmentId it is given are not
+        // used. The permission is checked; the scope to this app is not (reported, not redesigned here).
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         exposeError = null;
         pendingService = $"{svc.Namespace}/{svc.ServiceName}";
         exposeFormService = null;
@@ -540,6 +562,12 @@ else
 
     private async Task UnexposeAsync(TailscaleExposedService svc)
     {
+        // Taking a Service off the tailnet: the same as putting it on.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         pendingService = $"{svc.Namespace}/{svc.ServiceName}";
         StateHasChanged();
         try
@@ -561,6 +589,13 @@ else
 
     private async Task CreateIngressAsync()
     {
+        // An L7 ingress is a new endpoint on the tailnet in its own right, in whatever namespace
+        // is typed in: bringing one into being is the VPN's top level.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         ingressError = null;
         creatingIngress = true;
         StateHasChanged();
@@ -594,6 +629,12 @@ else
 
     private async Task DeleteIngressConfirmedAsync(TailscaleIngress ing)
     {
+        // Deleting one takes it away: the same level as creating it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.VPN, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
         confirmDeleteIngress = null;
         StateHasChanged();
         try

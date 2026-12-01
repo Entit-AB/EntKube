@@ -244,6 +244,15 @@
     [Parameter] public Guid? EnvironmentId { get; set; }
     [Parameter] public bool IsPortalView { get; set; }
 
+    /// <summary>
+    /// The customer's role, in the portal. The portal shows the ports read-only and offers none of
+    /// the buttons, but the handlers hold the portal rule all the same. Not told, it is Viewer.
+    /// </summary>
+    [Parameter] public CustomerAccessRole AccessRole { get; set; } = CustomerAccessRole.Viewer;
+
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<AppL4Route>? routes;
     private List<AppDeployment>? deployments;
     private readonly Dictionary<Guid, string?> clusterAddresses = new();
@@ -361,6 +370,15 @@
 
     private async Task AddRoute()
     {
+        // A TCP or UDP port publishes an existing app, like a hostname does: Apps: Edit on the
+        // tenant page. In the portal, publishing is a customer Admin's.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         adding = true;
         addError = null;
         try
@@ -382,6 +400,14 @@
 
     private async Task ApplyRoute(Guid id)
     {
+        // Applying the port's route to the cluster: the same.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         applyingId = id;
         try
         {
@@ -396,6 +422,14 @@
 
     private async Task DeleteRoute(Guid id)
     {
+        // Closing the listener and removing the route holds no data: the same as adding it.
+        if (IsPortalView
+                ? PortalRoleGuard.Refuses(AccessRole, CustomerAccessRole.Admin, Toasts)
+                : PermissionGuard.Refuses(Permissions, TenantFeature.Apps, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await K8sOps.DeleteL4RouteFromClusterAsync(TenantId, id);

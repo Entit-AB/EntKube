@@ -658,6 +658,10 @@ public class ErrorTrackingRenderTests : BunitContext, IDisposable
         service = new ErrorTrackingService(new TestDbContextFactory(connection), new ConfigurationBuilder().Build());
         Services.AddSingleton(service);
         Services.AddSingleton<AuthenticationStateProvider>(new SignedIn());
+        Services.AddSingleton(new ToastService());
+
+        // These tests are about what the page does for someone who may do it, so they hold everything.
+        Services.AddCascadingValue(_ => EffectivePermissions.Everything);
     }
 
     private sealed class SignedIn : AuthenticationStateProvider

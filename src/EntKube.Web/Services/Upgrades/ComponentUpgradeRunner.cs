@@ -23,6 +23,15 @@ public sealed record ComponentUpgradeRequest
 
     /// <summary>Skip Helm's --wait — for repair paths that must not block a page render.</summary>
     public bool NoWait { get; init; }
+
+    /// <summary>
+    /// Whether an apply is one that is not walked back by applying again, and so takes the
+    /// permission's top level rather than the everyday one: it takes a workload to zero replicas
+    /// (the operator accepted the downtime), or it moves the chart across a major version, which
+    /// expects breaking changes and migrates data forward only.
+    /// </summary>
+    public static bool TakesTopLevel(bool allowScaleDown, string? installedVersion, string? targetVersion) =>
+        allowScaleDown || SemVer.IsMajorJump(installedVersion, targetVersion);
 }
 
 /// <summary>Result of one upgrade attempt, with the whole transcript for the output pane.</summary>

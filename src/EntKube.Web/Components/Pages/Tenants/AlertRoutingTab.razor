@@ -326,6 +326,10 @@ else
 @code {
     [Parameter] public required Guid TenantId { get; set; }
 
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     private List<AlertRoutingRule> rules = [];
     private List<NotificationChannel> channels = [];
     private List<KubernetesCluster> clusters = [];
@@ -448,6 +452,13 @@ else
 
     private async Task SaveRule()
     {
+        // A routing rule decides which channel hears an alert, or that nobody does. That is the
+        // weight of a silence, which is day-to-day alerting work.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         saving = true;
         try
         {
@@ -490,6 +501,12 @@ else
 
     private async Task DeleteRule(AlertRoutingRule rule)
     {
+        // Removing a routing rule sends its alerts back to the default route: day-to-day.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         try
         {
             await AlertRoutingService.DeleteRuleAsync(TenantId, rule.Id);

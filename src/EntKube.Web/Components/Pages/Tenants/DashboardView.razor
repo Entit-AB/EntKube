@@ -4,6 +4,7 @@
 @using Microsoft.EntityFrameworkCore
 @inject DashboardService Dashboards
 @inject IDbContextFactory<TelemetryDbContext> DbFactory
+@inject ToastService Toasts
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div class="d-flex align-items-center gap-2">
@@ -134,6 +135,10 @@ else
 @code {
     [Parameter] public required Dashboard Dashboard { get; set; }
     [Parameter] public required Guid TenantId { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page. A write asks it
+    // first, in the handler: hiding a button is a courtesy, never the guard.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
 
     private List<DashboardPanel> panels = [];
@@ -196,6 +201,14 @@ else
 
     private async Task DoneEditingAsync()
     {
+        // Finishing an edit changes the dashboard everyone in the tenant sees. The guard comes
+        // before the panel list is touched: a refusal after it would leave the screen showing a
+        // dashboard that was never saved.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         if (editing is not null)
         {
             if (editingTarget is null)
@@ -221,6 +234,12 @@ else
 
     private async Task RemovePanelAsync(DashboardPanel p)
     {
+        // The same for removing a panel: asked first, so a refused removal leaves it on screen.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
         panels.Remove(p);
         if (editingTarget == p) { editing = null; editingTarget = null; }
         await SaveAsync();

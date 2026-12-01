@@ -3,6 +3,7 @@
 @using EntKube.Web.Services.ScrapeMonitors
 @inject PrometheusService PrometheusService
 @inject IScrapeMonitors Monitors
+@inject ToastService Toasts
 
 @* ═══════════════════════════════════════════════════════════════════════════
    KeycloakMonitoringPanel — request throughput, latency, JVM and database-pool
@@ -55,7 +56,8 @@ else if (metrics is null || !metrics.HasData)
         @* The wording agrees with ScrapeDiagnostician.ApplyMonitors, the remedy the diagnosis below
            gives; the panel tests hold the button's name to it. *@
         <div class="mt-2 d-flex align-items-center flex-wrap gap-2" data-apply>
-            <button class="btn btn-sm btn-primary" @onclick="ApplyMonitorsAsync" disabled="@busy">
+            <button class="btn btn-sm btn-primary" @onclick="ApplyMonitorsAsync"
+                    disabled="@(busy || !(Permissions?.Allows(TenantFeature.Monitoring, AccessLevel.Edit) ?? false))">
                 <span class="bi bi-arrow-repeat me-1"></span>Apply monitors now
             </button>
             <span class="text-muted">
@@ -244,6 +246,9 @@ else
     /// </summary>
     [Parameter] public required Guid TenantId { get; set; }
 
+    /// <summary>What the person may do in this tenant, handed down by the tenant page.</summary>
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
     [Parameter] public required Guid ClusterId { get; set; }
 
     /// <summary>Namespace the Keycloak release runs in — the only thing that scopes its series.</summary>
@@ -370,6 +375,16 @@ else
     /// </summary>
     private async Task ApplyMonitorsAsync()
     {
+        // The apply writes the monitors of every database and component on this cluster, not
+        // only this Keycloak's, so it is a change to the cluster's monitoring and asks for
+        // Monitoring: Edit — whatever the person holds on Keycloak. A refusal is said both as a
+        // toast and beside the button, where the result of an apply is always shown.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Monitoring, AccessLevel.Edit, Toasts))
+        {
+            applied = MonitorsApplied.Failed(PermissionGuard.RefusalFor(TenantFeature.Monitoring, AccessLevel.Edit));
+            return;
+        }
+
         busy = true;
         applied = null;
         try
