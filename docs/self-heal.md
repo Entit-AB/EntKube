@@ -145,13 +145,19 @@ the production baseline for new clusters. On an existing cluster, add it from th
 Components tab. Its restart counter is scraped once scrape monitors are applied.
 
 Its image is `entit.azurecr.io/entkube-selfheal:<version>`, and the version lives in the
-catalog entry. To ship a new one: bump the tag in the entry, then
+catalog entry. To ship a new one: bump the tag in the entry, merge, then tag the commit with
+the same number:
 
 ```bash
-scripts/release.sh selfheal --push
+git tag selfheal-v0.1.1 && git push origin selfheal-v0.1.1
 ```
 
-and apply the component on each cluster. The manifest always comes from the catalog, so
+The workflow **Release self-heal watchdog** (`.github/workflows/release-selfheal.yml`) runs the
+watchdog's tests, then builds and pushes the image. It refuses a tag whose number is not the
+catalog's. It can also be run by hand from the Actions tab, with a dry run that builds without
+publishing. The same release from a laptop is `scripts/release.sh selfheal --push`.
+
+Then apply the component on each cluster. The manifest always comes from the catalog, so
 an apply after an EntKube upgrade installs the current watchdog.
 
 ## Reproducing it in a test cluster

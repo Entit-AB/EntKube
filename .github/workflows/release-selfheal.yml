@@ -1,0 +1,141 @@
+name: Release self-heal watchdog
+
+# The self-heal watchdog image, entit.azurecr.io/entkube-selfheal (docs/self-heal.md).
+#
+# Deliberately NOT on every push to main, for the same reason as release-telemetry.yml: the image's tag
+# is *pinned* in the "entkube-selfheal" entry of ComponentCatalog.cs, and clusters pull exactly that
+# tag. Publishing on every commit would silently replace an image that clusters are already running.
+#
+# So a release is a tag, or a deliberate manual run.
+#
+# ⭐ The version is never typed here. scripts/release.sh reads it from the catalog entry, so the image
+# that is built is always the one the catalog installs. A tag only says "publish now" — and if the
+# tag's number is not the catalog's, the release is refused rather than published under either name:
+#
+#   git tag selfheal-v0.1.0 && git push origin selfheal-v0.1.0
+#
+# To ship a new watchdog: bump the image tag in the catalog entry, merge, then tag or run this by hand.
+
+on:
+  push:
+    tags:
+      - 'selfheal-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and verify without publishing'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  REGISTRY: entit.azurecr.io
+
+jobs:
+  verify:
+    name: Watchdog tests
+    # Pinned rather than `ubuntu-latest`: that label is mid-migration to Ubuntu 26
+    # (actions/runner-images#14748). See deploy.yml's test job.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # ⚠️ MUST NAME THE SAME SDK AS global.json. SdkPinTests checks every dotnet-version in every
+      # workflow, this one included. docs/releasing.md has the bump procedure.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.101'
+
+      # The watchdog patches Deployments on its own, with nobody watching. What it decides to restart,
+      # how often, and when it gives up are all covered here, as is the catalog entry that installs it —
+      # so an image is not published from a commit where any of that is broken.
+      - name: Watchdog and catalog tests
+        run: >-
+          dotnet test tests/EntKube.Web.Tests/EntKube.Web.Tests.csproj
+          --filter "FullyQualifiedName~SelfHeal"
+          --nologo
+
+  publish:
+    name: Build and publish
+    needs: verify
+    # Pinned rather than `ubuntu-latest`: that label is mid-migration to Ubuntu 26
+    # (actions/runner-images#14748). See deploy.yml's test job.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # With no credentials set, `docker/login-action` fails with "Username and password required"
+      # from inside a third-party action, naming neither the secret nor that a secret is the cause.
+      # This says which one is missing instead.
+      #
+      # ⚠️ Gated on dry_run exactly as the login step below is. A dry run never authenticates, so
+      # demanding credentials for one would break the only way to exercise this workflow without
+      # publishing.
+      #
+      # Only secret NAMES are echoed, never a value.
+      - name: Check the registry credentials are set
+        if: ${{ !inputs.dry_run }}
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          missing=()
+          [ -n "$REGISTRY_USERNAME" ] || missing+=("REGISTRY_USERNAME")
+          [ -n "$REGISTRY_PASSWORD" ] || missing+=("REGISTRY_PASSWORD")
+
+          if [ ${#missing[@]} -gt 0 ]; then
+            {
+              echo "### Cannot publish: missing registry credentials"
+              echo
+              for m in "${missing[@]}"; do echo "- \`$m\` is not set or is empty"; done
+              echo
+              echo "Set them with:"
+              echo '```'
+              for m in "${missing[@]}"; do echo "gh secret set $m"; done
+              echo '```'
+              echo
+              echo "Re-run with \`dry_run\` to exercise the build without publishing."
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            echo "::error title=Missing secrets::${missing[*]} not set — see the job summary"
+            exit 1
+          fi
+
+      # Cross-building linux/arm64 on an amd64 runner needs the emulation binaries registered.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ACR
+        if: ${{ !inputs.dry_run }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      # One script builds, verifies and publishes every EntKube artifact, so CI and a laptop cannot
+      # drift apart in how a release is made: this is `scripts/release.sh selfheal --push`.
+      #
+      # On a tag, the tag's number is handed over as --version. The script does not use it to name
+      # the image — the catalog does that — it refuses when the two disagree, which is what stops
+      # `selfheal-v0.2.0` from quietly republishing 0.1.0.
+      - name: Build and publish
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=()
+
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            ARGS+=(--version "${GITHUB_REF_NAME#selfheal-v}")
+          fi
+
+          if [[ "$DRY_RUN" != "true" ]]; then
+            ARGS+=(--push)
+          fi
+
+          scripts/release.sh selfheal "${ARGS[@]}"
