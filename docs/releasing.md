@@ -21,6 +21,7 @@ scripts/release.sh --list                   # what the targets are
 | --- | --- | --- | --- |
 | `web` | Container image `entit.azurecr.io/entkube` | `.github/workflows/deploy.yml` | Every push to `main` |
 | `telemetry` | Image `entit.azurecr.io/entkube-telemetry` **+** Helm chart | `.github/workflows/release-telemetry.yml` | On a version tag |
+| `selfheal` | Image `entit.azurecr.io/entkube-selfheal` (the tag is in the `entkube-selfheal` catalog entry) | By hand — `scripts/release.sh selfheal --push` | When the tag is bumped |
 | `agent` | Self-contained binary, 4 platforms | By hand — see below | On demand |
 | `cli` | Self-contained binary, 4 platforms | By hand | On demand |
 | `mcp` | Self-contained binary, 4 platforms | By hand | On demand |

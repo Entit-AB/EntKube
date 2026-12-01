@@ -49,6 +49,11 @@ public sealed record ScrapeRelabeling(
 /// </param>
 /// <param name="BearerTokenFile">A token Prometheus presents, as a file in its own pod.</param>
 /// <param name="Relabelings">Labels added to the target before it is scraped.</param>
+/// <param name="Params">
+/// A question put to the port in the query string, where the scrape asks for series the port does
+/// not serve of its own accord (RabbitMQ's per-queue families). Such an endpoint is not "the port's
+/// metrics" and takes no part in deciding whether an endpoint is scraped twice.
+/// </param>
 public sealed record ScrapeEndpointSpec(
     string? Port,
     int? ContainerPort = null,
@@ -57,7 +62,8 @@ public sealed record ScrapeEndpointSpec(
     string? HttpsWhenContainerArgument = null,
     bool HonorLabels = false,
     string? BearerTokenFile = null,
-    IReadOnlyList<ScrapeRelabeling>? Relabelings = null)
+    IReadOnlyList<ScrapeRelabeling>? Relabelings = null,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? Params = null)
 {
     /// <summary>How a sentence names the port.</summary>
     public string PortLabel => Port ?? ContainerPort?.ToString() ?? "";

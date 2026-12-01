@@ -340,6 +340,23 @@ public class ScrapeMonitorPlannerTests
         plan.Apply.Should().BeEmpty();
     }
 
+    /// <summary>
+    /// EntKube's own monitor now asks the broker's port a second question, for the per-queue figures.
+    /// That is other series, not the port's own a second time, so it is not an endpoint the plan
+    /// weighs: a broker is still one endpoint, scraped once.
+    /// </summary>
+    [Fact]
+    public void Asking_the_broker_for_its_queues_is_not_a_second_scrape_of_the_same_series()
+    {
+        world.DataService(ManagedServiceKind.RabbitMq, "queues", "events");
+        world.RabbitBroker("events");
+
+        ScrapeMonitorPlan plan = world.Plan();
+
+        OnlyRow(plan).State.Should().Be(MonitorState.Managed);
+        OnlyRow(plan).Endpoints.Should().ContainSingle().Which.Path.Should().Be("/metrics");
+    }
+
     [Theory]
     [InlineData("""{"port":"prometheus","path":"/probe"}""", "an exporter's probe serves the probed address's metrics")]
     [InlineData("""{"port":"prometheus","path":"/metrics/detailed","params":{"family":["queue_coarse_metrics"]}}""",
@@ -1291,7 +1308,8 @@ public class ScrapeMonitorPlannerTests
         (OnlyRow(plan).TargetsUp, OnlyRow(plan).TargetsTotal).Should().Be((1, 1));
         PlannedMonitor planned = plan.Apply.Should().ContainSingle().Subject;
         planned.Identity.Should().Be(Services("queues", "events-metrics"));
-        planned.Manifest["spec"]!["endpoints"]!.AsArray().Should().HaveCount(2, "a broker with TLS serves the other port");
+        planned.Manifest["spec"]!["endpoints"]!.AsArray().Should().HaveCount(4,
+            "a broker with TLS serves the other port, and each is also asked for its per-queue figures");
         planned.Manifest["metadata"]!["labels"]![ScrapeMonitorManifest.OwnershipLabel]!.GetValue<string>()
             .Should().Be(world.ClusterId.ToString());
         plan.Delete.Should().BeEmpty();

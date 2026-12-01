@@ -1036,6 +1036,95 @@ public static class YamlFormMerger
     }
 
     /// <summary>
+    /// Keeps EntKube's alert rules on a kube-prometheus-stack current: the
+    /// <see cref="PlatformAlertRules.MapKey"/> entry of <c>additionalPrometheusRulesMap</c> is made to
+    /// say what the catalog says, on every apply.
+    ///
+    /// <para><b>Why not the ordinary fill-in.</b> That one copies a missing top-level key once and then
+    /// treats it as the operator's decision. For these rules that would freeze every cluster at the
+    /// version of the rules that was current on the day of its first apply — and a rule that is
+    /// corrected after an incident has to reach the clusters that already exist, which is all of
+    /// them.</para>
+    ///
+    /// <para><b>What it leaves alone.</b> Every other entry of the map. An operator's own rules live
+    /// beside EntKube's, under their own names, and are neither read nor rewritten here.</para>
+    /// </summary>
+    public static string EnsurePlatformAlertRules(string yaml, string? catalogDefaults)
+    {
+        if (string.IsNullOrWhiteSpace(catalogDefaults))
+        {
+            return yaml;
+        }
+
+        // First we find what the catalog says the rules are. No entry there means there is
+        // nothing to carry over.
+
+        YamlMappingNode catalog = ParseOrCreateRoot(catalogDefaults);
+
+        if (!TryGetMapping(catalog, "additionalPrometheusRulesMap", out YamlMappingNode? catalogMap)
+            || !TryGetValue(catalogMap!, PlatformAlertRules.MapKey, out YamlNode? wanted))
+        {
+            return yaml;
+        }
+
+        // Then we look at what this install has. If its copy already says the same thing we
+        // hand back the very same text, so an apply that changes nothing shows no difference.
+
+        YamlMappingNode root = ParseOrCreateRoot(yaml);
+        YamlMappingNode map = GetOrCreateMapping(root, "additionalPrometheusRulesMap");
+
+        if (TryGetValue(map, PlatformAlertRules.MapKey, out YamlNode? present) && SameContent(present!, wanted!))
+        {
+            return yaml;
+        }
+
+        // Missing or out of date: EntKube's entry is replaced whole. The other entries of the
+        // map are not touched.
+
+        YamlScalarNode? existingKey = map.Children.Keys
+            .OfType<YamlScalarNode>()
+            .FirstOrDefault(k => k.Value == PlatformAlertRules.MapKey);
+
+        if (existingKey is not null)
+        {
+            map.Children.Remove(existingKey);
+        }
+
+        map.Children[new YamlScalarNode(PlatformAlertRules.MapKey)] = wanted!;
+
+        return SerializeToYaml(root);
+    }
+
+    /// <summary>
+    /// Whether two pieces of YAML say the same thing, whatever quoting or block style each was
+    /// written in. Mappings are compared key by key, so the order of keys does not matter.
+    /// </summary>
+    private static bool SameContent(YamlNode left, YamlNode right)
+    {
+        if (left is YamlScalarNode leftScalar && right is YamlScalarNode rightScalar)
+        {
+            return leftScalar.Value == rightScalar.Value;
+        }
+
+        if (left is YamlSequenceNode leftSequence && right is YamlSequenceNode rightSequence)
+        {
+            return leftSequence.Children.Count == rightSequence.Children.Count
+                && leftSequence.Children.Zip(rightSequence.Children).All(pair => SameContent(pair.First, pair.Second));
+        }
+
+        if (left is YamlMappingNode leftMap && right is YamlMappingNode rightMap)
+        {
+            return leftMap.Children.Count == rightMap.Children.Count
+                && leftMap.Children.All(pair =>
+                    pair.Key is YamlScalarNode key
+                    && TryGetValue(rightMap, key.Value ?? "", out YamlNode? other)
+                    && SameContent(pair.Value, other!));
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// The annotation scrape job as the catalog first shipped it. Kept so an install that stored it can be
     /// given the corrected one.
     ///

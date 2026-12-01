@@ -21,8 +21,14 @@ public class ScrapeTargetCatalogTests
             ? "info"
             : $"{monitor.Identity.Kind} {monitor.Identity.Namespace}/{monitor.Identity.Name} [{monitor.Selector.Describe()}] "
               + string.Join(" + ", monitor.Endpoints.Select(e =>
-                  $"{e.PortLabel}{e.Path}{(e.Https ? " https" : "")}{(e.HonorLabels ? " honor" : "")}"
+                  $"{e.PortLabel}{e.Path}{Asked(e)}{(e.Https ? " https" : "")}{(e.HonorLabels ? " honor" : "")}"
                   + $"{(e.BearerTokenFile is null ? "" : " token")}{(e.Relabelings is null ? "" : " relabel")}"));
+
+    /// <summary>What an endpoint asks the port for, where it asks for anything: "?family=a,b".</summary>
+    private static string Asked(ScrapeEndpointSpec endpoint)
+        => endpoint.Params is null
+            ? ""
+            : "?" + string.Join("&", endpoint.Params.Select(p => $"{p.Key}={string.Join(",", p.Value)}"));
 
     private const string N = "app.kubernetes.io/name";
     private const string I = "app.kubernetes.io/instance";
@@ -31,7 +37,9 @@ public class ScrapeTargetCatalogTests
     [Theory]
     [InlineData(ManagedServiceKind.Postgres, "cnpg.io/cluster=x, cnpg.io/podRole=instance", "PodMonitor", "entkube-cnpg-x", "metrics/metrics relabel")]
     [InlineData(ManagedServiceKind.Redis, "redis_setup_type=cluster, app in (x-leader, x-follower)", "PodMonitor", "entkube-redis-x", "redis-exporter/metrics")]
-    [InlineData(ManagedServiceKind.RabbitMq, $"{N}=x, {C}=rabbitmq", "ServiceMonitor", "x-metrics", "prometheus/metrics + prometheus-tls/metrics https")]
+    [InlineData(ManagedServiceKind.RabbitMq, $"{N}=x, {C}=rabbitmq", "ServiceMonitor", "x-metrics", "prometheus/metrics + prometheus-tls/metrics https"
+        + " + prometheus/metrics/detailed?family=queue_coarse_metrics,queue_consumer_count"
+        + " + prometheus-tls/metrics/detailed?family=queue_coarse_metrics,queue_consumer_count https")]
     [InlineData(ManagedServiceKind.Kafka, "strimzi.io/cluster=x, strimzi.io/kind=Kafka", "PodMonitor", "entkube-kafka-x", "tcp-prometheus/metrics relabel")]
     public void A_data_service_is_scraped_like_this(
         ManagedServiceKind kind, string selector, string monitorKind, string name, string ports)
@@ -104,6 +112,7 @@ public class ScrapeTargetCatalogTests
     [InlineData("rabbitmq-cluster-operator", $"PodMonitor rabbitmq-system/entkube-rabbitmq-operator-rel [{N}=rabbitmq-cluster-operator] metrics/metrics")]
     [InlineData("rabbitmq-messaging-topology-operator", $"ServiceMonitor rabbitmq-system/entkube-rabbitmq-topology-operator-rel [{N}=messaging-topology-operator, control-plane=controller-manager] https/metrics https token")]
     [InlineData("headscale", "PodMonitor ns/entkube-headscale-rel [app=headscale] metrics/metrics")]
+    [InlineData("entkube-selfheal", $"PodMonitor entkube-system/entkube-selfheal-rel [{N}=entkube-selfheal] metrics/metrics")]
     [InlineData("kubevirt", "ServiceMonitor kubevirt/entkube-kubevirt-rel [prometheus.kubevirt.io=true] metrics/metrics https honor")]
     public void A_component_installed_from_a_manifest_is_scraped_like_this(string key, string expected)
     {

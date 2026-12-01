@@ -112,9 +112,15 @@ public static class TestServices
     /// In-memory configuration carrying the keys the services under test read. Pass
     /// <paramref name="publicIngestUrl"/> to make the telemetry collector's ingest URL derivable.
     /// </summary>
-    public static IConfiguration TestConfiguration(string? publicIngestUrl = null)
+    public static IConfiguration TestConfiguration(
+        string? publicIngestUrl = null, IReadOnlyDictionary<string, string?>? extra = null)
     {
         Dictionary<string, string?> values = new() { ["Vault:RootKey"] = TestRootKeyBase64 };
+
+        foreach (KeyValuePair<string, string?> pair in extra ?? new Dictionary<string, string?>())
+        {
+            values[pair.Key] = pair.Value;
+        }
 
         if (publicIngestUrl is not null)
         {
@@ -136,9 +142,10 @@ public static class TestServices
     /// </param>
     public static ComponentLifecycleService BuildLifecycle(
         InterceptingTestDb testDb, IKubernetesClientFactory k8sFactory, string? publicIngestUrl = null,
-        EntKube.Web.Services.ClusterChanges.IClusterChangeGate? gate = null)
+        EntKube.Web.Services.ClusterChanges.IClusterChangeGate? gate = null,
+        IReadOnlyDictionary<string, string?>? extraConfiguration = null)
     {
-        IConfiguration config = TestConfiguration(publicIngestUrl);
+        IConfiguration config = TestConfiguration(publicIngestUrl, extraConfiguration);
         IngestTokenService tokens = new(config);
         IHttpClientFactory httpFactory = new Mock<IHttpClientFactory>().Object;
         VaultService vaultService = testDb.CreateVaultService();

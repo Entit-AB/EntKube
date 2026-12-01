@@ -23,6 +23,7 @@
 # Targets:
 #   web         Management-plane container image        (pushes to the registry)
 #   telemetry   Telemetry image + Helm chart            (pushes to the registry)
+#   selfheal    Self-heal watchdog container image      (pushes to the registry)
 #   agent       Egress agent, self-contained binaries   (no push — see docs/releasing.md)
 #   cli         CLI, self-contained binaries            (no push)
 #   mcp         MCP server, self-contained binaries     (no push)
@@ -60,6 +61,8 @@ TELEMETRY_CHART_DIR="charts/entkube-telemetry"
 TELEMETRY_CHART_NAME="entkube-telemetry"
 TELEMETRY_IMAGE_NAME="entkube-telemetry"
 TELEMETRY_DOCKERFILE="src/EntKube.TelemetryNode/Dockerfile"
+SELFHEAL_IMAGE_NAME="entkube-selfheal"
+SELFHEAL_DOCKERFILE="src/EntKube.SelfHeal/Dockerfile"
 # Both architectures. A cluster's nodes are usually amd64 while a developer's laptop is increasingly
 # arm64, and an image built only for the machine that ran the build fails at pull time with "no match
 # for platform in manifest" — which reads like a registry problem and is not one.
@@ -108,9 +111,9 @@ done
 EXPANDED=()
 for t in "${TARGETS[@]}"; do
   case "$t" in
-    all)      EXPANDED+=(web telemetry agent cli mcp installer terraform gui) ;;
+    all)      EXPANDED+=(web telemetry selfheal agent cli mcp installer terraform gui) ;;
     binaries) EXPANDED+=(agent cli mcp installer terraform) ;;
-    web|telemetry|agent|cli|mcp|installer|terraform|gui) EXPANDED+=("$t") ;;
+    web|telemetry|selfheal|agent|cli|mcp|installer|terraform|gui) EXPANDED+=("$t") ;;
     *) echo "Unknown target: $t" >&2; echo "Try --list." >&2; exit 2 ;;
   esac
 done
@@ -791,6 +794,46 @@ $scientific
   fi
 }
 
+# The self-heal watchdog: one image, no chart. It is installed from a manifest that lives in the catalog,
+# and that manifest names the image tag — so the catalog is the source of truth for the version, and this
+# builds exactly the tag the catalog will ask a cluster to pull.
+build_selfheal() {
+  echo "▸ selfheal — image"
+
+  local pinned version
+  pinned="$(grep -oE "$REGISTRY/$SELFHEAL_IMAGE_NAME:[0-9]+\.[0-9]+\.[0-9]+" "$CATALOG" | sort -u)"
+
+  step "catalog names one version"
+  [[ -n "$pinned" ]] || fail "the catalog entry \"entkube-selfheal\" does not name an image $REGISTRY/$SELFHEAL_IMAGE_NAME:<x.y.z>."
+  [[ "$(printf '%s\n' "$pinned" | wc -l | tr -d ' ')" == "1" ]] || fail "the catalog names more than one self-heal image:
+$pinned"
+  version="${pinned##*:}"
+
+  # A --version that disagrees with the catalog would publish an image no cluster is ever told to run.
+  [[ -z "${VERSION:-}" || "$VERSION" == "$version" ]] || fail \
+    "--version $VERSION is not the version the catalog installs ($version).
+   Bump the image tag in the \"entkube-selfheal\" catalog entry instead; that is what ships a new watchdog."
+  echo "$version"
+
+  local image="$REGISTRY/$SELFHEAL_IMAGE_NAME:$version"
+  local platforms
+  platforms="$(effective_platforms "${PLATFORMS_OVERRIDE:-$TELEMETRY_PLATFORMS_DEFAULT}")"
+
+  step "build image"
+  build_image "$SELFHEAL_DOCKERFILE" "$image" "$platforms"
+  echo "$platforms$($PUSH && echo ", pushed")"
+
+  step "verify platforms"
+  verify_image_platforms "$image"
+
+  echo
+  summarise "selfheal" "$version" "$($PUSH && echo "image pushed" || echo "$image (local)")"
+
+  if $PUSH; then
+    NOTES+=("selfheal: published $version. Clusters pick it up the next time the Self-heal watchdog component is applied.")
+  fi
+}
+
 # ── Run ──────────────────────────────────────────────────────────────────────────────────────────────
 echo "EntKube release"
 echo "  targets:  ${SELECTED[*]}"
@@ -803,7 +846,7 @@ echo
 
 # Only when something is actually going to be pushed. A binaries-only run has no registry to talk to, and
 # prompting for one would be noise.
-if $PUSH && { selected web || selected telemetry; }; then
+if $PUSH && { selected web || selected telemetry || selected selfheal; }; then
   ensure_registry_session
   echo
 fi
@@ -812,6 +855,7 @@ for target in "${SELECTED[@]}"; do
   case "$target" in
     web)       build_web ;;
     telemetry) build_telemetry ;;
+    selfheal)  build_selfheal ;;
     agent)     build_dotnet_binaries agent "src/EntKube.Agent/EntKube.Agent.csproj" "entkube-agent" ;;
     cli)       build_dotnet_binaries cli   "src/EntKube.Cli/EntKube.Cli.csproj"     "entkube" ;;
     mcp)       build_dotnet_binaries mcp   "src/EntKube.Mcp/EntKube.Mcp.csproj"     "entkube-mcp" ;;
@@ -837,7 +881,7 @@ fi
 
 # The per-artifact configuration each binary needs before it does anything. Printed only for the targets
 # actually built, so a full release does not bury the summary under four unrelated templates.
-if ! $PUSH && { selected web || selected telemetry; }; then
+if ! $PUSH && { selected web || selected telemetry || selected selfheal; }; then
   echo
   echo "  Nothing was published. To publish:  scripts/release.sh ${SELECTED[*]} --push"
 fi

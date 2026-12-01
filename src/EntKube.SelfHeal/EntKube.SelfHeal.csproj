@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>EntKube.SelfHeal</RootNamespace>
+    <AssemblyName>entkube-selfheal</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- A watchdog that polls once every half minute has no use for one heap per core. Workstation
+         GC keeps the pod inside the small memory limit the catalog gives it. -->
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Same client and version as the management plane, so the two never disagree about the API. -->
+    <PackageReference Include="KubernetesClient" Version="19.0.2" />
+  </ItemGroup>
+
+</Project>
