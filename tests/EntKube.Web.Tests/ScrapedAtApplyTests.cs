@@ -107,7 +107,7 @@ public abstract class ValuesAtApply : IDisposable
             new HeadscaleService(factory, k8s.Object, vault, null!, sut, null!, catalog, clusters.Object),
             new ClusterProvidedComponents(factory, clusters.Object,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<ClusterProvidedComponents>.Instance),
-            new KyvernoUpgradeGuard(factory, clusters.Object),
+            new KyvernoUpgradeGuard(factory, clusters.Object, new EntKube.Web.Modules.Api.DeliveryApi(factory)),
             TestServices.NewGate());
     }
 

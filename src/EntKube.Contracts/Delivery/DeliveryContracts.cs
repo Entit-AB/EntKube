@@ -229,6 +229,23 @@ public sealed record DeploymentHealthRatio(
     int TotalSamples);
 
 /// <summary>
+/// One namespace on a cluster that an environment's Policy Enforcement applies to, and which of
+/// EntKube's built-in policies are enabled in that environment.
+/// </summary>
+/// <param name="EnvironmentId">The environment whose apply writes to the namespace.</param>
+/// <param name="EnvironmentName">Its name, for a person.</param>
+/// <param name="Namespace">The namespace, as the apply resolves it (the governance lock wins).</param>
+/// <param name="EnabledPolicyNames">
+/// The built-in policies enabled there, by the name each has on a cluster — the cluster-wide RBAC
+/// policy included, under its own name.
+/// </param>
+public sealed record PolicyEnforcementScope(
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string Namespace,
+    IReadOnlyList<string> EnabledPolicyNames);
+
+/// <summary>
 /// What Delivery offers the rest of EntKube.
 ///
 /// <para>Read-only: 22 services across other modules read <c>AppDeployment</c> and none of
@@ -353,5 +370,17 @@ public interface IDeliveryApi
         Guid tenantId, Guid clusterId, CancellationToken ct = default);
 
     Task<IReadOnlyList<DeploymentSummary>> GetDeploymentsForClusterAsync(
+        Guid tenantId, Guid clusterId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Where on a cluster the tenant's Policy Enforcement reaches: one row per environment and
+    /// namespace its apply writes to, with the built-in policies enabled in that environment.
+    ///
+    /// <para>Asked by the Kyverno upgrade check. An apply replaces a policy only in these namespaces
+    /// and only when it is enabled there; a policy found on the cluster outside this answer is one
+    /// no apply will ever touch, and the operator has to be told that rather than sent to press
+    /// Apply again.</para>
+    /// </summary>
+    Task<IReadOnlyList<PolicyEnforcementScope>> GetPolicyEnforcementScopesAsync(
         Guid tenantId, Guid clusterId, CancellationToken ct = default);
 }

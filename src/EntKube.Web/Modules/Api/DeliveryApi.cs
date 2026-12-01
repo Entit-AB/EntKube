@@ -271,6 +271,79 @@ public sealed class DeliveryApi(IDbContextFactory<DeliveryDbContext> dbFactory) 
         ];
     }
 
+    public async Task<IReadOnlyList<PolicyEnforcementScope>> GetPolicyEnforcementScopesAsync(
+        Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    {
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // First, the tenant's own deployments on this cluster — the tenant filter is the first
+        // thing in the query, and nothing after it widens the question.
+
+        List<DeploymentPlace> deployments = await ScopedDeployments(db, tenantId)
+            .Where(d => d.ClusterId == clusterId)
+            .Select(d => new DeploymentPlace(d.AppId, d.EnvironmentId, d.Environment.Name, d.Namespace))
+            .ToListAsync(ct);
+
+        if (deployments.Count == 0)
+        {
+            return [];
+        }
+
+        // An apply writes to the namespace governance has locked the app to, when there is one,
+        // and to the deployment's own otherwise. The answer has to resolve it the same way, or it
+        // would name a namespace the apply does not write to.
+
+        HashSet<Guid> appIds = [.. deployments.Select(d => d.AppId)];
+
+        Dictionary<(Guid, Guid), string?> locked = (await db.AppEnvironments
+                .AsNoTracking()
+                .Where(ae => appIds.Contains(ae.AppId))
+                .Select(ae => new LockedNamespace(ae.AppId, ae.EnvironmentId, ae.Namespace))
+                .ToListAsync(ct))
+            .ToDictionary(x => (x.AppId, x.EnvironmentId), x => x.Namespace);
+
+        // Then what each of those environments has enabled, under the name the policy has on a
+        // cluster. A custom policy has no built-in name and is not part of this answer.
+
+        HashSet<Guid> environmentIds = [.. deployments.Select(d => d.EnvironmentId)];
+
+        List<EnabledPolicy> enabled = await db.KyvernoPolicies
+            .AsNoTracking()
+            .Where(p => p.TenantId == tenantId && environmentIds.Contains(p.EnvironmentId))
+            .Select(p => new EnabledPolicy(p.EnvironmentId, p.PolicyType))
+            .ToListAsync(ct);
+
+        ILookup<Guid, string> namesByEnvironment = enabled
+            .Select(p => (p.EnvironmentId, Name: p.PolicyType == Data.KyvernoPolicyType.RestrictClusterRbac
+                ? Services.KyvernoPolicyService.ClusterRbacPolicyName
+                : Services.KyvernoCelPolicyBuilder.NameOf(p.PolicyType)))
+            .Where(p => p.Name is not null)
+            .ToLookup(p => p.EnvironmentId, p => p.Name!);
+
+        return
+        [
+            .. deployments
+                .Select(d => (d.EnvironmentId, d.EnvironmentName,
+                    Namespace: locked.TryGetValue((d.AppId, d.EnvironmentId), out string? pinned)
+                               && !string.IsNullOrWhiteSpace(pinned)
+                        ? pinned
+                        : d.Namespace))
+                .Where(d => !string.IsNullOrWhiteSpace(d.Namespace))
+                .DistinctBy(d => (d.EnvironmentId, d.Namespace))
+                .OrderBy(d => d.EnvironmentName, StringComparer.Ordinal)
+                .ThenBy(d => d.Namespace, StringComparer.Ordinal)
+                .Select(d => new PolicyEnforcementScope(
+                    d.EnvironmentId, d.EnvironmentName, d.Namespace!,
+                    [.. namesByEnvironment[d.EnvironmentId].Distinct().Order(StringComparer.Ordinal)])),
+        ];
+    }
+
+    private sealed record DeploymentPlace(Guid AppId, Guid EnvironmentId, string EnvironmentName, string? Namespace);
+
+    private sealed record LockedNamespace(Guid AppId, Guid EnvironmentId, string? Namespace);
+
+    private sealed record EnabledPolicy(Guid EnvironmentId, Data.KyvernoPolicyType PolicyType);
+
     private static IQueryable<Data.AppDeployment> ScopedDeployments(DeliveryDbContext db, Guid tenantId)
         => db.AppDeployments.AsNoTracking().Where(d => d.App.Customer.TenantId == tenantId);
 
