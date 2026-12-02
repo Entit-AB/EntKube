@@ -39,6 +39,15 @@ public sealed class Options
 
     public string? CertificateKeyFile { get; private set; }
 
+    /// <summary>Whether images are pulled or loaded from a folder. Naming a folder implies the folder.</summary>
+    public ImageSource? ImageSource { get; private set; }
+
+    /// <summary>
+    /// A folder of saved images on this machine, made by 'images save --installer'. A path rather
+    /// than a remembered answer: the folder is loaded from once, and need not stay.
+    /// </summary>
+    public string? ImageBundle { get; private set; }
+
     /// <summary>
     /// Flag values that are simply defaults for a wizard question. Seeded into the env file the
     /// wizard reads, so a flag and a value left over from a previous install take the same path.
@@ -114,6 +123,17 @@ public sealed class Options
                     };
                     break;
 
+                case "--image-source":
+                    o.ImageSource = Value(ref i, "--image-source") switch
+                    {
+                        "registry" => Installer.ImageSource.Registry,
+                        "bundle" => Installer.ImageSource.Bundle,
+                        var v => throw new InstallAbortedException(
+                            $"--image-source must be registry or bundle, not '{v}'."),
+                    };
+                    break;
+
+                case "--image-bundle": o.ImageBundle = Path.GetFullPath(Value(ref i, "--image-bundle")); break;
                 case "--tls-cert": o.CertificateFile = Path.GetFullPath(Value(ref i, "--tls-cert")); break;
                 case "--tls-key": o.CertificateKeyFile = Path.GetFullPath(Value(ref i, "--tls-key")); break;
                 case "--image-cache-domain": o.Seeded["IMAGE_CACHE_DOMAIN"] = Value(ref i, "--image-cache-domain"); break;

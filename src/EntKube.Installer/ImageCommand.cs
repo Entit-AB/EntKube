@@ -28,6 +28,17 @@ public sealed class ImageCommand
     /// <summary>The text file listing what to save, one image per line.</summary>
     public string? ImagesFile { get; private set; }
 
+    /// <summary>
+    /// Also save the images EntKube itself runs as, so that the server can be installed from the
+    /// folder. They are a separate matter from the list: the list is for clusters.
+    /// </summary>
+    public bool WithInstallerImages { get; private set; }
+
+    /// <summary>Which EntKube to save for the installer: the registry it is published to, and the version.</summary>
+    public string Registry { get; private set; } = "entit.azurecr.io";
+
+    public string ImageTag { get; private set; } = "latest";
+
     /// <summary>The folder of saved images: written by save, read by load.</summary>
     public string Bundle { get; private set; } = string.Empty;
 
@@ -68,6 +79,9 @@ public sealed class ImageCommand
             switch (args[i], command.Kind)
             {
                 case ("--images", ImageCommandKind.Save): command.ImagesFile = Value(ref i, "--images"); break;
+                case ("--installer", ImageCommandKind.Save): command.WithInstallerImages = true; break;
+                case ("--registry", ImageCommandKind.Save): command.Registry = Value(ref i, "--registry"); break;
+                case ("--image-tag", ImageCommandKind.Save): command.ImageTag = Value(ref i, "--image-tag"); break;
                 case ("--output", ImageCommandKind.Save): command.Bundle = Path.GetFullPath(Value(ref i, "--output")); break;
 
                 case ("--platform", ImageCommandKind.Save):
@@ -87,9 +101,11 @@ public sealed class ImageCommand
 
         // Neither command can guess the things only the operator knows.
 
-        if (command.Kind == ImageCommandKind.Save && command.ImagesFile is null)
+        if (command.Kind == ImageCommandKind.Save && command.ImagesFile is null && !command.WithInstallerImages)
         {
-            throw new InstallAbortedException("images save needs --images <file>: a text file with one image per line.");
+            throw new InstallAbortedException(
+                "images save needs to be told what to save: --images <file>, a text file with one image "
+                + "per line, or --installer for the images EntKube itself runs as. Or both.");
         }
 
         if (command.Kind == ImageCommandKind.Save && command.Bundle.Length == 0)
@@ -103,6 +119,27 @@ public sealed class ImageCommand
         }
 
         return command;
+    }
+
+    /// <summary>
+    /// Everything this save is to fetch: the installer's own images when asked for, then whatever
+    /// the list names. An image that is on both is fetched once.
+    /// </summary>
+    public IReadOnlyList<ImageReference> ImagesToSave(string? listText)
+    {
+        List<ImageReference> images = [];
+
+        if (WithInstallerImages)
+        {
+            images.AddRange(InstallerImages.Everything(Registry, ImageTag));
+        }
+
+        if (listText is not null)
+        {
+            images.AddRange(ImageList.Parse(listText));
+        }
+
+        return images.DistinctBy(image => image.Name).ToList();
     }
 
     /// <summary>
@@ -153,12 +190,13 @@ public sealed class ImageCommand
 
         if (Kind == ImageCommandKind.Save)
         {
-            if (!File.Exists(ImagesFile))
+            if (ImagesFile is not null && !File.Exists(ImagesFile))
             {
                 throw new InstallAbortedException($"There is no image list at {ImagesFile}.");
             }
 
-            IReadOnlyList<ImageReference> images = ImageList.Parse(await File.ReadAllTextAsync(ImagesFile, ct));
+            IReadOnlyList<ImageReference> images = ImagesToSave(
+                ImagesFile is null ? null : await File.ReadAllTextAsync(ImagesFile, ct));
 
             prompt.Heading($"Saving {images.Count} image(s) into {Bundle}");
 
@@ -171,8 +209,18 @@ public sealed class ImageCommand
             prompt.Step("pieces fetched", $"{saved.BlobsCopied} ({saved.BytesCopied / 1024d / 1024d:0.0} MB)");
             prompt.Step("pieces already there", saved.BlobsSkipped.ToString());
             prompt.Blank();
-            prompt.Info($"Carry the whole folder over, then on the EntKube server:");
-            prompt.Info($"  entkube-install images load --bundle <folder> --directory <install directory>");
+            prompt.Info("Carry the whole folder over, then on the EntKube server:");
+
+            if (WithInstallerImages)
+            {
+                prompt.Info($"  entkube-install --image-bundle <folder> --registry {Registry} --image-tag {ImageTag} ...");
+            }
+
+            if (ImagesFile is not null)
+            {
+                prompt.Info("  entkube-install images load --bundle <folder> --directory <install directory>");
+            }
+
             return;
         }
 

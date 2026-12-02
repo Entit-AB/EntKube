@@ -74,6 +74,21 @@ public enum Certificate
 }
 
 /// <summary>
+/// How the containers EntKube itself runs as get onto the server.
+/// </summary>
+public enum ImageSource
+{
+    /// <summary>Docker pulls them from their registries, which the server must be able to reach.</summary>
+    Registry,
+
+    /// <summary>
+    /// They were saved into a folder somewhere with internet access, carried here, and are handed
+    /// to Docker from that folder. Nothing is pulled. The only way onto a server with no way out.
+    /// </summary>
+    Bundle,
+}
+
+/// <summary>
 /// Everything the wizard collects, and everything the renderer needs. Deliberately a plain record
 /// with no behaviour: the value of separating it from both is that a scripted install can populate
 /// it from flags and reach exactly the same renderer the interactive path does.
@@ -164,6 +179,14 @@ public sealed class Answers
     public string? RegistryUsername { get; set; }
 
     public string? RegistryPassword { get; set; }
+
+    public ImageSource ImageSource { get; set; } = ImageSource.Registry;
+
+    /// <summary>
+    /// The folder of saved images to load from, for <see cref="ImageSource.Bundle"/>. Left empty
+    /// on a later run that brings no folder, which means "use what was loaded last time".
+    /// </summary>
+    public string? ImageBundlePath { get; set; }
 
     public ImageCache ImageCache { get; set; } = ImageCache.None;
 

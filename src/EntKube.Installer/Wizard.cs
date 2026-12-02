@@ -428,6 +428,22 @@ public sealed partial class Wizard(
         a.RegistryUsername = _existing.Get("REGISTRY_USERNAME");
         a.RegistryPassword = _existing.Get("REGISTRY_PASSWORD");
 
+        // Whether the images are pulled or were carried here in a folder. Not a question: a site
+        // with no internet says so by naming the folder, and stays that way on later runs until
+        // it is told it can reach a registry again.
+
+        if (_options.ImageBundle is not null && _options.ImageSource == ImageSource.Registry)
+        {
+            throw new InstallAbortedException(
+                "--image-bundle loads images from a folder, and --image-source registry pulls them. Give one or the other.");
+        }
+
+        a.ImageBundlePath = _options.ImageBundle;
+        a.ImageSource = _options.ImageSource
+            ?? (_options.ImageBundle is not null || _existing.Get("IMAGE_SOURCE") == "bundle"
+                ? ImageSource.Bundle
+                : ImageSource.Registry);
+
         // entit.azurecr.io is public, so the common case needs nothing here and is not worth a
         // question. Only offered when the operator has already moved off the default registry, or
         // asks for it.

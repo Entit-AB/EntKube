@@ -248,6 +248,10 @@ public sealed class Renderer(Answers answers)
         env.Set("LOCAL_PORT", _a.Exposure == Exposure.LocalPort ? _a.LocalPort.ToString() : null);
         env.Set("PUBLIC_URL", _a.PublicUrl);
 
+        // Whether the images are fetched or were carried here is written down like every other
+        // mode. A later run on a site with no way out must not go looking for a registry.
+        env.Set("IMAGE_SOURCE", _a.ImageSource == ImageSource.Bundle ? "bundle" : "registry");
+
         env.Set("REGISTRY", _a.Registry);
         env.Set("IMAGE_TAG", _a.ImageTag);
         env.Set("REGISTRY_USERNAME", _a.RegistryUsername);
@@ -335,6 +339,8 @@ public sealed class Renderer(Answers answers)
                 "How clusters and browsers reach this server. Telemetry ingest URLs are built from it."),
         ]),
         new("Image", [
+            new EnvFile.EnvEntry("IMAGE_SOURCE",
+                "registry: images are pulled. bundle: they were carried here and loaded, and nothing is pulled."),
             new EnvFile.EnvEntry("REGISTRY", "entit.azurecr.io is public — pulls need no login."),
             new EnvFile.EnvEntry("IMAGE_TAG", "'latest', or a short commit SHA to pin a known build."),
             new EnvFile.EnvEntry("REGISTRY_USERNAME",
@@ -641,9 +647,9 @@ public sealed class Renderer(Answers answers)
     // because Caddy loads the files once, at start, and compose restarts a service only when its
     // definition changes: a renewed certificate changes the fingerprint, and so restarts Caddy.
     private void AppendCaddy(StringBuilder sb) => sb.Append(
-        """
+        $$"""
           caddy:
-            image: caddy:2
+            image: {{InstallerImages.Caddy}}
             ports:
               - "80:80"
               - "443:443"
@@ -684,7 +690,7 @@ public sealed class Renderer(Answers answers)
         AdoptedDatabase? adopted = _a.AdoptedDatabase;
 
         string service = adopted?.ServiceName ?? "postgres";
-        string image = adopted?.Image ?? "postgres:17";
+        string image = adopted?.Image ?? InstallerImages.Postgres;
         string database = adopted?.DatabaseName ?? "entkube";
         string user = adopted?.Username ?? "entkube";
         string volume = adopted?.VolumeLine ?? "postgres-data:/var/lib/postgresql/data";
@@ -716,10 +722,10 @@ public sealed class Renderer(Answers answers)
     }
 
     private void AppendMinio(StringBuilder sb) => sb.Append(
-        """
+        $$"""
           # Self-hosted object storage for the telemetry segment engine, on this same host.
           minio:
-            image: minio/minio:latest
+            image: {{InstallerImages.Minio}}
             command: server /data --console-address ":9001"
             environment:
               MINIO_ROOT_USER: "${MINIO_ROOT_USER}"
@@ -727,11 +733,11 @@ public sealed class Renderer(Answers answers)
             volumes:
               - minio-data:/data
             restart: unless-stopped
-        """ + ServiceNetworkAttachment + """
+        """ + ServiceNetworkAttachment + $$"""
 
           # One-shot: create the telemetry bucket if absent, then exit. Retries until MinIO answers.
           minio-init:
-            image: minio/mc:latest
+            image: {{InstallerImages.MinioClient}}
             depends_on:
               - minio
             environment:

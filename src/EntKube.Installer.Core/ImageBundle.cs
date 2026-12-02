@@ -1,3 +1,4 @@
+using System.Formats.Tar;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -488,6 +489,180 @@ public sealed class ImageBundle(string directory)
 
         return tally.Report;
     }
+
+    // ── Handing images to Docker ─────────────────────────────────────────────────────────────────
+
+    /// <summary>The full names of the images this folder holds.</summary>
+    public IReadOnlyList<string> Listed() =>
+        ListedEntries()
+            .Select(entry => entry["annotations"]?[RefName]?.GetValue<string>())
+            .OfType<string>()
+            .ToList();
+
+    private List<JsonNode> ListedEntries()
+    {
+        if (!File.Exists(IndexPath) || JsonNode.Parse(File.ReadAllText(IndexPath))?["manifests"] is not JsonArray listed)
+        {
+            throw new InstallAbortedException(
+                $"{directory} is not a folder of saved images. Make one on a machine with internet "
+                + "access using 'entkube-install images save', and carry the whole folder over.");
+        }
+
+        return listed.OfType<JsonNode>().ToList();
+    }
+
+    /// <summary>
+    /// Writes some of the folder's images out as one archive file that <c>docker load</c> accepts.
+    ///
+    /// This is for the server's own Docker, not for the image cache. A cache is a registry, and is
+    /// handed images piece by piece over the network. Docker on a server with no registry to pull
+    /// from takes a single file instead, and runs containers from what is in it.
+    ///
+    /// An image built for several kinds of machine goes in for one of them only —
+    /// <paramref name="platform"/>, the kind this server is — because that is all it can run.
+    /// </summary>
+    public void WriteDockerArchive(string path, IReadOnlyList<ImageReference> images, string platform)
+    {
+        List<JsonNode> listed = ListedEntries();
+
+        // First work out, for every image, exactly which pieces go in — and make sure each one is
+        // really in the folder. Nothing is written until all of that is known, so a folder with a
+        // gap in it never produces half an archive.
+
+        JsonArray dockerTable = [];
+        JsonArray ociTable = [];
+        List<string> blobs = [];
+
+        foreach (ImageReference image in images)
+        {
+            JsonNode entry = listed.FirstOrDefault(e => e["annotations"]?[RefName]?.GetValue<string>() == image.Name)
+                ?? throw new InstallAbortedException($"{directory} does not hold {image.Name}.");
+
+            if (image.Tag is null)
+            {
+                throw new InstallAbortedException(
+                    $"{image.Name} has no tag, and Docker needs one to know a loaded image by.");
+            }
+
+            string digest = entry["digest"]!.GetValue<string>();
+            string mediaType = entry["mediaType"]!.GetValue<string>();
+            byte[] bytes = ReadPiece(digest, image.Name);
+
+            if (mediaType is RegistryManifest.OciIndex or RegistryManifest.DockerList)
+            {
+                // A list of builds, one per kind of machine. Take the one for this server.
+
+                List<JsonNode> builds = JsonNode.Parse(bytes)!["manifests"]!.AsArray().OfType<JsonNode>().ToList();
+                JsonNode? mine = builds.FirstOrDefault(build => PlatformOf(build) == platform);
+
+                if (mine is null)
+                {
+                    string saved = string.Join(", ", builds.Select(PlatformOf).Where(p => p != "unknown/unknown").Distinct());
+
+                    throw new InstallAbortedException(
+                        $"{directory} holds {image.Name} for {saved}, but this server is {platform}. "
+                        + $"Save it again with --platform {platform}, or without --platform at all.");
+                }
+
+                digest = mine["digest"]!.GetValue<string>();
+                mediaType = mine["mediaType"]!.GetValue<string>();
+                bytes = ReadPiece(digest, image.Name);
+            }
+
+            List<string> pieces = PiecesOf(mediaType, bytes, image.Name).Select(piece => piece.Digest).ToList();
+
+            foreach (string piece in pieces)
+            {
+                if (!File.Exists(BlobPath(piece)))
+                {
+                    throw MissingFromFolder(piece, image.Name);
+                }
+            }
+
+            blobs.Add(digest);
+            blobs.AddRange(pieces);
+
+            // Docker keeps images in one of two ways, depending on its version and settings, and
+            // each way reads a different table of contents. Both are written, so either can load it.
+
+            string name = $"{image.Registry}/{image.Repository}:{image.Tag}";
+
+            dockerTable.Add(new JsonObject
+            {
+                ["Config"] = ArchivePath(pieces[0]),
+                ["RepoTags"] = new JsonArray(name),
+                ["Layers"] = new JsonArray(pieces.Skip(1).Select(layer => (JsonNode)ArchivePath(layer)).ToArray()),
+            });
+
+            ociTable.Add(new JsonObject
+            {
+                ["mediaType"] = mediaType,
+                ["digest"] = digest,
+                ["size"] = bytes.Length,
+                ["annotations"] = new JsonObject
+                {
+                    ["io.containerd.image.name"] = name,
+                    [RefName] = image.Tag,
+                },
+            });
+        }
+
+        JsonObject index = new()
+        {
+            ["schemaVersion"] = 2,
+            ["mediaType"] = RegistryManifest.OciIndex,
+            ["manifests"] = ociTable,
+        };
+
+        // Now the archive itself: the two tables of contents first, then every piece once. Images
+        // share pieces — two built on the same base carry the same bottom layers.
+
+        try
+        {
+            using FileStream file = new(path, FileMode.Create, FileAccess.Write);
+            using TarWriter archive = new(file, TarEntryFormat.Pax);
+
+            WriteEntry(archive, "oci-layout", new MemoryStream(Encoding.UTF8.GetBytes("""{"imageLayoutVersion":"1.0.0"}""")));
+            WriteEntry(archive, "index.json", new MemoryStream(Encoding.UTF8.GetBytes(index.ToJsonString())));
+            WriteEntry(archive, "manifest.json", new MemoryStream(Encoding.UTF8.GetBytes(dockerTable.ToJsonString())));
+
+            foreach (string blob in blobs.Distinct())
+            {
+                WriteEntry(archive, ArchivePath(blob), File.OpenRead(BlobPath(blob)));
+            }
+        }
+        catch
+        {
+            // Half an archive is worse than none: it looks like something Docker could load.
+            File.Delete(path);
+            throw;
+        }
+    }
+
+    private static string ArchivePath(string digest) => $"blobs/sha256/{digest["sha256:".Length..]}";
+
+    private static void WriteEntry(TarWriter archive, string name, Stream content)
+    {
+        using (content)
+        {
+            archive.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, name) { DataStream = content });
+        }
+    }
+
+    private byte[] ReadPiece(string digest, string image)
+    {
+        string path = BlobPath(digest);
+
+        if (!File.Exists(path))
+        {
+            throw MissingFromFolder(digest, image);
+        }
+
+        return File.ReadAllBytes(path);
+    }
+
+    private InstallAbortedException MissingFromFolder(string digest, string image) => new(
+        $"{directory} is missing piece {digest} of {image}. Copy the folder over again, or save it again.");
 
     private async Task<byte[]> ReadBlobAsync(string digest, string image, CancellationToken ct)
     {

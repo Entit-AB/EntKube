@@ -167,6 +167,9 @@ public static class Program
 
         prompt.Step("Telemetry retention", $"{a.TelemetryRetentionDays} days");
         prompt.Step("Image", $"{a.Registry}/entkube:{a.ImageTag}");
+        prompt.Step("Images come from", a.ImageSource == ImageSource.Bundle
+            ? a.ImageBundlePath ?? "this server — loaded on an earlier run, nothing is pulled"
+            : "their registries, pulled");
         prompt.Step("Registry auth", a.RegistryUsername is null ? "anonymous" : a.RegistryUsername);
         prompt.Step("Image cache", a.ImageCache switch
         {
@@ -294,15 +297,28 @@ public static class Program
               --registry-password <p>
               --seed-admin <email>      Granted Admin on every startup. The way back in.
 
+              --image-bundle <folder>   Load EntKube's own images from a folder made by
+                                        'images save --installer', instead of pulling them. For
+                                        a server with no internet. Later runs without the folder
+                                        use what was loaded and still pull nothing.
+              --image-source registry|bundle
+                                        'registry' goes back to pulling. Default registry.
+
               --image-cache none|pull-through|offline
                                         A registry on this server for clusters to pull images
                                         through. Needs --expose tls. Default none.
               --image-cache-domain <host>   Its own hostname, for example images.example.com.
 
-        Images for a site with no internet (needs --image-cache offline or pull-through):
-          entkube-install images save --images <file> --output <folder> [--platform <list>]
-              On a machine with internet access. Fetches every image listed in <file>, one per
-              line, into <folder>. Safe to re-run: only what is missing is fetched.
+        Images for a site with no internet:
+          entkube-install images save [--installer] [--images <file>] --output <folder> [--platform <list>]
+              On a machine with internet access. Fetches images into <folder>. Safe to re-run:
+              only what is missing is fetched.
+              --installer            EntKube's own images: the app, PostgreSQL, Caddy and the
+                                     image cache. Install from the folder with --image-bundle.
+                                     --registry and --image-tag choose which EntKube, as they do
+                                     for an install.
+              --images <file>        Images for clusters, one per line. These go into the image
+                                     cache with 'images load' (needs --image-cache).
               --platform linux/amd64,linux/arm64 keeps only those builds, which is much smaller.
               Private registries use the logins 'docker login' has stored on that machine.
 
