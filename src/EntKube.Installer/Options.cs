@@ -28,6 +28,17 @@ public sealed class Options
 
     public ImageCache? ImageCache { get; private set; }
 
+    /// <summary>Where the certificate comes from. Naming certificate files implies "provided".</summary>
+    public Certificate? Certificate { get; private set; }
+
+    /// <summary>
+    /// The site's own certificate and key, as files on the machine the installer runs on. Paths
+    /// rather than defaults for a question: they are read once and installed, not remembered.
+    /// </summary>
+    public string? CertificateFile { get; private set; }
+
+    public string? CertificateKeyFile { get; private set; }
+
     /// <summary>
     /// Flag values that are simply defaults for a wizard question. Seeded into the env file the
     /// wizard reads, so a flag and a value left over from a previous install take the same path.
@@ -93,6 +104,18 @@ public sealed class Options
                     };
                     break;
 
+                case "--tls":
+                    o.Certificate = Value(ref i, "--tls") switch
+                    {
+                        "letsencrypt" => Installer.Certificate.LetsEncrypt,
+                        "provided" => Installer.Certificate.Provided,
+                        var v => throw new InstallAbortedException(
+                            $"--tls must be letsencrypt or provided, not '{v}'."),
+                    };
+                    break;
+
+                case "--tls-cert": o.CertificateFile = Path.GetFullPath(Value(ref i, "--tls-cert")); break;
+                case "--tls-key": o.CertificateKeyFile = Path.GetFullPath(Value(ref i, "--tls-key")); break;
                 case "--image-cache-domain": o.Seeded["IMAGE_CACHE_DOMAIN"] = Value(ref i, "--image-cache-domain"); break;
                 case "--domain": o.Seeded["DOMAIN"] = Value(ref i, "--domain"); break;
                 case "--acme-email": o.Seeded["ACME_EMAIL"] = Value(ref i, "--acme-email"); break;

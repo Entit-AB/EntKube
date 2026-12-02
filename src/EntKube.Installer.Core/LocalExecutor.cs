@@ -181,7 +181,15 @@ public sealed class LocalExecutor(string workingDirectory) : IExecutor
     {
         try
         {
-            using HttpClient http = new() { Timeout = TimeSpan.FromSeconds(10) };
+            // Any certificate is accepted, as the remote probe does. The question here is "is
+            // anything serving", and a certificate from a site's own authority is one this machine
+            // may well not trust — reporting that as "no answer" would be simply wrong.
+            using HttpClientHandler handler = new()
+            {
+                ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
+            };
+
+            using HttpClient http = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
             using HttpResponseMessage response = http.GetAsync(url).GetAwaiter().GetResult();
 
             return (int)response.StatusCode;

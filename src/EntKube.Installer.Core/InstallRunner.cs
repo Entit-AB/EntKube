@@ -306,7 +306,10 @@ public sealed class InstallRunner(IExecutor executor, IInstallLog log)
             _log.Detail("  " + line.Replace('\t', ' '));
         }
 
-        _log.Detail(a.Exposure == Exposure.PublicTls
+        _log.Detail(a.Exposure == Exposure.PublicTls && a.Certificate == Certificate.Provided
+            ? $"Check that {a.Domain} resolves to this host from where the installer runs, and what "
+              + "Caddy made of the certificate:  docker compose logs caddy"
+            : a.Exposure == Exposure.PublicTls
             ? $"The containers may still be fine. A public domain waits on a Let's Encrypt order, "
               + $"which needs {a.Domain} to already resolve to this host and port 80 to be reachable "
               + "from the internet. Check with:  docker compose logs caddy"

@@ -340,7 +340,8 @@ public sealed class ConfigurationViewModel : ViewModelBase
                     return "That does not look like a hostname — try entkube.example.com.";
                 }
 
-                if (!AcmeEmail.Contains('@'))
+                // A site that brought its own certificate has no Let's Encrypt account to name.
+                if (!ExistingProvidedCertificate && !AcmeEmail.Contains('@'))
                 {
                     return "A Let's Encrypt account email is required.";
                 }
@@ -397,7 +398,12 @@ public sealed class ConfigurationViewModel : ViewModelBase
         IsUpgrade = isUpgrade,
         Exposure = PublicTls ? Exposure.PublicTls : Exposure.LocalPort,
         Domain = PublicTls ? Domain.Trim() : null,
-        AcmeEmail = PublicTls ? AcmeEmail.Trim() : null,
+        AcmeEmail = PublicTls && !ExistingProvidedCertificate ? AcmeEmail.Trim() : null,
+
+        // The window does not ask about certificates yet, so a site's own certificate is carried
+        // through as found — with no new files, which means "keep the one installed". Dropping it
+        // would move the server to Let's Encrypt, which such a site typically cannot reach.
+        Certificate = ExistingProvidedCertificate ? Certificate.Provided : Certificate.LetsEncrypt,
         LocalPort = int.TryParse(LocalPort, out int port) ? port : 8080,
         Database = Database switch
         {
@@ -445,6 +451,9 @@ public sealed class ConfigurationViewModel : ViewModelBase
         ImageCachePullPassword = _existing.Get("IMAGE_CACHE_PULL_PASSWORD"),
         ImageCachePushPassword = _existing.Get("IMAGE_CACHE_PUSH_PASSWORD"),
     };
+
+    /// <summary>True when this install is already served with a certificate the site supplied.</summary>
+    private bool ExistingProvidedCertificate => PublicTls && _existing.Get("TLS_MODE") == "provided";
 
     /// <summary>
     /// The image cache this install already has, if any. It only exists behind Caddy, so moving to

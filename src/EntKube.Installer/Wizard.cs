@@ -92,6 +92,7 @@ public sealed partial class Wizard(
         AskImage(answers);
         AskImageCache(answers);
         AskAdmin(answers);
+        CheckCertificate(answers);
 
         return answers;
     }
@@ -105,10 +106,9 @@ public sealed partial class Wizard(
         string mode = _prompt.Choice(
             "Serve over HTTPS on a public domain, or on a local port?",
             [
-                new Prompt.Option("tls", "Public domain with automatic HTTPS",
-                    "Caddy binds 80 and 443 and gets a Let's Encrypt certificate on first start. "
-                    + "Needs a DNS record already pointing at this host and both ports reachable "
-                    + "from the internet."),
+                new Prompt.Option("tls", "A domain name with HTTPS",
+                    "Caddy binds 80 and 443 and serves a certificate — from Let's Encrypt, or one "
+                    + "you supply. Needs a DNS record already pointing at this host."),
                 new Prompt.Option("local", "Local port, no TLS",
                     "Publishes the app's own port with no reverse proxy. For evaluation, or behind "
                     + "a proxy you already run. Do not expose this to the internet — sessions and "
@@ -142,17 +142,130 @@ public sealed partial class Wizard(
             "Public domain for this server",
             @default: _existing.Get("DOMAIN") ?? _detected.Domain,
             note: "The name operators and clusters will use. A DNS A/AAAA record for it must already "
-                + "resolve to this host — Let's Encrypt validates over HTTP on port 80, and issuance "
-                + "fails if it does not.",
+                + "resolve to this host.",
             validate: v => DomainPattern().IsMatch(v)
                 ? null
                 : "That does not look like a hostname. Enter something like entkube.example.com.");
 
-        a.AcmeEmail = _prompt.Text(
-            "Email for the Let's Encrypt account",
-            @default: _existing.Get("ACME_EMAIL") ?? _detected.AcmeEmail,
-            note: "Used for the ACME registration and expiry warnings. Not shown to users.",
-            validate: v => v.Contains('@') && v.Length > 3 ? null : "Enter an email address.");
+        AskCertificate(a);
+    }
+
+    /// <summary>
+    /// Asks where the HTTPS certificate comes from: Let's Encrypt, or the site itself.
+    ///
+    /// Let's Encrypt is the default because it needs nothing from the operator. It does need to
+    /// reach this server from the internet, though, so a site with no way out has to bring a
+    /// certificate from its own authority instead.
+    /// </summary>
+    private void AskCertificate(Answers a)
+    {
+        // A flag decides; naming certificate files is itself a way of deciding. Otherwise whatever
+        // the last run recorded stands, so a site that brought its own certificate is not quietly
+        // moved back to an authority it cannot reach.
+        bool filesNamed = _options.CertificateFile is not null || _options.CertificateKeyFile is not null;
+        bool alreadyProvided = _existing.Get("TLS_MODE") == "provided";
+
+        string source = _prompt.Choice(
+            "Where does the HTTPS certificate come from?",
+            [
+                new Prompt.Option("letsencrypt", "Let's Encrypt, automatically",
+                    "Caddy orders and renews it. Needs this server to be reachable from the internet "
+                    + "on ports 80 and 443."),
+                new Prompt.Option("provided", "Your own certificate",
+                    "You supply a certificate and key from your own authority. The choice for a site "
+                    + "with no internet access. Renewing it is re-running this installer with the new files."),
+            ],
+            @default: _options.Certificate switch
+            {
+                Certificate.LetsEncrypt => "letsencrypt",
+                Certificate.Provided => "provided",
+                _ => filesNamed || alreadyProvided ? "provided" : "letsencrypt",
+            });
+
+        if (source == "letsencrypt")
+        {
+            a.Certificate = Certificate.LetsEncrypt;
+            a.AcmeEmail = _prompt.Text(
+                "Email for the Let's Encrypt account",
+                @default: _existing.Get("ACME_EMAIL") ?? _detected.AcmeEmail,
+                note: "Used for the ACME registration and expiry warnings. Not shown to users.",
+                validate: v => v.Contains('@') && v.Length > 3 ? null : "Enter an email address.");
+            return;
+        }
+
+        a.Certificate = Certificate.Provided;
+
+        // An install that already has a certificate may keep it: leaving the question blank means
+        // "the one that is there". A first install has nothing to keep, so there it must be answered.
+        string? certificateFile = alreadyProvided
+            ? _prompt.OptionalText(
+                "Certificate file (PEM), or blank to keep the one installed",
+                @default: _options.CertificateFile,
+                note: "The server's certificate first, then any intermediates. It must cover every "
+                    + "hostname this server answers to — including the image cache's, if you run one.")
+            : _prompt.Text(
+                "Certificate file (PEM)",
+                @default: _options.CertificateFile,
+                note: "The server's certificate first, then any intermediates. It must cover every "
+                    + "hostname this server answers to — including the image cache's, if you run one.",
+                validate: v => File.Exists(v) ? null : "There is no file at that path.");
+
+        if (certificateFile is null)
+        {
+            if (_options.CertificateKeyFile is not null)
+            {
+                throw new InstallAbortedException("--tls-key was given without --tls-cert. A key is only used with its certificate.");
+            }
+
+            return;
+        }
+
+        if (!_prompt.Interactive && _options.CertificateKeyFile is null)
+        {
+            throw new InstallAbortedException("--tls-cert needs --tls-key: the private key that goes with the certificate.");
+        }
+
+        string keyFile = _prompt.Text(
+            "Private key file (PEM, no passphrase)",
+            @default: _options.CertificateKeyFile,
+            note: "Installed readable only by the account that runs the deployment.",
+            validate: v => File.Exists(v) ? null : "There is no file at that path.");
+
+        if (!File.Exists(certificateFile))
+        {
+            throw new InstallAbortedException($"There is no certificate file at {certificateFile}.");
+        }
+
+        a.CertificatePem = File.ReadAllText(certificateFile);
+        a.CertificateKeyPem = File.ReadAllText(keyFile);
+    }
+
+    /// <summary>
+    /// Checks a certificate that was just handed in against every name the answers gave this
+    /// server. Done once all the questions are answered, because the image cache's hostname is
+    /// asked for after the certificate is — and before anything is confirmed or written.
+    /// </summary>
+    private static void CheckCertificate(Answers a)
+    {
+        if (a.Certificate != Certificate.Provided || a.CertificatePem is null)
+        {
+            return;
+        }
+
+        List<string> hostnames = [a.Domain!];
+
+        if (a.ImageCache != ImageCache.None)
+        {
+            hostnames.Add(a.ImageCacheDomain!);
+        }
+
+        string? problem = ProvidedCertificate.Problem(
+            a.CertificatePem, a.CertificateKeyPem, hostnames, DateTimeOffset.UtcNow);
+
+        if (problem is not null)
+        {
+            throw new InstallAbortedException(problem);
+        }
     }
 
     // ── Where state lives ────────────────────────────────────────────────────────────────────────

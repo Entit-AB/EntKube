@@ -37,6 +37,13 @@ public sealed class Renderer(Answers answers)
 
     public string CaddyfilePath => Join(_a.Directory, "Caddyfile");
 
+    public string CertificatePath => Join(_a.Directory, "tls.crt");
+
+    public string CertificateKeyPath => Join(_a.Directory, "tls.key");
+
+    private bool ProvidedCertificateInUse =>
+        _a.Exposure == Exposure.PublicTls && _a.Certificate == Certificate.Provided;
+
     public string ImageCacheConfigPath => Join(_a.Directory, "image-cache.json");
 
     public string ImageCachePasswordsPath => Join(_a.Directory, "image-cache.htpasswd");
@@ -79,7 +86,16 @@ public sealed class Renderer(Answers answers)
 
         if (_a.Exposure == Exposure.PublicTls)
         {
-            files.Add(new("Caddyfile", CaddyfilePath, RenderCaddyfile(WithImageCache), false));
+            files.Add(new("Caddyfile", CaddyfilePath, RenderCaddyfile(WithImageCache, ProvidedCertificateInUse), false));
+        }
+
+        if (ProvidedCertificateInUse && _a.CertificatePem is not null && _a.CertificateKeyPem is not null)
+        {
+            // The site's own certificate and its key, beside the compose file and mounted into
+            // Caddy read-only. Only written when new ones were handed in — a re-run that brings
+            // none keeps the ones already there.
+            files.Add(new("tls.crt", CertificatePath, _a.CertificatePem, false));
+            files.Add(new("tls.key", CertificateKeyPath, _a.CertificateKeyPem, true));
         }
 
         if (WithImageCache)
@@ -105,6 +121,11 @@ public sealed class Renderer(Answers answers)
     /// </summary>
     public IReadOnlyList<string> Write(IExecutor executor, EnvFile env)
     {
+        // Before a single file is replaced, make sure the certificate this install will be served
+        // with is one that works. Refusing afterwards would leave new configuration on disk
+        // pointing at a certificate that cannot be used.
+        RequireUsableCertificate(executor);
+
         List<string> written = [];
 
         foreach (GeneratedFile file in Files(env))
@@ -114,6 +135,50 @@ public sealed class Renderer(Answers answers)
         }
 
         return written;
+    }
+
+    /// <summary>
+    /// For a site that brings its own certificate: checks that there is one, and that it covers
+    /// every name this server will answer to.
+    ///
+    /// The certificate is either the one just handed in, or — on a re-run that brings none — the
+    /// one already installed. The second case matters as much as the first: adding an image cache
+    /// later adds a hostname, and the certificate chosen months ago may not include it.
+    /// </summary>
+    private void RequireUsableCertificate(IExecutor executor)
+    {
+        if (!ProvidedCertificateInUse)
+        {
+            return;
+        }
+
+        bool bringsNew = _a.CertificatePem is not null && _a.CertificateKeyPem is not null;
+        string? certificate = bringsNew ? _a.CertificatePem : executor.ReadFile(CertificatePath);
+
+        if (certificate is null || (!bringsNew && !executor.FileExists(CertificateKeyPath)))
+        {
+            throw new InstallAbortedException(
+                "This install is set to use your own certificate, and there is none in "
+                + $"{_a.Directory} yet. Supply one with --tls-cert <file> and --tls-key <file>.");
+        }
+
+        List<string> hostnames = [_a.Domain!];
+
+        if (WithImageCache)
+        {
+            hostnames.Add(_a.ImageCacheDomain!);
+        }
+
+        string? problem = ProvidedCertificate.Problem(
+            certificate, bringsNew ? _a.CertificateKeyPem : null, hostnames, DateTimeOffset.UtcNow);
+
+        if (problem is not null)
+        {
+            throw new InstallAbortedException(
+                problem + (bringsNew
+                    ? string.Empty
+                    : " This is the certificate already installed; supply a new one with --tls-cert and --tls-key."));
+        }
     }
 
     // ── .env ─────────────────────────────────────────────────────────────────────────────────────
@@ -160,7 +225,26 @@ public sealed class Renderer(Answers answers)
         }
 
         env.Set("DOMAIN", _a.Exposure == Exposure.PublicTls ? _a.Domain : null);
-        env.Set("ACME_EMAIL", _a.Exposure == Exposure.PublicTls ? _a.AcmeEmail : null);
+
+        // Where the certificate comes from is written down for the same reason the other modes
+        // are: a re-run that had to guess would guess Let's Encrypt, and on a site that brought its
+        // own certificate because it has no way out, that guess never gets a certificate at all.
+        env.Set("TLS_MODE", _a.Exposure != Exposure.PublicTls
+            ? null
+            : _a.Certificate == Certificate.Provided ? "provided" : "letsencrypt");
+        env.Set("ACME_EMAIL", _a.Exposure == Exposure.PublicTls && !ProvidedCertificateInUse ? _a.AcmeEmail : null);
+
+        // The fingerprint only moves when a new certificate is handed in. On a run that brings
+        // none it stays as it is, because the certificate did.
+        if (!ProvidedCertificateInUse)
+        {
+            env.Set("TLS_CERT_FINGERPRINT", null);
+        }
+        else if (_a.CertificatePem is not null)
+        {
+            env.Set("TLS_CERT_FINGERPRINT", ProvidedCertificate.Fingerprint(_a.CertificatePem));
+        }
+
         env.Set("LOCAL_PORT", _a.Exposure == Exposure.LocalPort ? _a.LocalPort.ToString() : null);
         env.Set("PUBLIC_URL", _a.PublicUrl);
 
@@ -240,7 +324,12 @@ public sealed class Renderer(Answers answers)
         new("Domain / TLS", [
             new EnvFile.EnvEntry("DOMAIN",
                 "Public domain pointing at this server. Caddy obtains a Let's Encrypt certificate on first start."),
+            new EnvFile.EnvEntry("TLS_MODE",
+                "letsencrypt (Caddy orders the certificate) or provided (your own, in tls.crt and tls.key "
+                + "beside this file). Change it by re-running the installer."),
             new EnvFile.EnvEntry("ACME_EMAIL", "Let's Encrypt account address and expiry notices."),
+            new EnvFile.EnvEntry("TLS_CERT_FINGERPRINT",
+                "Set by the installer when you supply a certificate. Caddy is restarted when it changes."),
             new EnvFile.EnvEntry("LOCAL_PORT", "Host port, when serving without Caddy or TLS."),
             new EnvFile.EnvEntry("PUBLIC_URL",
                 "How clusters and browsers reach this server. Telemetry ingest URLs are built from it."),
@@ -308,8 +397,10 @@ public sealed class Renderer(Answers answers)
 
     // Not interpolated: every brace here is Caddy's own, and the placeholders are Caddy env
     // references that compose fills from .env — nothing in it comes from C#.
-    public static string RenderCaddyfile(bool withImageCache = false) =>
-        """
+    public static string RenderCaddyfile(bool withImageCache = false, bool providedCertificate = false) =>
+        providedCertificate
+            ? ProvidedCertificateCaddyfile + (withImageCache ? ProvidedCertificateImageCacheSite : string.Empty)
+            : """
         # Generated by entkube-install. Replaced on the next run — put hand-written config in a
         # separate file and import it, rather than editing this one.
         {
@@ -321,6 +412,35 @@ public sealed class Renderer(Answers answers)
         }
 
         """ + (withImageCache ? ImageCacheSite : string.Empty);
+
+    // The same two sites for a server that was handed its certificate. Naming the files in a site
+    // is what tells Caddy not to order one for it, so there is no Let's Encrypt account here at
+    // all — on a site with no way out, an order would only ever time out.
+    //
+    // The hostnames are written {$DOMAIN} here, not {env.DOMAIN} as above, and the difference is
+    // not cosmetic. {env.…} is filled in while Caddy runs; {$…} is filled in as the file is read.
+    // A site that names certificate files has its address checked while the file is read, and
+    // Caddy refuses to start on an address that is still a placeholder at that point.
+    private const string ProvidedCertificateCaddyfile =
+        """
+        # Generated by entkube-install. Replaced on the next run — put hand-written config in a
+        # separate file and import it, rather than editing this one.
+        {$DOMAIN} {
+        	tls /etc/caddy/tls/tls.crt /etc/caddy/tls/tls.key
+        	reverse_proxy entkube:8080
+        }
+
+        """;
+
+    private const string ProvidedCertificateImageCacheSite =
+        """
+
+        {$IMAGE_CACHE_DOMAIN} {
+        	tls /etc/caddy/tls/tls.crt /etc/caddy/tls/tls.key
+        	reverse_proxy image-cache:5000
+        }
+
+        """;
 
     // The image cache, on a hostname of its own. A registry has to answer at the root of a host —
     // clients will not talk to one under a path — so it cannot share the site above. It comes
@@ -516,6 +636,10 @@ public sealed class Renderer(Answers answers)
         return sb.ToString();
     }
 
+    // With the site's own certificate, Caddy is handed the two files and — instead of a Let's
+    // Encrypt account — the certificate's fingerprint. Nothing reads the fingerprint. It is there
+    // because Caddy loads the files once, at start, and compose restarts a service only when its
+    // definition changes: a renewed certificate changes the fingerprint, and so restarts Caddy.
     private void AppendCaddy(StringBuilder sb) => sb.Append(
         """
           caddy:
@@ -526,13 +650,20 @@ public sealed class Renderer(Answers answers)
               - "443:443/udp"
             volumes:
               - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+        """ + (ProvidedCertificateInUse
+            ? "      - ./tls.crt:/etc/caddy/tls/tls.crt:ro\n      - ./tls.key:/etc/caddy/tls/tls.key:ro\n"
+            : string.Empty) +
+        """
               - caddy-data:/data
               - caddy-config:/config
             environment:
               DOMAIN: "${DOMAIN}"
-              ACME_EMAIL: "${ACME_EMAIL}"
 
-        """ + (WithImageCache ? "      IMAGE_CACHE_DOMAIN: \"${IMAGE_CACHE_DOMAIN}\"\n" : string.Empty) +
+        """ + (ProvidedCertificateInUse
+            ? "      TLS_CERT_FINGERPRINT: \"${TLS_CERT_FINGERPRINT}\"\n"
+            : "      ACME_EMAIL: \"${ACME_EMAIL}\"\n") +
+        (WithImageCache ? "      IMAGE_CACHE_DOMAIN: \"${IMAGE_CACHE_DOMAIN}\"\n" : string.Empty) +
         """
             depends_on:
               - entkube

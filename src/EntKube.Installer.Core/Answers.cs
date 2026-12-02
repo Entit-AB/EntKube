@@ -59,6 +59,21 @@ public enum ImageCache
 }
 
 /// <summary>
+/// Where the certificate a public install is served with comes from.
+/// </summary>
+public enum Certificate
+{
+    /// <summary>Caddy orders one from Let's Encrypt, which must be able to reach this server.</summary>
+    LetsEncrypt,
+
+    /// <summary>
+    /// The site hands one over, from its own authority. The only option for a server that the
+    /// internet cannot reach, and so the one every air-gapped install uses.
+    /// </summary>
+    Provided,
+}
+
+/// <summary>
 /// Everything the wizard collects, and everything the renderer needs. Deliberately a plain record
 /// with no behaviour: the value of separating it from both is that a scripted install can populate
 /// it from flags and reach exactly the same renderer the interactive path does.
@@ -73,6 +88,19 @@ public sealed class Answers
     public string? Domain { get; set; }
 
     public string? AcmeEmail { get; set; }
+
+    /// <summary>Where the HTTPS certificate comes from. Only meaningful on a public domain.</summary>
+    public Certificate Certificate { get; set; } = Certificate.LetsEncrypt;
+
+    /// <summary>
+    /// A certificate to install, for <see cref="Certificate.Provided"/>: the certificate itself,
+    /// followed by any intermediates, as PEM text. Left empty on a re-run that brings no new
+    /// files, which means "keep the one already installed".
+    /// </summary>
+    public string? CertificatePem { get; set; }
+
+    /// <summary>The private key that goes with <see cref="CertificatePem"/>, as PEM text.</summary>
+    public string? CertificateKeyPem { get; set; }
 
     /// <summary>Set when <see cref="Exposure"/> is <see cref="Exposure.LocalPort"/>.</summary>
     public int LocalPort { get; set; } = 8080;

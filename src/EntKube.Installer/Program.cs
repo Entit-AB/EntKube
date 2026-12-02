@@ -141,9 +141,14 @@ public static class Program
         prompt.Heading(isUpgrade ? "Review changes" : "Review");
 
         prompt.Step("URL", a.PublicUrl);
-        prompt.Step("TLS", a.Exposure == Exposure.PublicTls
-            ? "Caddy, automatic Let's Encrypt"
-            : "none — HTTP on a published port");
+        prompt.Step("TLS", a.Exposure switch
+        {
+            Exposure.PublicTls when a.Certificate == Certificate.Provided && a.CertificatePem is null =>
+                "Caddy, your own certificate — keeping the one installed",
+            Exposure.PublicTls when a.Certificate == Certificate.Provided => "Caddy, your own certificate",
+            Exposure.PublicTls => "Caddy, automatic Let's Encrypt",
+            _ => "none — HTTP on a published port",
+        });
 
         prompt.Step("Database", a.Database switch
         {
@@ -263,6 +268,13 @@ public static class Program
               --expose tls|local     HTTPS on a public domain via Caddy, or a plain published port.
               --domain <host>        Public domain, for --expose tls.
               --acme-email <email>   Let's Encrypt account address.
+              --tls letsencrypt|provided
+                                     Where the certificate comes from. Default letsencrypt.
+              --tls-cert <file>      Your own certificate (PEM: the server's, then intermediates).
+              --tls-key <file>       Its private key (PEM, no passphrase). Giving these two
+                                     implies --tls provided. For a site with no internet access;
+                                     re-run with new files to renew. Must cover the image cache's
+                                     hostname too, if there is one.
               --local-port <port>    Host port, for --expose local. Default 8080.
 
               --database bundled|external|sqlite
