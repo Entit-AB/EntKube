@@ -117,6 +117,16 @@ public sealed class Answers
     /// <summary>The private key that goes with <see cref="CertificatePem"/>, as PEM text.</summary>
     public string? CertificateKeyPem { get; set; }
 
+    /// <summary>
+    /// The certificate of the authority that issued <see cref="CertificatePem"/>, as PEM text.
+    /// Public, and passed on to every registry that pulls from the image cache so that it trusts
+    /// the cache. Left empty when none was handed in on this run.
+    /// </summary>
+    public string? CertificateAuthorityPem { get; set; }
+
+    /// <summary>True when an earlier run installed an authority certificate, which this run keeps.</summary>
+    public bool CertificateAuthorityInstalled { get; set; }
+
     /// <summary>Set when <see cref="Exposure"/> is <see cref="Exposure.LocalPort"/>.</summary>
     public int LocalPort { get; set; } = 8080;
 

@@ -39,6 +39,9 @@ public sealed class Options
 
     public string? CertificateKeyFile { get; private set; }
 
+    /// <summary>The certificate of the authority that issued the site's own, as a file on this machine.</summary>
+    public string? CertificateAuthorityFile { get; private set; }
+
     /// <summary>Whether images are pulled or loaded from a folder. Naming a folder implies the folder.</summary>
     public ImageSource? ImageSource { get; private set; }
 
@@ -135,6 +138,7 @@ public sealed class Options
 
                 case "--image-bundle": o.ImageBundle = Path.GetFullPath(Value(ref i, "--image-bundle")); break;
                 case "--tls-cert": o.CertificateFile = Path.GetFullPath(Value(ref i, "--tls-cert")); break;
+                case "--tls-ca": o.CertificateAuthorityFile = Path.GetFullPath(Value(ref i, "--tls-ca")); break;
                 case "--tls-key": o.CertificateKeyFile = Path.GetFullPath(Value(ref i, "--tls-key")); break;
                 case "--image-cache-domain": o.Seeded["IMAGE_CACHE_DOMAIN"] = Value(ref i, "--image-cache-domain"); break;
                 case "--domain": o.Seeded["DOMAIN"] = Value(ref i, "--domain"); break;

@@ -90,6 +90,110 @@ public static class ProvidedCertificate
     }
 
     /// <summary>
+    /// The authority a certificate file brings with it, when it brings one.
+    ///
+    /// A "full chain" file holds the server's certificate first and then whoever issued it, and
+    /// those later ones are the authority. A certificate that vouches for itself has nobody behind
+    /// it, so trusting it means trusting it directly. A server certificate on its own says nothing
+    /// about who to trust, and gives nothing.
+    /// </summary>
+    public static string? AuthorityFrom(string certificatePem)
+    {
+        X509Certificate2Collection all = Read(certificatePem);
+
+        if (all.Count == 0)
+        {
+            return null;
+        }
+
+        if (all.Count > 1)
+        {
+            return string.Concat(all.Skip(1).Select(issuer => issuer.ExportCertificatePem() + "\n"));
+        }
+
+        bool vouchesForItself = all[0].SubjectName.RawData.AsSpan().SequenceEqual(all[0].IssuerName.RawData);
+
+        return vouchesForItself ? all[0].ExportCertificatePem() + "\n" : null;
+    }
+
+    /// <summary>
+    /// Says what is wrong with an authority's certificate for this server certificate, or nothing
+    /// when the authority really is the one behind it.
+    ///
+    /// The authority's certificate is passed on to every registry that pulls from the image cache,
+    /// so that they trust the cache. One that did not issue the server's certificate would be
+    /// passed on all the same, look as if trust had been arranged, and leave every pull failing.
+    /// </summary>
+    public static string? AuthorityProblem(string certificatePem, string authorityPem)
+    {
+        X509Certificate2Collection authorities = Read(authorityPem);
+
+        if (authorities.Count == 0)
+        {
+            return "The authority file does not contain a certificate. It should be PEM text, "
+                + "beginning with -----BEGIN CERTIFICATE-----.";
+        }
+
+        X509Certificate2Collection served = Read(certificatePem);
+
+        if (served.Count == 0)
+        {
+            return "The certificate file does not contain a certificate. It should be PEM text, "
+                + "beginning with -----BEGIN CERTIFICATE-----.";
+        }
+
+        X509Certificate2 server = served[0];
+
+        // A certificate that vouches for itself is trusted by being handed over as it is.
+
+        if (authorities.Any(authority => authority.RawData.AsSpan().SequenceEqual(server.RawData)))
+        {
+            return null;
+        }
+
+        // Otherwise, follow the certificate back to whoever signed it, using only what the two
+        // files hold — never this machine's own list of authorities, which the registries on the
+        // far side do not share. One of the authorities handed in has to be on that path.
+
+        using X509Chain chain = new();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.AddRange(authorities);
+        chain.ChainPolicy.ExtraStore.AddRange(served);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
+        chain.ChainPolicy.VerificationFlags =
+            X509VerificationFlags.AllowUnknownCertificateAuthority | X509VerificationFlags.IgnoreNotTimeValid;
+        chain.Build(server);
+
+        bool signedProperly = !chain.ChainStatus.Any(status => status.Status.HasFlag(X509ChainStatusFlags.NotSignatureValid));
+
+        bool onThePath = chain.ChainElements.Skip(1).Any(element =>
+            authorities.Any(authority => authority.RawData.AsSpan().SequenceEqual(element.Certificate.RawData)));
+
+        return signedProperly && onThePath
+            ? null
+            : "The authority certificate did not issue this server's certificate, so handing it to a "
+              + "registry would not make the registry trust this server. It should be the certificate "
+              + $"of {server.GetNameInfo(X509NameType.SimpleName, forIssuer: true)}, or of the authority above it.";
+    }
+
+    private static X509Certificate2Collection Read(string pem)
+    {
+        X509Certificate2Collection certificates = [];
+
+        try
+        {
+            certificates.ImportFromPem(pem);
+        }
+        catch (CryptographicException)
+        {
+            // Not PEM at all. An empty collection says the same thing.
+        }
+
+        return certificates;
+    }
+
+    /// <summary>
     /// A short mark that is different for every certificate. Used to notice that the installed one
     /// was replaced, so that Caddy is started again and picks the new one up.
     /// </summary>

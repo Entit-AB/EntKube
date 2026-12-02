@@ -150,6 +150,15 @@ public static class Program
             _ => "none — HTTP on a published port",
         });
 
+        if (a.Exposure == Exposure.PublicTls && a.Certificate == Certificate.Provided)
+        {
+            prompt.Step("Its authority", a.CertificateAuthorityPem is not null
+                ? "handed over — passed on to registries that use the image cache"
+                : a.CertificateAuthorityInstalled
+                    ? "keeping the one installed"
+                    : "none — registries must already trust this server's certificate");
+        }
+
         prompt.Step("Database", a.Database switch
         {
             Database.Bundled when a.AdoptedDatabase is { } db => $"existing — {db.Describe}",
@@ -278,6 +287,10 @@ public static class Program
                                      implies --tls provided. For a site with no internet access;
                                      re-run with new files to renew. Must cover the image cache's
                                      hostname too, if there is one.
+              --tls-ca <file>        The certificate of the authority that issued yours (PEM,
+                                     public). EntKube hands it to cluster registries so they
+                                     trust the image cache. Not needed when --tls-cert already
+                                     ends with it. Can be added later on its own.
               --local-port <port>    Host port, for --expose local. Default 8080.
 
               --database bundled|external|sqlite

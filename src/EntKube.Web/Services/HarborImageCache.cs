@@ -10,6 +10,16 @@ namespace EntKube.Web.Services;
 public sealed record ImageCacheSettings(string Url, string Username, string Password)
 {
     /// <summary>
+    /// The certificate of the authority that issued the cache's own, as PEM text — or nothing when
+    /// the cache's certificate comes from an authority every machine already trusts.
+    ///
+    /// A site that brings its own certificate has it from an authority only that site knows. A
+    /// cluster's Harbor checks the cache's certificate before pulling, and without this it cannot
+    /// tell who vouches for it.
+    /// </summary>
+    public string? AuthorityPem { get; init; }
+
+    /// <summary>
     /// Reads the cache out of configuration, or answers "there is none".
     ///
     /// All three values or nothing. Half a configuration is not a cache: an endpoint without its
@@ -29,7 +39,40 @@ public sealed record ImageCacheSettings(string Url, string Username, string Pass
             return null;
         }
 
-        return new ImageCacheSettings(url.Trim().TrimEnd('/'), username.Trim(), password);
+        return new ImageCacheSettings(url.Trim().TrimEnd('/'), username.Trim(), password)
+        {
+            AuthorityPem = ReadAuthority(configuration["ImageCache:CaFile"]),
+        };
+    }
+
+    /// <summary>
+    /// Reads the authority's certificate from the file the installer mounts into the app.
+    ///
+    /// No file is an ordinary answer, not a fault: most installs have none. And a file that cannot
+    /// be read must not take the cache off the page with it — the connection still shows, and
+    /// Harbor's own complaint about the certificate says what is missing.
+    /// </summary>
+    private static string? ReadAuthority(string? file)
+    {
+        if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
+        {
+            return null;
+        }
+
+        try
+        {
+            string pem = File.ReadAllText(file);
+
+            return string.IsNullOrWhiteSpace(pem) ? null : pem;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }
 
@@ -47,6 +90,18 @@ public static class HarborImageCache
     /// uses, so it is short, and changing it would break every one of those addresses.
     /// </summary>
     public const string ProjectName = "cache";
+
+    /// <summary>
+    /// The name inside the secret that Harbor reads its extra authorities from. Harbor's chart
+    /// looks for exactly this name and no other.
+    /// </summary>
+    public const string AuthorityKey = "ca.crt";
+
+    /// <summary>The Helm value that tells Harbor which secret holds the authorities it should trust.</summary>
+    public const string BundleSecretValue = "caBundleSecretName";
+
+    /// <summary>The secret, in Harbor's own namespace, that carries the authority behind the cache.</summary>
+    public static string AuthoritySecretName(string releaseName) => $"{releaseName}-image-cache-ca";
 
     /// <summary>
     /// Where a cluster pulls an image from once its Harbor is connected to the cache.
@@ -96,6 +151,16 @@ public static class HarborImageCache
 }
 
 /// <summary>
+/// What a Harbor has been told about which authorities to trust beyond the ones every machine
+/// knows: the secret its chart is pointed at, and the authority EntKube has already handed it.
+/// </summary>
+public sealed record HarborTrust(string? BundleSecretName, string? AuthorityPem)
+{
+    /// <summary>A Harbor nobody has told anything.</summary>
+    public static readonly HarborTrust None = new(null, null);
+}
+
+/// <summary>
 /// What connecting one Harbor to the image cache would involve, decided from what that Harbor
 /// already has.
 ///
@@ -113,17 +178,65 @@ public sealed record HarborImageCachePlan
 
     public bool CreateProject { get; private init; }
 
+    /// <summary>
+    /// True when the cache's certificate comes from the site's own authority and this Harbor has
+    /// not been handed that authority's certificate yet — or holds an older one.
+    /// </summary>
+    public bool GiveAuthority { get; private init; }
+
+    /// <summary>
+    /// True when Harbor holds the authority but is not known to be using it yet. Harbor reads its
+    /// authorities when its pods start, so one handed over takes effect the next time the
+    /// component is applied. The proof that it has is an endpoint that reaches the cache; until
+    /// there is one, the card keeps saying that Harbor has to be applied first.
+    /// </summary>
+    public bool AuthorityAwaitsApply { get; private init; }
+
     /// <summary>The endpoint already in Harbor, when there is one to build the project on.</summary>
     public long? ExistingRegistryId { get; private init; }
 
     /// <summary>True when the endpoint and the project are both already there and nothing is left to do.</summary>
-    public bool IsConnected => Refusal is null && !CreateRegistry && !CreateProject;
+    public bool IsConnected => Refusal is null && !CreateRegistry && !CreateProject && !GiveAuthority;
 
     public static HarborImageCachePlan For(
         ImageCacheSettings cache,
         IReadOnlyList<HarborRegistryInfo> registries,
-        IReadOnlyList<HarborProjectInfo> projects)
+        IReadOnlyList<HarborProjectInfo> projects,
+        HarborTrust? trust = null)
     {
+        trust ??= HarborTrust.None;
+
+        // Before anything else: can this Harbor be made to trust the cache at all. Harbor takes
+        // its extra authorities from a single named secret. If an operator has already pointed it
+        // at one of their own, pointing it at ours would drop every authority in theirs — so that
+        // is theirs to add to, and nothing is created until they have.
+
+        bool ownAuthority = cache.AuthorityPem is not null;
+
+        bool bundleIsSomebodyElses = ownAuthority
+            && !string.IsNullOrWhiteSpace(trust.BundleSecretName)
+            && !trust.BundleSecretName.EndsWith("-image-cache-ca", StringComparison.Ordinal);
+
+        if (bundleIsSomebodyElses)
+        {
+            return new HarborImageCachePlan
+            {
+                Refusal = $"This Harbor already takes the authorities it trusts from a secret called \"{trust.BundleSecretName}\" "
+                    + $"({HarborImageCache.BundleSecretValue} in its Helm values). The image cache's certificate comes from this "
+                    + $"site's own authority, which Harbor has to trust as well. Add that authority's certificate to the "
+                    + $"\"{HarborImageCache.AuthorityKey}\" entry of that secret, apply Harbor, and connect again.",
+            };
+        }
+
+        // Harbor holds the authority when its chart is pointed at our secret and the secret
+        // carries today's certificate. Anything less — never told, told and since unpointed, or
+        // holding the one from before a renewal — means it has to be handed over.
+
+        bool holdsIt = !string.IsNullOrWhiteSpace(trust.BundleSecretName)
+            && SameCertificate(trust.AuthorityPem, cache.AuthorityPem);
+
+        bool giveAuthority = ownAuthority && !holdsIt;
+
         // First, look for an endpoint under our name. If there is one, it has to point at today's
         // cache. One that points elsewhere is what is left behind when the cache moves to a new
         // hostname, and a project built on it would pull from an address that no longer answers.
@@ -162,8 +275,18 @@ public sealed record HarborImageCachePlan
             CreateRegistry = endpoint is null,
             ExistingRegistryId = endpoint?.Id,
             CreateProject = project is null,
+            GiveAuthority = giveAuthority,
+            AuthorityAwaitsApply = ownAuthority && !giveAuthority
+                && !string.Equals(endpoint?.Status, "healthy", StringComparison.OrdinalIgnoreCase),
         };
     }
+
+    /// <summary>The same certificate text, whatever happened to its line endings on the way.</summary>
+    private static bool SameCertificate(string? left, string? right) =>
+        left is not null && right is not null && Squeeze(left) == Squeeze(right);
+
+    private static string Squeeze(string pem) =>
+        new(pem.Where(character => !char.IsWhiteSpace(character)).ToArray());
 
     private static bool SameAddress(string? left, string right) =>
         string.Equals(left?.Trim().TrimEnd('/'), right.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);

@@ -404,6 +404,7 @@ public sealed class ConfigurationViewModel : ViewModelBase
         // through as found — with no new files, which means "keep the one installed". Dropping it
         // would move the server to Let's Encrypt, which such a site typically cannot reach.
         Certificate = ExistingProvidedCertificate ? Certificate.Provided : Certificate.LetsEncrypt,
+        CertificateAuthorityInstalled = ExistingProvidedCertificate && _existing.Get("TLS_CA_FINGERPRINT") is not null,
         LocalPort = int.TryParse(LocalPort, out int port) ? port : 8080,
         Database = Database switch
         {

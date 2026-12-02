@@ -41,8 +41,18 @@ public sealed class Renderer(Answers answers)
 
     public string CertificateKeyPath => Join(_a.Directory, "tls.key");
 
+    /// <summary>The certificate of the authority that issued the site's own, when the site handed it over.</summary>
+    public string CertificateAuthorityPath => Join(_a.Directory, "tls-ca.crt");
+
+    /// <summary>Where the app finds that authority certificate inside its container.</summary>
+    private const string AuthorityInContainer = "/etc/entkube/image-cache-ca.crt";
+
     private bool ProvidedCertificateInUse =>
         _a.Exposure == Exposure.PublicTls && _a.Certificate == Certificate.Provided;
+
+    /// <summary>True when the authority behind the site's certificate is at hand: new on this run, or installed before.</summary>
+    private bool AuthorityKnown =>
+        ProvidedCertificateInUse && (_a.CertificateAuthorityPem is not null || _a.CertificateAuthorityInstalled);
 
     public string ImageCacheConfigPath => Join(_a.Directory, "image-cache.json");
 
@@ -96,6 +106,13 @@ public sealed class Renderer(Answers answers)
             // none keeps the ones already there.
             files.Add(new("tls.crt", CertificatePath, _a.CertificatePem, false));
             files.Add(new("tls.key", CertificateKeyPath, _a.CertificateKeyPem, true));
+        }
+
+        if (ProvidedCertificateInUse && _a.CertificateAuthorityPem is not null)
+        {
+            // The certificate of the authority behind the site's own. Not a secret — it is what
+            // gets handed out so that others can trust this server.
+            files.Add(new("tls-ca.crt", CertificateAuthorityPath, _a.CertificateAuthorityPem, false));
         }
 
         if (WithImageCache)
@@ -179,6 +196,40 @@ public sealed class Renderer(Answers answers)
                     ? string.Empty
                     : " This is the certificate already installed; supply a new one with --tls-cert and --tls-key."));
         }
+
+        RequireMatchingAuthority(executor, certificate);
+    }
+
+    /// <summary>
+    /// When there is an authority certificate — handed in now, or installed earlier — makes sure
+    /// it really is the authority behind the certificate this server will be served with.
+    /// </summary>
+    private void RequireMatchingAuthority(IExecutor executor, string certificate)
+    {
+        if (!AuthorityKnown)
+        {
+            return;
+        }
+
+        bool bringsNew = _a.CertificateAuthorityPem is not null;
+        string? authority = bringsNew ? _a.CertificateAuthorityPem : executor.ReadFile(CertificateAuthorityPath);
+
+        if (authority is null)
+        {
+            throw new InstallAbortedException(
+                $"This install is recorded as holding an authority certificate, and there is none in {_a.Directory}. "
+                + "Supply it again with --tls-ca <file>.");
+        }
+
+        string? problem = ProvidedCertificate.AuthorityProblem(certificate, authority);
+
+        if (problem is not null)
+        {
+            throw new InstallAbortedException(
+                problem + (bringsNew
+                    ? string.Empty
+                    : " This is the authority certificate already installed; name the new one with --tls-ca <file>."));
+        }
     }
 
     // ── .env ─────────────────────────────────────────────────────────────────────────────────────
@@ -243,6 +294,17 @@ public sealed class Renderer(Answers answers)
         else if (_a.CertificatePem is not null)
         {
             env.Set("TLS_CERT_FINGERPRINT", ProvidedCertificate.Fingerprint(_a.CertificatePem));
+        }
+
+        // The same for the authority behind it. That one is recorded so a later run knows an
+        // authority certificate is installed without having to go and look.
+        if (!ProvidedCertificateInUse)
+        {
+            env.Set("TLS_CA_FINGERPRINT", null);
+        }
+        else if (_a.CertificateAuthorityPem is not null)
+        {
+            env.Set("TLS_CA_FINGERPRINT", ProvidedCertificate.Fingerprint(_a.CertificateAuthorityPem));
         }
 
         env.Set("LOCAL_PORT", _a.Exposure == Exposure.LocalPort ? _a.LocalPort.ToString() : null);
@@ -334,6 +396,8 @@ public sealed class Renderer(Answers answers)
             new EnvFile.EnvEntry("ACME_EMAIL", "Let's Encrypt account address and expiry notices."),
             new EnvFile.EnvEntry("TLS_CERT_FINGERPRINT",
                 "Set by the installer when you supply a certificate. Caddy is restarted when it changes."),
+            new EnvFile.EnvEntry("TLS_CA_FINGERPRINT",
+                "Set by the installer when it holds the certificate of the authority behind yours (tls-ca.crt)."),
             new EnvFile.EnvEntry("LOCAL_PORT", "Host port, when serving without Caddy or TLS."),
             new EnvFile.EnvEntry("PUBLIC_URL",
                 "How clusters and browsers reach this server. Telemetry ingest URLs are built from it."),
@@ -759,6 +823,13 @@ public sealed class Renderer(Answers answers)
         sb.AppendLine("    volumes:");
         sb.AppendLine("      - entkube-data:/app/Data");
 
+        if (WithImageCache && AuthorityKnown)
+        {
+            sb.AppendLine("      # The certificate of the authority behind this server's own. EntKube hands it to");
+            sb.AppendLine("      # each cluster registry it connects to the image cache, so the registry trusts it.");
+            sb.AppendLine($"      - ./tls-ca.crt:{AuthorityInContainer}:ro");
+        }
+
         if (_a.Exposure == Exposure.LocalPort)
         {
             sb.AppendLine();
@@ -805,6 +876,11 @@ public sealed class Renderer(Answers answers)
             sb.AppendLine("      ImageCache__Url: \"https://${IMAGE_CACHE_DOMAIN}\"");
             sb.AppendLine($"      ImageCache__PullUsername: \"{ImageCachePullUser}\"");
             sb.AppendLine("      ImageCache__PullPassword: \"${IMAGE_CACHE_PULL_PASSWORD}\"");
+
+            if (AuthorityKnown)
+            {
+                sb.AppendLine($"      ImageCache__CaFile: \"{AuthorityInContainer}\"");
+            }
         }
 
         sb.AppendLine();

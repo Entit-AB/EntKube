@@ -595,6 +595,32 @@ else if (selectedHarbor is not null)
                                         </div>
                                     </div>
                                 }
+                                @* The cache's certificate comes from the site's own authority. Harbor has
+                                   been handed that authority, but reads it only when it starts. *@
+                                @if (imageCachePlan?.AuthorityAwaitsApply == true)
+                                {
+                                    <div class="alert alert-info py-2 small mt-2 mb-0">
+                                        <i class="bi bi-shield-lock me-1"></i>
+                                        This Harbor has been handed the certificate of the authority behind the image cache.
+                                        Harbor reads it when it starts, so it takes effect once the Harbor component has been
+                                        applied again (the cluster's Components page).
+                                        @if (!imageCachePlan.IsConnected)
+                                        {
+                                            <span>After that, press Connect to finish.</span>
+                                        }
+                                        else
+                                        {
+                                            <span>Until then, pulls through the cache fail on its certificate.</span>
+                                        }
+                                    </div>
+                                }
+                                else if (imageCachePlan?.GiveAuthority == true)
+                                {
+                                    <div class="text-muted small mt-2">
+                                        The image cache's certificate comes from this site's own authority. Connecting first hands
+                                        Harbor that authority's certificate, so that it trusts the cache.
+                                    </div>
+                                }
                                 @if (imageCacheError is not null)
                                 {
                                     <div class="alert alert-danger py-2 small mt-2 mb-0">@imageCacheError</div>

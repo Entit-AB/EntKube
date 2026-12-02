@@ -162,7 +162,8 @@ public sealed partial class Wizard(
         // A flag decides; naming certificate files is itself a way of deciding. Otherwise whatever
         // the last run recorded stands, so a site that brought its own certificate is not quietly
         // moved back to an authority it cannot reach.
-        bool filesNamed = _options.CertificateFile is not null || _options.CertificateKeyFile is not null;
+        bool filesNamed = _options.CertificateFile is not null || _options.CertificateKeyFile is not null
+            || _options.CertificateAuthorityFile is not null;
         bool alreadyProvided = _existing.Get("TLS_MODE") == "provided";
 
         string source = _prompt.Choice(
@@ -194,6 +195,30 @@ public sealed partial class Wizard(
         }
 
         a.Certificate = Certificate.Provided;
+
+        // The authority behind the certificate, when the site hands that over too. It is asked
+        // for on its own because it can be added on its own: a site that installed without one
+        // and later connects a cluster's registry to the image cache needs only this.
+        a.CertificateAuthorityInstalled = alreadyProvided && _existing.Get("TLS_CA_FINGERPRINT") is not null;
+
+        string? authorityFile = _prompt.OptionalText(
+            a.CertificateAuthorityInstalled
+                ? "Certificate of the authority that issued it (PEM), or blank to keep the one installed"
+                : "Certificate of the authority that issued it (PEM), or blank for none",
+            @default: _options.CertificateAuthorityFile,
+            note: "Public, not a key. EntKube hands it to cluster registries so they trust the image "
+                + "cache. Not needed when the certificate file already ends with it, or comes from an "
+                + "authority every machine already trusts.");
+
+        if (authorityFile is not null)
+        {
+            if (!File.Exists(authorityFile))
+            {
+                throw new InstallAbortedException($"There is no authority certificate file at {authorityFile}.");
+            }
+
+            a.CertificateAuthorityPem = File.ReadAllText(authorityFile);
+        }
 
         // An install that already has a certificate may keep it: leaving the question blank means
         // "the one that is there". A first install has nothing to keep, so there it must be answered.
@@ -238,6 +263,9 @@ public sealed partial class Wizard(
 
         a.CertificatePem = File.ReadAllText(certificateFile);
         a.CertificateKeyPem = File.ReadAllText(keyFile);
+
+        // A certificate file that ends with its authority has already answered the question.
+        a.CertificateAuthorityPem ??= ProvidedCertificate.AuthorityFrom(a.CertificatePem);
     }
 
     /// <summary>
