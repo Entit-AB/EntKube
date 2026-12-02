@@ -36,6 +36,14 @@ public static class Program
 
         try
         {
+            // "images" is a separate job from installing: it carries container images to a site
+            // with no internet. It shares the binary so that one file is all an operator copies.
+            if (args.Length > 0 && args[0] == "images")
+            {
+                await ImageCommand.Parse(args[1..]).RunAsync(new Prompt(interactive: false), CancellationToken.None);
+                return ExitOk;
+            }
+
             return await RunAsync(args);
         }
         catch (InstallAbortedException ex)
@@ -278,6 +286,19 @@ public static class Program
                                         A registry on this server for clusters to pull images
                                         through. Needs --expose tls. Default none.
               --image-cache-domain <host>   Its own hostname, for example images.example.com.
+
+        Images for a site with no internet (needs --image-cache offline or pull-through):
+          entkube-install images save --images <file> --output <folder> [--platform <list>]
+              On a machine with internet access. Fetches every image listed in <file>, one per
+              line, into <folder>. Safe to re-run: only what is missing is fetched.
+              --platform linux/amd64,linux/arm64 keeps only those builds, which is much smaller.
+              Private registries use the logins 'docker login' has stored on that machine.
+
+          entkube-install images load --bundle <folder> [--directory <path>]
+              On the EntKube server. Hands every image in <folder> to the image cache, signing in
+              with the push account from the install's .env. Safe to re-run.
+              --cache-url <url>      Reach the cache by another address than its public one.
+              --skip-tls-verify      Accept a certificate this machine does not trust.
 
         Examples:
           entkube-install
