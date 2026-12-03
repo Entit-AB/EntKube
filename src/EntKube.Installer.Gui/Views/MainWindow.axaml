@@ -223,8 +223,11 @@
           <StackPanel Spacing="4">
             <RadioButton GroupName="Tel" IsChecked="{Binding ConfigureStep.IsLocalDisk, Mode=TwoWay}"
                          Content="Local disk — works immediately, single node" />
+            <RadioButton GroupName="Tel" IsChecked="{Binding ConfigureStep.IsBundledSeaweedFs, Mode=TwoWay}"
+                         Content="Bundled SeaweedFS — self-hosted object storage on the same host" />
             <RadioButton GroupName="Tel" IsChecked="{Binding ConfigureStep.IsBundledMinio, Mode=TwoWay}"
-                         Content="Bundled MinIO — self-hosted object storage on the same host" />
+                         IsVisible="{Binding ConfigureStep.CanKeepMinio}"
+                         Content="Keep the bundled MinIO that is here — it can no longer be downloaded, so moving off it is one-way" />
             <RadioButton GroupName="Tel" IsChecked="{Binding ConfigureStep.IsExternalS3, Mode=TwoWay}"
                          Content="External S3 bucket — credentials stored in .env" />
           </StackPanel>

@@ -391,22 +391,46 @@ public sealed partial class Wizard(
 
         string existingDefault = _existing.Get("TELEMETRY_STORAGE") ?? DetectedTelemetry() ?? "disk";
 
+        // MinIO's publisher withdrew its images, so it cannot be installed anywhere new: the pull
+        // would fail with nothing wrong on the operator's side. A server that already runs it has
+        // the image on its own disk and its telemetry inside it, and may go on as it is.
+        bool runsMinio = existingDefault == "minio";
+
+        if (_options.TelemetryStorage == TelemetryStorage.BundledMinio && !runsMinio)
+        {
+            throw new InstallAbortedException(
+                "--telemetry-storage minio cannot be installed: MinIO's images are no longer published. "
+                + "Use --telemetry-storage seaweedfs for object storage on this same host.");
+        }
+
+        List<Prompt.Option> offered =
+        [
+            new Prompt.Option("disk", "Local disk",
+                "Under the app's data volume. Works immediately, single-node only, and bounded "
+                + "by this host's disk. Switchable later without losing anything."),
+            new Prompt.Option("seaweedfs", "Bundled SeaweedFS",
+                "Starts a SeaweedFS beside the app and creates the bucket. Self-hosted object "
+                + "storage on this same host — better than local disk, still one machine."),
+            new Prompt.Option("s3", "External S3-compatible bucket",
+                "An existing bucket, configured here. Credentials land in .env in clear text — "
+                + "a StorageLink in the app keeps them in the vault instead."),
+        ];
+
+        if (runsMinio)
+        {
+            offered.Insert(1, new Prompt.Option("minio", "Keep the bundled MinIO that is here",
+                "It goes on running from the image already on this server. MinIO can no longer be "
+                + "downloaded, so this is not offered to a new install. Moving to SeaweedFS starts "
+                + "with an empty bucket: sealed telemetry still in MinIO is left in its volume, unread."));
+        }
+
         string choice = _prompt.Choice(
             "Where should sealed segments go for now?",
-            [
-                new Prompt.Option("disk", "Local disk",
-                    "Under the app's data volume. Works immediately, single-node only, and bounded "
-                    + "by this host's disk. Switchable later without losing anything."),
-                new Prompt.Option("minio", "Bundled MinIO",
-                    "Starts the compose file's MinIO and creates the bucket. Self-hosted object "
-                    + "storage on this same host — better than local disk, still one machine."),
-                new Prompt.Option("s3", "External S3-compatible bucket",
-                    "An existing bucket, configured here. Credentials land in .env in clear text — "
-                    + "a StorageLink in the app keeps them in the vault instead."),
-            ],
+            offered,
             @default: _options.TelemetryStorage switch
             {
                 TelemetryStorage.LocalDisk => "disk",
+                TelemetryStorage.BundledSeaweedFs => "seaweedfs",
                 TelemetryStorage.BundledMinio => "minio",
                 TelemetryStorage.ExternalS3 => "s3",
                 _ => existingDefault,
@@ -422,6 +446,13 @@ public sealed partial class Wizard(
 
         switch (choice)
         {
+            case "seaweedfs":
+                a.TelemetryStorage = TelemetryStorage.BundledSeaweedFs;
+                a.ObjectStoreAccessKey = _existing.Get("OBJECT_STORE_ACCESS_KEY") ?? "entkube";
+                a.ObjectStoreSecretKey = _existing.Get("OBJECT_STORE_SECRET_KEY") ?? Secrets.Password();
+                a.S3Bucket = _existing.Get("TELEMETRY_BUCKET") ?? "entkube-telemetry";
+                break;
+
             case "minio":
                 a.TelemetryStorage = TelemetryStorage.BundledMinio;
                 a.MinioUser = _existing.Get("MINIO_ROOT_USER") ?? "entkube";
@@ -634,6 +665,7 @@ public sealed partial class Wizard(
     private string? DetectedTelemetry() => _detected.TelemetryStorage switch
     {
         TelemetryStorage.BundledMinio => "minio",
+        TelemetryStorage.BundledSeaweedFs => "seaweedfs",
         TelemetryStorage.ExternalS3 => "s3",
         TelemetryStorage.LocalDisk => "disk",
         _ => null,

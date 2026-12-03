@@ -79,13 +79,13 @@ x-entkube-shared-env: &entkube-shared-env
   # The sealed tier is the ONLY tier every instance can see: the catalog row lives in the shared
   # Postgres and the archive in the bucket. With the local-disk fallback the archive lands on the
   # sealing container's own volume, and every other container's query finds a catalog row whose
-  # bytes it cannot fetch. The bundled MinIO below is the simplest way to satisfy this; in
+  # bytes it cannot fetch. The bundled SeaweedFS below is the simplest way to satisfy this; in
   # production set Telemetry__StorageLinkId to a registered StorageLink instead and delete these.
-  Telemetry__ObjectStorage__Endpoint: "http://minio:9000"
+  Telemetry__ObjectStorage__Endpoint: "http://seaweedfs:8333"
   Telemetry__ObjectStorage__Bucket: "${TELEMETRY_BUCKET:-entkube-telemetry}"
   Telemetry__ObjectStorage__Region: "us-east-1"
-  Telemetry__ObjectStorage__AccessKey: "${MINIO_ROOT_USER:-entkube}"
-  Telemetry__ObjectStorage__SecretKey: "${MINIO_ROOT_PASSWORD:-changeme-minio}"
+  Telemetry__ObjectStorage__AccessKey: "${OBJECT_STORE_ACCESS_KEY:-entkube}"
+  Telemetry__ObjectStorage__SecretKey: "${OBJECT_STORE_SECRET_KEY:-changeme-objectstore}"
   Telemetry__ObjectStorage__ForcePathStyle: "true"
 
   # --- Container registry for EntKube-published components ---
@@ -174,29 +174,31 @@ services:
     restart: unless-stopped
 
   # Object storage for sealed telemetry segments. Mandatory here — see the note in the shared env.
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # No ports are published: only SeaweedFS's S3 gateway asks for a key, its master and filer do not.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.54
+    command: server -dir=/data -ip=seaweedfs -s3 -volume.max=0 -master.volumeSizeLimitMB=1024
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-entkube}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-changeme-minio}"
+      AWS_ACCESS_KEY_ID: "${OBJECT_STORE_ACCESS_KEY:-entkube}"
+      AWS_SECRET_ACCESS_KEY: "${OBJECT_STORE_SECRET_KEY:-changeme-objectstore}"
+      WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
     volumes:
-      - minio-data:/data
+      - seaweedfs-data:/data
     restart: unless-stopped
 
-  minio-init:
-    image: minio/mc:latest
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:4.54
     depends_on:
-      - minio
+      - seaweedfs
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-entkube}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-changeme-minio}"
       TELEMETRY_BUCKET: "${TELEMETRY_BUCKET:-entkube-telemetry}"
-    entrypoint: >
-      /bin/sh -c "
-      until mc alias set tel http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD; do echo 'waiting for minio'; sleep 2; done &&
-      mc mb --ignore-existing tel/$$TELEMETRY_BUCKET &&
-      echo 'telemetry bucket ready'"
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - >
+        until echo 's3.bucket.list' | weed shell -master=seaweedfs:9333 > /tmp/buckets 2>/dev/null; do echo 'waiting for seaweedfs'; sleep 2; done;
+        grep -q "^  $$TELEMETRY_BUCKET[[:space:]]" /tmp/buckets || echo "s3.bucket.create -name $$TELEMETRY_BUCKET" | weed shell -master=seaweedfs:9333;
+        echo 'telemetry bucket ready'
     restart: "no"
 
   # ── The one instance that runs the sweeps ──────────────────────────────────────────────────────
@@ -247,7 +249,7 @@ networks:
 volumes:
   postgres-data:
   redis-data:
-  minio-data:
+  seaweedfs-data:
   caddy-data:
   caddy-config:
 

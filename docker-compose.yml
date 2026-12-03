@@ -44,36 +44,42 @@ services:
 
   # Local/backup object storage for the telemetry segment engine. OPTIONAL — the PRIMARY production
   # store is a registered StorageLink (AWS S3 / Cleura S3) via Telemetry__StorageLinkId; this bundled
-  # MinIO is a self-hosted backup/dev option, started with the "objectstore" profile
+  # SeaweedFS is a self-hosted backup/dev option, started with the "objectstore" profile
   # (`docker compose --profile objectstore up -d`) and used via Telemetry__ObjectStorage__*. Without any
   # object storage the engine falls back to local disk under /app/Data (single node only).
   # (Metrics are served by Prometheus; there is no longer a Postgres telemetry database.)
-  minio:
-    image: minio/minio:latest
+  #
+  # This used to be MinIO, whose images are no longer published. No ports are published here on
+  # purpose: only SeaweedFS's S3 gateway asks for a key, its master and filer do not.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.54
     profiles: ["objectstore"]
-    command: server /data --console-address ":9001"
+    command: server -dir=/data -ip=seaweedfs -s3 -volume.max=0 -master.volumeSizeLimitMB=1024
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-entkube}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-changeme-minio}"
+      # The S3 gateway accepts this one key and refuses everything else.
+      AWS_ACCESS_KEY_ID: "${OBJECT_STORE_ACCESS_KEY:-entkube}"
+      AWS_SECRET_ACCESS_KEY: "${OBJECT_STORE_SECRET_KEY:-changeme-objectstore}"
+      # A bucket starts with one 1 GB volume and grows, rather than reserving seven.
+      WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
     volumes:
-      - minio-data:/data
+      - seaweedfs-data:/data
     restart: unless-stopped
 
-  # One-shot: create the telemetry bucket if absent, then exit. Retries until MinIO is reachable.
-  minio-init:
-    image: minio/mc:latest
+  # One-shot: create the telemetry bucket if absent, then exit. Retries until SeaweedFS is reachable.
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:4.54
     profiles: ["objectstore"]
     depends_on:
-      - minio
+      - seaweedfs
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-entkube}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-changeme-minio}"
       TELEMETRY_BUCKET: "${TELEMETRY_BUCKET:-entkube-telemetry}"
-    entrypoint: >
-      /bin/sh -c "
-      until mc alias set tel http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD; do echo 'waiting for minio'; sleep 2; done &&
-      mc mb --ignore-existing tel/$$TELEMETRY_BUCKET &&
-      echo 'telemetry bucket ready'"
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - >
+        until echo 's3.bucket.list' | weed shell -master=seaweedfs:9333 > /tmp/buckets 2>/dev/null; do echo 'waiting for seaweedfs'; sleep 2; done;
+        grep -q "^  $$TELEMETRY_BUCKET[[:space:]]" /tmp/buckets || echo "s3.bucket.create -name $$TELEMETRY_BUCKET" | weed shell -master=seaweedfs:9333;
+        echo 'telemetry bucket ready'
     restart: "no"
 
   entkube:
@@ -110,17 +116,17 @@ services:
       # Metrics are served by Prometheus (apps write there directly) — there is no telemetry database.
 
       # --- Object storage for sealed segments (priority: StorageLink > flat config > local disk) ---
-      # PRIMARY (production): point telemetry at a registered StorageLink (AWS S3 / Cleura S3 / MinIO)
+      # PRIMARY (production): point telemetry at a registered StorageLink (AWS S3 / Cleura S3 / SeaweedFS)
       # whose credentials live in the vault — the app's existing object-storage abstraction. Set its Id:
       # Telemetry__StorageLinkId: "<storage-link-guid>"
       #
-      # ALTERNATIVE (simple/dev, no StorageLink): flat S3/MinIO config. The bundled MinIO here is a
+      # ALTERNATIVE (simple/dev, no StorageLink): flat S3 config. The bundled SeaweedFS here is a
       # local/backup option — run it with `docker compose --profile objectstore up -d`.
-      # Telemetry__ObjectStorage__Endpoint: "http://minio:9000"
+      # Telemetry__ObjectStorage__Endpoint: "http://seaweedfs:8333"
       # Telemetry__ObjectStorage__Bucket: "${TELEMETRY_BUCKET:-entkube-telemetry}"
       # Telemetry__ObjectStorage__Region: "us-east-1"
-      # Telemetry__ObjectStorage__AccessKey: "${MINIO_ROOT_USER:-entkube}"
-      # Telemetry__ObjectStorage__SecretKey: "${MINIO_ROOT_PASSWORD:-changeme-minio}"
+      # Telemetry__ObjectStorage__AccessKey: "${OBJECT_STORE_ACCESS_KEY:-entkube}"
+      # Telemetry__ObjectStorage__SecretKey: "${OBJECT_STORE_SECRET_KEY:-changeme-objectstore}"
       # Telemetry__ObjectStorage__ForcePathStyle: "true"
       #
       # If neither is set, sealed segments live on local disk under Telemetry__DataPath (single-node only).
@@ -193,7 +199,7 @@ volumes:
   # Named volumes are NOT removed by "docker compose down".
   # Data is only deleted if you explicitly run "docker compose down -v".
   postgres-data:
-  minio-data:
+  seaweedfs-data:
   entkube-data:
   caddy-data:
   caddy-config:

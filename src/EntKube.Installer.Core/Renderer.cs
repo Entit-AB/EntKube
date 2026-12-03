@@ -255,6 +255,7 @@ public sealed class Renderer(Answers answers)
         env.Set("TELEMETRY_STORAGE", _a.TelemetryStorage switch
         {
             TelemetryStorage.BundledMinio => "minio",
+            TelemetryStorage.BundledSeaweedFs => "seaweedfs",
             TelemetryStorage.ExternalS3 => "s3",
             _ => "disk",
         });
@@ -355,6 +356,16 @@ public sealed class Renderer(Answers answers)
             env.Set("MINIO_ROOT_USER", _a.MinioUser);
             env.Set("MINIO_ROOT_PASSWORD", _a.MinioPassword);
         }
+
+        // SeaweedFS is told its key each time it starts, so nothing is baked in. It is kept all the
+        // same: the app and the storage must agree on it, and an operator who tries local disk for
+        // a while and comes back should find the key their data was written under.
+        if (_a.TelemetryStorage == TelemetryStorage.BundledSeaweedFs)
+        {
+            env.Set("OBJECT_STORE_ACCESS_KEY", _a.ObjectStoreAccessKey);
+            env.Set("OBJECT_STORE_SECRET_KEY", _a.ObjectStoreSecretKey);
+        }
+
         env.Set("TELEMETRY_S3_ENDPOINT", _a.TelemetryStorage == TelemetryStorage.ExternalS3 ? _a.S3Endpoint : null);
         env.Set("TELEMETRY_S3_REGION", _a.TelemetryStorage == TelemetryStorage.ExternalS3 ? _a.S3Region : null);
         env.Set("TELEMETRY_S3_ACCESS_KEY", _a.TelemetryStorage == TelemetryStorage.ExternalS3 ? _a.S3AccessKey : null);
@@ -384,7 +395,7 @@ public sealed class Renderer(Answers answers)
                 "tls (Caddy on 80/443) or local (a published port, no TLS). Read back by the installer on "
                 + "a re-run — change it there rather than here, since it decides which services exist."),
             new EnvFile.EnvEntry("DATABASE_MODE", "bundled, external or sqlite."),
-            new EnvFile.EnvEntry("TELEMETRY_STORAGE", "disk, minio or s3."),
+            new EnvFile.EnvEntry("TELEMETRY_STORAGE", "disk, seaweedfs or s3. (minio only where one already runs.)"),
             new EnvFile.EnvEntry("IMAGE_CACHE", "none, pull-through or offline."),
         ]),
         new("Domain / TLS", [
@@ -442,6 +453,8 @@ public sealed class Renderer(Answers answers)
             new EnvFile.EnvEntry("TELEMETRY_S3_REGION"),
             new EnvFile.EnvEntry("TELEMETRY_S3_ACCESS_KEY"),
             new EnvFile.EnvEntry("TELEMETRY_S3_SECRET_KEY"),
+            new EnvFile.EnvEntry("OBJECT_STORE_ACCESS_KEY", "Bundled SeaweedFS only. The one key it accepts."),
+            new EnvFile.EnvEntry("OBJECT_STORE_SECRET_KEY"),
             new EnvFile.EnvEntry("MINIO_ROOT_USER", "Bundled MinIO only."),
             new EnvFile.EnvEntry("MINIO_ROOT_PASSWORD"),
         ]),
@@ -695,6 +708,11 @@ public sealed class Renderer(Answers answers)
             AppendMinio(sb);
         }
 
+        if (_a.TelemetryStorage == TelemetryStorage.BundledSeaweedFs)
+        {
+            AppendSeaweedFs(sb);
+        }
+
         if (WithImageCache)
         {
             AppendImageCache(sb);
@@ -813,6 +831,49 @@ public sealed class Renderer(Answers answers)
               until mc alias set tel http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD; do echo 'waiting for minio'; sleep 2; done &&
               mc mb --ignore-existing tel/$$TELEMETRY_BUCKET &&
               echo 'telemetry bucket ready'"
+            restart: "no"
+        """ + ServiceNetworkAttachment + "\n");
+
+    /// <summary>
+    /// Object storage for telemetry on this same host: one SeaweedFS that is its own master, volume
+    /// server, filer and S3 gateway, and a second run of the same image that makes the bucket.
+    ///
+    /// Only the S3 gateway asks for a key. The master and the filer answer anyone who can reach
+    /// them, so no port is published — the app reaches it over the deployment's own network and
+    /// nothing else can.
+    /// </summary>
+    private void AppendSeaweedFs(StringBuilder sb) => sb.Append(
+        $$"""
+          # Self-hosted object storage for the telemetry segment engine, on this same host.
+          # No ports are published: only its S3 gateway asks for a key.
+          seaweedfs:
+            image: {{InstallerImages.SeaweedFs}}
+            command: server -dir=/data -ip=seaweedfs -s3 -volume.max=0 -master.volumeSizeLimitMB=1024
+            environment:
+              # The S3 gateway accepts this one key and refuses everything else.
+              AWS_ACCESS_KEY_ID: "${OBJECT_STORE_ACCESS_KEY}"
+              AWS_SECRET_ACCESS_KEY: "${OBJECT_STORE_SECRET_KEY}"
+              # A bucket starts with one 1 GB volume and grows, rather than reserving seven.
+              WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
+            volumes:
+              - seaweedfs-data:/data
+            restart: unless-stopped
+        """ + ServiceNetworkAttachment + $$"""
+
+          # One-shot: create the telemetry bucket if absent, then exit. Retries until SeaweedFS answers.
+          seaweedfs-init:
+            image: {{InstallerImages.SeaweedFs}}
+            depends_on:
+              - seaweedfs
+            environment:
+              TELEMETRY_BUCKET: "${TELEMETRY_BUCKET}"
+            entrypoint: /bin/sh
+            command:
+              - -c
+              - >
+                until echo 's3.bucket.list' | weed shell -master=seaweedfs:9333 > /tmp/buckets 2>/dev/null; do echo 'waiting for seaweedfs'; sleep 2; done;
+                grep -q "^  $$TELEMETRY_BUCKET[[:space:]]" /tmp/buckets || echo "s3.bucket.create -name $$TELEMETRY_BUCKET" | weed shell -master=seaweedfs:9333;
+                echo 'telemetry bucket ready'
             restart: "no"
         """ + ServiceNetworkAttachment + "\n");
 
@@ -950,6 +1011,18 @@ public sealed class Renderer(Answers answers)
     {
         switch (_a.TelemetryStorage)
         {
+            case TelemetryStorage.BundledSeaweedFs:
+                sb.AppendLine();
+                sb.AppendLine("      # Sealed segments go to the SeaweedFS above. Path-style addressing because it");
+                sb.AppendLine("      # does not serve virtual-hosted bucket names without DNS for each one.");
+                sb.AppendLine("      Telemetry__ObjectStorage__Endpoint: \"http://seaweedfs:8333\"");
+                sb.AppendLine("      Telemetry__ObjectStorage__Bucket: \"${TELEMETRY_BUCKET}\"");
+                sb.AppendLine("      Telemetry__ObjectStorage__Region: \"us-east-1\"");
+                sb.AppendLine("      Telemetry__ObjectStorage__AccessKey: \"${OBJECT_STORE_ACCESS_KEY}\"");
+                sb.AppendLine("      Telemetry__ObjectStorage__SecretKey: \"${OBJECT_STORE_SECRET_KEY}\"");
+                sb.AppendLine("      Telemetry__ObjectStorage__ForcePathStyle: \"true\"");
+                break;
+
             case TelemetryStorage.BundledMinio:
                 sb.AppendLine();
                 sb.AppendLine("      # Sealed segments go to the MinIO above. Path-style addressing because MinIO");
@@ -1047,6 +1120,11 @@ public sealed class Renderer(Answers answers)
         if (_a.TelemetryStorage == TelemetryStorage.BundledMinio)
         {
             sb.AppendLine("  minio-data:");
+        }
+
+        if (_a.TelemetryStorage == TelemetryStorage.BundledSeaweedFs)
+        {
+            sb.AppendLine("  seaweedfs-data:");
         }
 
         if (WithImageCache)

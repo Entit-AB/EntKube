@@ -29,8 +29,14 @@ public enum TelemetryStorage
     /// <summary>Local disk under the entkube-data volume. Single node.</summary>
     LocalDisk,
 
-    /// <summary>The bundled MinIO, started with the compose "objectstore" profile.</summary>
+    /// <summary>
+    /// A MinIO on this same host. Only for a server that already runs one: its publisher withdrew
+    /// the images, so it cannot be installed anywhere new.
+    /// </summary>
     BundledMinio,
+
+    /// <summary>A SeaweedFS on this same host, serving one bucket over S3.</summary>
+    BundledSeaweedFs,
 
     /// <summary>An S3-compatible bucket configured here rather than as an in-app StorageLink.</summary>
     ExternalS3,
@@ -174,6 +180,11 @@ public sealed class Answers
 
     public string? S3SecretKey { get; set; }
 
+    /// <summary>The one key the bundled SeaweedFS accepts, and the app signs with.</summary>
+    public string? ObjectStoreAccessKey { get; set; }
+
+    public string? ObjectStoreSecretKey { get; set; }
+
     public string? MinioUser { get; set; }
 
     public string? MinioPassword { get; set; }
@@ -256,6 +267,12 @@ public sealed class Answers
             {
                 services.Add("minio");
                 services.Add("minio-init");
+            }
+
+            if (TelemetryStorage == TelemetryStorage.BundledSeaweedFs)
+            {
+                services.Add("seaweedfs");
+                services.Add("seaweedfs-init");
             }
 
             if (ImageCache != ImageCache.None)

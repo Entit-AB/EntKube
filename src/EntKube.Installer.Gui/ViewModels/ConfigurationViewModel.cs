@@ -43,6 +43,8 @@ public sealed class ConfigurationViewModel : ViewModelBase
     private string _postgresPassword = string.Empty;
     private string _minioUser = string.Empty;
     private string _minioPassword = string.Empty;
+    private string _objectStoreAccessKey = "entkube";
+    private string? _objectStoreSecretKey;
     private string? _imageCachePullPassword;
     private string? _imageCachePushPassword;
 
@@ -242,7 +244,7 @@ public sealed class ConfigurationViewModel : ViewModelBase
     {
         get => _telemetryStorage;
         set => Set(ref _telemetryStorage, value,
-            [nameof(IsLocalDisk), nameof(IsBundledMinio), nameof(IsExternalS3), .. Validity]);
+            [nameof(IsLocalDisk), nameof(IsBundledSeaweedFs), nameof(IsBundledMinio), nameof(IsExternalS3), .. Validity]);
     }
 
     public bool IsLocalDisk
@@ -250,6 +252,18 @@ public sealed class ConfigurationViewModel : ViewModelBase
         get => _telemetryStorage == "disk";
         set { if (value) { TelemetryStorage = "disk"; } }
     }
+
+    public bool IsBundledSeaweedFs
+    {
+        get => _telemetryStorage == "seaweedfs";
+        set { if (value) { TelemetryStorage = "seaweedfs"; } }
+    }
+
+    /// <summary>
+    /// Whether this server already runs the bundled MinIO. MinIO's images are no longer published,
+    /// so it is only ever offered as "keep what is here" — never to a server that has none.
+    /// </summary>
+    public bool CanKeepMinio { get; private set; }
 
     public bool IsBundledMinio
     {
@@ -379,10 +393,16 @@ public sealed class ConfigurationViewModel : ViewModelBase
         TelemetryStorage = existing.Get("TELEMETRY_STORAGE") ?? Detected.TelemetryStorage switch
         {
             Installer.TelemetryStorage.BundledMinio => "minio",
+            Installer.TelemetryStorage.BundledSeaweedFs => "seaweedfs",
             Installer.TelemetryStorage.ExternalS3 => "s3",
             Installer.TelemetryStorage.LocalDisk => "disk",
             _ => "disk",
         };
+
+        // Decided once, from what was found — not from what is selected. Selecting something else
+        // and changing one's mind must still be able to come back to the MinIO that is running.
+        CanKeepMinio = TelemetryStorage == "minio";
+        Raise(nameof(CanKeepMinio));
         RetentionDays = existing.Get("TELEMETRY_RETENTION_DAYS") ?? "14";
         S3Endpoint = existing.Get("TELEMETRY_S3_ENDPOINT") ?? string.Empty;
         S3Bucket = existing.Get("TELEMETRY_BUCKET") ?? "entkube-telemetry";
@@ -435,6 +455,11 @@ public sealed class ConfigurationViewModel : ViewModelBase
         _postgresPassword = existing.Get("POSTGRES_PASSWORD") ?? Secrets.Password();
         _minioUser = existing.Get("MINIO_ROOT_USER") ?? "entkube";
         _minioPassword = existing.Get("MINIO_ROOT_PASSWORD") ?? Secrets.Password();
+
+        // The key the bundled SeaweedFS accepts and the app signs with. Kept when there is one, so
+        // the two never disagree after a re-run.
+        _objectStoreAccessKey = existing.Get("OBJECT_STORE_ACCESS_KEY") ?? "entkube";
+        _objectStoreSecretKey = existing.Get("OBJECT_STORE_SECRET_KEY") ?? Secrets.Password();
 
         Raise(nameof(IsUpgrade));
         Raise(nameof(HasInstalledCertificate));
@@ -552,6 +577,11 @@ public sealed class ConfigurationViewModel : ViewModelBase
             if (!int.TryParse(RetentionDays, out int days) || days is < 1 or > 3650)
             {
                 return "Retention must be between 1 and 3650 days.";
+            }
+
+            if (IsBundledMinio && !CanKeepMinio)
+            {
+                return "MinIO cannot be installed: its images are no longer published. Choose the bundled SeaweedFS instead.";
             }
 
             if (IsExternalS3)
@@ -721,6 +751,7 @@ public sealed class ConfigurationViewModel : ViewModelBase
         TelemetryStorage = TelemetryStorage switch
         {
             "minio" => Installer.TelemetryStorage.BundledMinio,
+            "seaweedfs" => Installer.TelemetryStorage.BundledSeaweedFs,
             "s3" => Installer.TelemetryStorage.ExternalS3,
             _ => Installer.TelemetryStorage.LocalDisk,
         },
@@ -730,6 +761,8 @@ public sealed class ConfigurationViewModel : ViewModelBase
         S3Region = IsExternalS3 ? S3Region.Trim() : null,
         S3AccessKey = IsExternalS3 ? S3AccessKey.Trim() : null,
         S3SecretKey = IsExternalS3 ? S3SecretKey : null,
+        ObjectStoreAccessKey = IsBundledSeaweedFs ? _objectStoreAccessKey : null,
+        ObjectStoreSecretKey = IsBundledSeaweedFs ? _objectStoreSecretKey ??= Secrets.Password() : null,
         MinioUser = IsBundledMinio ? _minioUser : null,
         MinioPassword = IsBundledMinio ? _minioPassword : null,
         Registry = Registry.Trim(),

@@ -239,7 +239,7 @@ available and getting a binary onto the server first is the friction worth remov
 | Domain | — | Required for the public path. |
 | Where the certificate comes from | Let's Encrypt | Or a certificate you supply. Let's Encrypt asks for an account email, and needs DNS to resolve to this host already. See [Your own certificate](#your-own-certificate). |
 | Database | bundled PostgreSQL 17 | Or an external Postgres you supply a connection string for, or SQLite for evaluation. |
-| Telemetry storage | local disk | Or the bundled MinIO, or an S3 bucket. See below. |
+| Telemetry storage | local disk | Or a bundled SeaweedFS, or an S3 bucket. See below. |
 | Image cache | none | A registry on this server that clusters pull their images through. Public path only. See [The image cache](#the-image-cache). |
 | Retention | 14 days | Sealed telemetry segments older than this are dropped. |
 | Registry | `entit.azurecr.io`, anonymous | Public, so the common case needs nothing. |
@@ -274,7 +274,7 @@ the installer reads the shape from the deployment itself:
 | Probe | What it settles |
 | --- | --- |
 | `docker compose ps -a` | Which services actually have containers — the truth about what is deployed. `-a` on purpose: a stopped Postgres is still this deployment's database. |
-| `docker compose --profile '*' config` | The resolved configuration, so a service behind a profile (the bundled MinIO is one) still counts as defined, and `DatabaseProvider`, published ports and any `Telemetry__ObjectStorage__*` are visible. |
+| `docker compose --profile '*' config` | The resolved configuration, so a service behind a profile (bundled object storage is one) still counts as defined, and `DatabaseProvider`, published ports and any `Telemetry__ObjectStorage__*` are visible. |
 | The existing `Caddyfile` | The domain and the Let's Encrypt account address. On a deployment set up by hand these are usually typed straight into the site block and never reach `.env`, so without this the installer would ask for a value already sitting in a file beside it. |
 
 A value that cannot be confidently identified is left blank and asked for — the installer will not
@@ -282,14 +282,14 @@ guess a hostname, because a wrong one orders a certificate for a name that is no
 a bare `:443`, `localhost` and an unresolved `{env.DOMAIN}` all count as "cannot tell".
 
 From those it infers whether you are behind Caddy or publishing a port, whether the database is
-bundled / external / SQLite, and whether telemetry goes to MinIO, S3 or local disk. What it concluded
+bundled / external / SQLite, and whether telemetry goes to bundled object storage (SeaweedFS, or the MinIO older installs have), S3 or local disk. What it concluded
 is shown before anything is changed — check it.
 
 If the Caddyfile refers to `{env.DOMAIN}` and `.env` does not define `DOMAIN`, the installer says so
 — that deployment has no host name to serve, and filling the domain in fixes it.
 
-**This matters more than it sounds.** Without it, a deployment running the bundled MinIO would fall
-back to the "local disk" default, and the regenerated compose file would simply not contain MinIO —
+**This matters more than it sounds.** Without it, a deployment running bundled object storage would fall
+back to the "local disk" default, and the regenerated compose file would simply not contain it —
 taking a running service away with no mention of it. `InstallerAdoptionTests` covers that case
 specifically.
 
@@ -384,7 +384,7 @@ and tells you how to clean up deliberately when you are ready.
 | `tls.crt`, `tls.key`, `tls-ca.crt` | Written only when you hand in new files. A run that names none keeps the ones installed. |
 | `image-cache.json`, `image-cache.htpasswd` | **Replaced**, from the passwords in `.env`, which are never regenerated. |
 | `.env` | **Merged.** Settings the installer does not manage — an OIDC block, anything you added — are carried through verbatim. |
-| `VAULT__ROOTKEY`, `POSTGRES_PASSWORD`, `MINIO_ROOT_*` | Reused exactly as found, never regenerated. |
+| `VAULT__ROOTKEY`, `POSTGRES_PASSWORD`, `OBJECT_STORE_*`, `MINIO_ROOT_*` | Reused exactly as found, never regenerated. |
 | Named volumes | Untouched. Your data stays where it is. |
 | An existing database service | Reproduced exactly — name, image, data location, credentials. See above. |
 
@@ -394,19 +394,19 @@ Hand edits to the compose file or Caddyfile will not survive. Move them into a
 ### Filling in what is missing
 
 Once the current shape is detected, adding something absent is just changing that answer — turn on
-the bundled MinIO, switch from SQLite to Postgres, put Caddy in front of a deployment that was
+the bundled SeaweedFS, switch from SQLite to Postgres, put Caddy in front of a deployment that was
 serving on a plain port. Before writing anything, the installer prints what the change does to the
 service list:
 
 ```
   services (running now)      caddy, entkube, postgres
-  will be added               minio
+  will be added               seaweedfs
 ```
 
 and if an answer would *remove* something, it says so as a warning rather than doing it quietly:
 
 ```
-  ! These services will no longer be part of the deployment: minio
+  ! These services will no longer be part of the deployment: seaweedfs
 ```
 
 Containers dropped this way are stopped and left behind, and named volumes are kept — `docker compose
@@ -607,7 +607,7 @@ entkube-install images save --installer --images cluster-images.txt \
 
 | Flag | What it adds to the folder |
 | --- | --- |
-| `--installer` | The images EntKube itself runs as: the app, PostgreSQL, Caddy and the image cache. `--registry` and `--image-tag` choose which EntKube, as they do for an install. |
+| `--installer` | The images EntKube itself runs as: the app, PostgreSQL, Caddy, SeaweedFS and the image cache. `--registry` and `--image-tag` choose which EntKube, as they do for an install. |
 | `--images <file>` | Images for your clusters: a text file with one image per line. Blank lines and `#` notes are allowed. |
 | `--platform` | Keep only the builds for these kinds of machine. Without it every build is saved, which is several times larger. |
 
@@ -664,9 +664,6 @@ only on a network you trust. `--cache-url` reaches the cache by another address.
 - **The folder is only loaded on the server itself.** It cannot be fed to a server over SSH. Use the
   console installer there, or the GUI running on the server and targeting this machine.
 
-⚠️ **Bundled MinIO cannot be installed this way.** Its images are no longer published on Docker Hub,
-so `--installer` leaves them out. Use local disk or an external S3 bucket for telemetry storage.
-
 ---
 
 ## Telemetry storage
@@ -679,10 +676,32 @@ the vault rather than in a file on the host.
 | Choice | What it is |
 | --- | --- |
 | Local disk | Under the app's data volume. Works immediately, single node, bounded by this host's disk. |
-| Bundled MinIO | Self-hosted object storage on this same host, with the bucket created for you. Better than local disk, still one machine. ⚠️ The `minio/minio` and `minio/mc` images it uses are no longer published on Docker Hub, so on a server that does not already hold them the pull fails. |
+| Bundled SeaweedFS | Self-hosted object storage on this same host, with the bucket created for you. Better than local disk, still one machine. `--telemetry-storage seaweedfs`. |
 | External S3 | An existing bucket. Credentials land in `.env` in clear text — a StorageLink keeps them in the vault instead. |
 
 Switching later loses nothing: sealed segments already written stay where they are.
+
+The bundled SeaweedFS accepts one key, generated at install and kept in `.env` as
+`OBJECT_STORE_ACCESS_KEY` and `OBJECT_STORE_SECRET_KEY`. None of its ports are published on the host.
+Only its S3 gateway asks for a key — its other ports answer anyone who reaches them — so it is
+reachable from the deployment's own network and nowhere else. Leave it that way.
+
+### A server that runs the bundled MinIO
+
+Bundled object storage used to be MinIO. Its images are no longer published, so it cannot be
+installed anywhere new: `--telemetry-storage minio` on a server that has none is refused, and the
+GUI does not offer it.
+
+A server that already runs it is left exactly as it is. It keeps running from the image on its own
+disk, the installer goes on offering "keep the bundled MinIO that is here", and re-runs do not touch
+it. Two things to know:
+
+- **That image cannot be fetched again.** If it is removed from the server (`docker image prune -a`
+  will do it while MinIO is stopped), MinIO cannot be started again.
+- **Moving to SeaweedFS starts with an empty bucket.** Nothing is copied across. The segments
+  already sealed into MinIO stay in the `minio-data` volume, which is not deleted, but EntKube no
+  longer reads them — so searches reach back only as far as the day of the switch. With the default
+  14-day retention that gap closes on its own.
 
 ## Support attachments
 

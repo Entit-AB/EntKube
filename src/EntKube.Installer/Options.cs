@@ -98,10 +98,11 @@ public sealed class Options
                     o.TelemetryStorage = Value(ref i, "--telemetry-storage") switch
                     {
                         "disk" => Installer.TelemetryStorage.LocalDisk,
+                        "seaweedfs" => Installer.TelemetryStorage.BundledSeaweedFs,
                         "minio" => Installer.TelemetryStorage.BundledMinio,
                         "s3" => Installer.TelemetryStorage.ExternalS3,
                         var v => throw new InstallAbortedException(
-                            $"--telemetry-storage must be disk, minio or s3, not '{v}'."),
+                            $"--telemetry-storage must be disk, seaweedfs or s3, not '{v}'."),
                     };
                     break;
 

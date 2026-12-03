@@ -16,7 +16,13 @@ public static class InstallerImages
     /// <summary>The database, unless the site has its own or an existing one was adopted.</summary>
     public const string Postgres = "postgres:17";
 
-    /// <summary>Object storage for telemetry, when the site asks for it to be bundled.</summary>
+    /// <summary>
+    /// Object storage for telemetry, when the site asks for it to be bundled. The same image also
+    /// runs once beside it, to create the bucket.
+    /// </summary>
+    public const string SeaweedFs = "chrislusf/seaweedfs:4.54";
+
+    /// <summary>What bundled object storage used to be. Kept for servers that already run it.</summary>
     public const string Minio = "minio/minio:latest";
 
     /// <summary>Runs once beside MinIO, to create the telemetry bucket.</summary>
@@ -51,6 +57,11 @@ public static class InstallerImages
             images.Add(MinioClient);
         }
 
+        if (a.TelemetryStorage == TelemetryStorage.BundledSeaweedFs)
+        {
+            images.Add(SeaweedFs);
+        }
+
         if (a.ImageCache != ImageCache.None)
         {
             images.Add(Renderer.ImageCacheImage);
@@ -64,14 +75,13 @@ public static class InstallerImages
     /// whoever does the saving does not know which optional parts the site will switch on, and an
     /// image left behind cannot be fetched later.
     ///
-    /// With one exception: bundled MinIO. Its publisher withdrew those images from Docker Hub, so
-    /// there is nowhere left to fetch them from, and asking would stop the save before it reached
-    /// the images that do exist. A site that wants bundled telemetry storage has to bring those
-    /// two itself, on its own image list.
+    /// With one exception: MinIO. Its publisher withdrew those images from Docker Hub, so there
+    /// is nowhere left to fetch them from, and asking would stop the save before it reached the
+    /// images that do exist. A server that still runs MinIO already has them on its own disk.
     /// </summary>
     public static IReadOnlyList<ImageReference> Everything(string registry, string tag)
     {
-        string[] images = [EntKube(registry, tag), Postgres, Caddy, Renderer.ImageCacheImage];
+        string[] images = [EntKube(registry, tag), Postgres, Caddy, SeaweedFs, Renderer.ImageCacheImage];
 
         return images.Select(ImageReference.Parse).ToList();
     }

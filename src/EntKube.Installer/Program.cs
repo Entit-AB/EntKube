@@ -169,7 +169,8 @@ public static class Program
 
         prompt.Step("Telemetry storage", a.TelemetryStorage switch
         {
-            TelemetryStorage.BundledMinio => $"bundled MinIO, bucket {a.S3Bucket}",
+            TelemetryStorage.BundledSeaweedFs => $"bundled SeaweedFS, bucket {a.S3Bucket}",
+            TelemetryStorage.BundledMinio => $"bundled MinIO (kept as found), bucket {a.S3Bucket}",
             TelemetryStorage.ExternalS3 => $"{a.S3Endpoint} bucket {a.S3Bucket}",
             _ => "local disk on the entkube-data volume",
         });
@@ -296,7 +297,7 @@ public static class Program
               --database bundled|external|sqlite
               --connection-string <s>   Npgsql connection string, for --database external.
 
-              --telemetry-storage disk|minio|s3
+              --telemetry-storage disk|seaweedfs|s3
               --retention-days <n>      Days of telemetry to keep. Default 14.
               --s3-endpoint <url>       For --telemetry-storage s3.
               --s3-bucket <name>

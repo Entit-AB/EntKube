@@ -196,14 +196,14 @@ public class InstallerGuiTests
         ConfigurationViewModel vm = Seeded(new EnvFile(), isUpgrade: false);
         vm.Domain = "entkube.example.com";
         vm.AcmeEmail = "ops@example.com";
-        vm.IsBundledMinio = true;
+        vm.IsBundledSeaweedFs = true;
         vm.SeedAdminEmail = "ops@example.com";
 
         Answers answers = vm.ToAnswers("/opt/entkube", false);
         string compose = new Renderer(answers).RenderCompose();
 
         Assert.Contains("postgres:17", compose);
-        Assert.Contains("minio/minio:latest", compose);
+        Assert.Contains(InstallerImages.SeaweedFs, compose);
         Assert.Contains("caddy:2", compose);
         Assert.Contains("Seed__AdminEmail", compose);
         Assert.Equal("https://entkube.example.com", answers.PublicUrl);
