@@ -238,6 +238,10 @@ public sealed class MainWindowViewModel : ViewModelBase
             }
 
             ConfigureStep.SeedFrom(existing, isUpgrade, detected);
+
+            // A folder of images can only be handed to the Docker on this machine, so the form
+            // needs to know whether that is the one being installed.
+            ConfigureStep.TargetIsLocal = !TargetStep.IsRemote;
             _detected = detected;
 
             _executor = executor;

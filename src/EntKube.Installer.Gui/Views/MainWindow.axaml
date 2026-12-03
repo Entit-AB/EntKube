@@ -131,10 +131,67 @@
           <StackPanel IsVisible="{Binding ConfigureStep.PublicTls}">
             <TextBlock Classes="label" Text="Domain" />
             <TextBox Text="{Binding ConfigureStep.Domain, Mode=TwoWay}" Watermark="entkube.example.com" />
-            <TextBlock Classes="hint"
-                       Text="DNS must already resolve to the server: Let's Encrypt validates over HTTP on port 80, and issuance fails if it does not." />
-            <TextBlock Classes="label" Text="Let's Encrypt account email" />
-            <TextBox Text="{Binding ConfigureStep.AcmeEmail, Mode=TwoWay}" Watermark="ops@example.com" />
+            <TextBlock Classes="hint" Text="DNS must already resolve to the server." />
+
+            <TextBlock Classes="label" Text="Where does the HTTPS certificate come from?" />
+            <StackPanel Spacing="4">
+              <RadioButton GroupName="Cert" IsChecked="{Binding ConfigureStep.IsLetsEncrypt, Mode=TwoWay}"
+                           Content="Let's Encrypt, automatically — the server must be reachable from the internet on ports 80 and 443" />
+              <RadioButton GroupName="Cert" IsChecked="{Binding ConfigureStep.IsOwnCertificate, Mode=TwoWay}"
+                           Content="Your own certificate — for a site with no internet access" />
+            </StackPanel>
+
+            <StackPanel IsVisible="{Binding ConfigureStep.IsLetsEncrypt}">
+              <TextBlock Classes="label" Text="Let's Encrypt account email" />
+              <TextBox Text="{Binding ConfigureStep.AcmeEmail, Mode=TwoWay}" Watermark="ops@example.com" />
+            </StackPanel>
+
+            <StackPanel IsVisible="{Binding ConfigureStep.IsOwnCertificate}">
+              <TextBlock Classes="label" Text="Certificate file (PEM)" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox Grid.Column="0" Text="{Binding ConfigureStep.CertificateFile, Mode=TwoWay}" Watermark="site.crt" />
+                <Button Grid.Column="1" x:Name="BrowseCertificateButton" Content="Browse…" Margin="8,0,0,0" />
+              </Grid>
+              <TextBlock Classes="hint" TextWrapping="Wrap" Text="{Binding ConfigureStep.CertificateHint}" />
+
+              <TextBlock Classes="label" Text="Private key file (PEM, no passphrase)" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox Grid.Column="0" Text="{Binding ConfigureStep.CertificateKeyFile, Mode=TwoWay}" Watermark="site.key" />
+                <Button Grid.Column="1" x:Name="BrowseCertificateKeyButton" Content="Browse…" Margin="8,0,0,0" />
+              </Grid>
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="Read from this computer and installed on the server readable only by the account that runs the deployment." />
+
+              <TextBlock Classes="label" Text="Certificate of the authority that issued it (optional)" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox Grid.Column="0" Text="{Binding ConfigureStep.CertificateAuthorityFile, Mode=TwoWay}" Watermark="authority.crt" />
+                <Button Grid.Column="1" x:Name="BrowseCertificateAuthorityButton" Content="Browse…" Margin="8,0,0,0" />
+              </Grid>
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="Public, not a key. EntKube hands it to cluster registries so they trust the image cache. Not needed when the certificate file already ends with it." />
+            </StackPanel>
+
+            <TextBlock Classes="label" Text="Image cache" />
+            <StackPanel Spacing="4">
+              <RadioButton GroupName="Cache" IsChecked="{Binding ConfigureStep.IsNoImageCache, Mode=TwoWay}"
+                           Content="No cache — clusters pull from the internet on their own" />
+              <RadioButton GroupName="Cache" IsChecked="{Binding ConfigureStep.IsPullThroughCache, Mode=TwoWay}"
+                           Content="Cache images as clusters ask for them" />
+              <RadioButton GroupName="Cache" IsChecked="{Binding ConfigureStep.IsOfflineCache, Mode=TwoWay}"
+                           Content="Offline — serve only what is loaded in, for a site with no internet access" />
+            </StackPanel>
+            <TextBlock Classes="hint" TextWrapping="Wrap"
+                       Text="A small registry on this server that every cluster pulls its images through." />
+
+            <StackPanel IsVisible="{Binding ConfigureStep.HasImageCache}">
+              <TextBlock Classes="label" Text="Hostname for the image cache" />
+              <TextBox Text="{Binding ConfigureStep.ImageCacheDomain, Mode=TwoWay}" Watermark="images.example.com" />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="A name of its own, with its own DNS record pointing at this server — a registry cannot share a hostname with the app. With your own certificate, the certificate must cover this name too." />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         IsVisible="{Binding ConfigureStep.IsOfflineCache}"
+                         Text="Images are put into an offline cache on the server afterwards, with: entkube-install images load" />
+            </StackPanel>
           </StackPanel>
 
           <StackPanel IsVisible="{Binding ConfigureStep.LocalOnly}">
@@ -216,6 +273,22 @@
               </Grid>
               <TextBlock Classes="hint"
                          Text="entit.azurecr.io is public — pulls need no login. Note the published image is linux/amd64 only; an arm64 server needs a multi-architecture image built for your own registry." />
+              <StackPanel IsVisible="{Binding ConfigureStep.TargetIsLocal}">
+                <CheckBox Margin="0,12,0,0" IsChecked="{Binding ConfigureStep.ImagesFromFolder, Mode=TwoWay}"
+                          Content="Do not pull — the images were carried here in a folder" />
+                <StackPanel IsVisible="{Binding ConfigureStep.ImagesFromFolder}">
+                  <TextBlock Classes="label" Text="Folder of saved images" />
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBox Grid.Column="0" Text="{Binding ConfigureStep.ImageBundleFolder, Mode=TwoWay}" />
+                    <Button Grid.Column="1" x:Name="BrowseImageFolderButton" Content="Browse…" Margin="8,0,0,0" />
+                  </Grid>
+                  <TextBlock Classes="hint" TextWrapping="Wrap"
+                             Text="The folder written by 'entkube-install images save --installer'. Leave it empty to use the images already on this machine." />
+                </StackPanel>
+              </StackPanel>
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         IsVisible="{Binding ConfigureStep.HasImageSourceNote}"
+                         Text="{Binding ConfigureStep.ImageSourceNote}" />
               <Grid ColumnDefinitions="*,*">
                 <StackPanel Grid.Column="0" Margin="0,0,8,0">
                   <TextBlock Classes="label" Text="Registry username (private registries only)" />

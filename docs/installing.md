@@ -171,9 +171,17 @@ up over SFTP, which does not run through sudo.
 
 ### What the GUI does not do
 
-It does not ask about the certificate, the image cache, or installing from a folder of images. An
-install that already has its own certificate or an image cache keeps them when re-run from the GUI,
-but setting them up — and any install without internet access — is done with the console installer.
+It asks about the certificate and the image cache as the console installer does. The certificate
+files are picked on the computer the GUI runs on and their contents sent to the server, and they are
+checked before the Install button can be pressed.
+
+It does not carry a folder of images to a server over SSH. Docker on the server has to read that
+folder from its own disk, so an install without internet access is run on the server itself: with
+the console installer, or with the GUI when it runs there and targets *this machine* — the folder is
+then offered under **Image and registry**. A server that was installed from a folder stays that way
+when re-run from the GUI over SSH; it uses the images already on it and pulls nothing.
+
+It does not load images into the image cache. That is `entkube-install images load`, on the server.
 
 It does not upload a copy of the console installer and run it. That would mean a ~76 MB transfer per
 install and two architectures' worth of binaries carried inside the GUI to cover a decision it cannot
@@ -653,8 +661,8 @@ only on a network you trust. `--cache-url` reaches the cache by another address.
   command with that tag.
 - **More cluster images** are another `images save --images` and `images load`. Loading is safe to
   repeat: only what the cache lacks is sent.
-- **The folder is only loaded on the server itself.** It cannot be fed to a server over SSH, so this
-  is the console installer's job, not the GUI's.
+- **The folder is only loaded on the server itself.** It cannot be fed to a server over SSH. Use the
+  console installer there, or the GUI running on the server and targeting this machine.
 
 ⚠️ **Bundled MinIO cannot be installed this way.** Its images are no longer published on Docker Hub,
 so `--installer` leaves them out. Use local disk or an external S3 bucket for telemetry storage.
