@@ -386,7 +386,13 @@ public class CatalogComponentRegistrar(
         if (TryGetStorageLink(fieldValues, out Guid storageLinkId))
         {
             await mimirService.WriteStorageHelmValuesAsync(tenantId, componentId, storageLinkId);
+            return;
         }
+
+        // No bucket was chosen, so Mimir runs on the store bundled in its own release, and
+        // that store needs its key before the first install.
+
+        await mimirService.UseBundledStorageAsync(tenantId, componentId);
     }
 
     private async Task SaveTempoConfigIfNeededAsync(

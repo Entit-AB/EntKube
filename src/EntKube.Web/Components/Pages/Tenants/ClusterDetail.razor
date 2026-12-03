@@ -4165,9 +4165,9 @@ else if (section == "components")
     }
 
     /// <summary>
-    /// Configures Mimir S3 metrics storage when a storage link was selected. Writes
-    /// the external S3 config into HelmValues (disabling the bundled MinIO) and stores
-    /// the bucket credentials in the vault for injection at install time.
+    /// Configures where Mimir keeps its blocks. With a storage link, writes the external S3
+    /// config into HelmValues and stores the bucket credentials in the vault for injection at
+    /// install time. Without one, gives the SeaweedFS bundled in Mimir's release its key.
     /// </summary>
     private async Task SaveMimirConfigIfNeeded(
         Guid componentId, Dictionary<string, string> fieldValues, CatalogEntry? catalogEntry)
@@ -4178,6 +4178,10 @@ else if (section == "components")
             || !Guid.TryParse(slIdStr, out Guid storageLinkId)
             || storageLinkId == Guid.Empty)
         {
+            // No bucket was chosen, so Mimir runs on the store bundled in its own release, and
+            // that store needs its key before the first install. A Mimir that is not set to use
+            // the bundled store is left as it is.
+            await MimirService.UseBundledStorageAsync(TenantId, componentId);
             return;
         }
 
