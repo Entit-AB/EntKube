@@ -337,7 +337,8 @@ public static class Program
 
           entkube-install images load --bundle <folder> [--directory <path>]
               On the EntKube server. Hands every image in <folder> to the image cache, signing in
-              with the push account from the install's .env. Safe to re-run.
+              with the push account from the install's .env. Safe to re-run. A cache certificate
+              from the authority given with --tls-ca is trusted without further ado.
               --cache-url <url>      Reach the cache by another address than its public one.
               --skip-tls-verify      Accept a certificate this machine does not trust.
 

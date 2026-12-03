@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -175,6 +176,56 @@ public static class ProvidedCertificate
             : "The authority certificate did not issue this server's certificate, so handing it to a "
               + "registry would not make the registry trust this server. It should be the certificate "
               + $"of {server.GetNameInfo(X509NameType.SimpleName, forIssuer: true)}, or of the authority above it.";
+    }
+
+    /// <summary>
+    /// Decides whether to go on talking to a server, given what this machine made of its
+    /// certificate and the authority the site handed the installer.
+    ///
+    /// This machine's own verdict comes first: a certificate it trusts is accepted, with or
+    /// without an authority of ours. Where its only complaint is that it does not know who vouches
+    /// for the certificate, the installed authority is allowed to answer that one question. Any
+    /// other complaint — above all, a certificate for a different hostname — stays a refusal,
+    /// because knowing the authority says nothing about whether this is the right server.
+    /// </summary>
+    public static bool Accepts(
+        SslPolicyErrors complaints,
+        X509Certificate2? served,
+        X509Certificate2Collection? sentAlong,
+        string? authorityPem)
+    {
+        if (complaints == SslPolicyErrors.None)
+        {
+            return true;
+        }
+
+        if (complaints != SslPolicyErrors.RemoteCertificateChainErrors || served is null || authorityPem is null)
+        {
+            return false;
+        }
+
+        X509Certificate2Collection authorities = Read(authorityPem);
+
+        if (authorities.Count == 0)
+        {
+            return false;
+        }
+
+        // Follow the certificate back to whoever signed it, trusting only the installed authority
+        // at the end of that road. Dates are checked here too; an expired certificate is refused.
+
+        using X509Chain chain = new();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.AddRange(authorities);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
+
+        if (sentAlong is not null)
+        {
+            chain.ChainPolicy.ExtraStore.AddRange(sentAlong);
+        }
+
+        return chain.Build(served);
     }
 
     private static X509Certificate2Collection Read(string pem)

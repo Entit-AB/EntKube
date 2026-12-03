@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -113,6 +114,13 @@ public sealed record RegistryManifest(string MediaType, string Digest, byte[] By
 public sealed partial class RegistryClient(HttpClient http, Func<string, RegistryLogin?>? logins = null)
 {
     private readonly Dictionary<string, AuthenticationHeaderValue> _passes = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What to tell the operator when a registry's certificate is not trusted here. The way out
+    /// depends on who is asking — loading into the site's own cache has options that fetching from
+    /// a public registry does not — so whoever makes the client says it.
+    /// </summary>
+    public string? UntrustedCertificateAdvice { get; init; }
 
     /// <summary>Fetches the description of an image by its tag or its fingerprint.</summary>
     public async Task<RegistryManifest> GetManifestAsync(
@@ -336,6 +344,15 @@ public sealed partial class RegistryClient(HttpClient http, Func<string, Registr
             }
 
             return answer;
+        }
+        catch (HttpRequestException ex) when (ex.InnerException is AuthenticationException untrusted)
+        {
+            // The registry was reached; it was its certificate that was turned down. What .NET says
+            // about that on the outside is "see inner exception", so the inside is what is shown.
+
+            throw new InstallAbortedException(
+                $"{registry.Authority} showed a certificate this machine does not trust. {untrusted.Message}"
+                + (UntrustedCertificateAdvice is null ? string.Empty : $"\n{UntrustedCertificateAdvice}"));
         }
         catch (HttpRequestException ex)
         {

@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 namespace EntKube.Installer;
 
 public enum ImageCommandKind
@@ -172,6 +173,24 @@ public sealed class ImageCommand
         return new ImageCacheTarget(url, new RegistryLogin(Renderer.ImageCachePushUser, password));
     }
 
+    /// <summary>The certificates a server sent along with its own — the links back towards its authority.</summary>
+    private static X509Certificate2Collection? SentAlong(X509Chain? chain)
+    {
+        if (chain is null)
+        {
+            return null;
+        }
+
+        X509Certificate2Collection links = [];
+
+        foreach (X509ChainElement element in chain.ChainElements)
+        {
+            links.Add(element.Certificate);
+        }
+
+        return links;
+    }
+
     /// <summary>Carries the command out, saying what it is doing as it goes.</summary>
     public async Task RunAsync(Prompt prompt, CancellationToken ct)
     {
@@ -180,9 +199,24 @@ public sealed class ImageCommand
 
         using HttpClientHandler handler = new();
 
+        // The cache's certificate may come from the site's own authority, which this server's own
+        // list of authorities need not include. The installer was handed that authority and keeps
+        // its certificate beside the compose file — so loading from the server itself trusts it,
+        // without anyone touching the server's trust store or switching the check off.
+
+        string authorityPath = Path.Combine(Directory, "tls-ca.crt");
+        string? authority = Kind == ImageCommandKind.Load && File.Exists(authorityPath)
+            ? await File.ReadAllTextAsync(authorityPath, ct)
+            : null;
+
         if (SkipTlsVerify)
         {
             handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        }
+        else if (authority is not null)
+        {
+            handler.ServerCertificateCustomValidationCallback = (_, served, chain, complaints) =>
+                ProvidedCertificate.Accepts(complaints, served, SentAlong(chain), authority);
         }
 
         using HttpClient http = new(handler) { Timeout = Timeout.InfiniteTimeSpan };
@@ -234,7 +268,16 @@ public sealed class ImageCommand
             prompt.Warn("Not checking the cache's certificate. The push password is sent to whatever answers at that address.");
         }
 
-        RegistryClient cache = new(http, _ => target.Login);
+        RegistryClient cache = new(http, _ => target.Login)
+        {
+            UntrustedCertificateAdvice = authority is null
+                ? "If it is from your own authority, give that authority's certificate to the installer "
+                  + $"(entkube-install --non-interactive --directory {Directory} --tls-ca <file>) and load again, "
+                  + "or add it to this machine's trusted certificates. --skip-tls-verify skips the check, and "
+                  + "sends the push password to whatever answers at that address."
+                : $"The authority installed with EntKube ({authorityPath}) does not vouch for it either. "
+                  + "If the certificate was renewed under a new authority, run the installer again with --tls-ca.",
+        };
         ImageBundleReport loaded = await bundle.LoadAsync(cache, target.Url, prompt.Info, ct);
 
         prompt.Blank();

@@ -22,7 +22,11 @@ Whichever installer you use, have these ready:
 | **A server with Docker Engine and Docker Compose v2** | This is what the management plane runs on. Either form of Compose v2 is fine — the `docker compose` CLI plugin or the standalone `docker-compose` binary. The installer checks and stops if neither is there. |
 | **SSH access to it** (GUI only) | A username and either a private key or a password. If that user is not root and not in the `docker` group, you also need its `sudo` password. |
 | **A DNS record already pointing at the server** | Only for the HTTPS option. Let's Encrypt validates over HTTP on port 80 *before* issuing, so a record added afterwards is too late for the first attempt. |
-| **Ports 80 and 443 reachable from the internet** | Same reason. Choose the local-port option instead if the server is not public. |
+| **Ports 80 and 443 reachable from the internet** | Same reason. If the server is not public, either bring [your own certificate](#your-own-certificate) or choose the local-port option. |
+
+A server with **no internet access at all** needs three more things carried to it: a certificate
+from your own authority, the container images, and the console installer itself. That is its own
+procedure — see [Installing without internet access](#installing-without-internet-access).
 
 You do **not** need to prepare a database, object storage, or any secrets. The installer generates
 what it needs.
@@ -167,6 +171,10 @@ up over SFTP, which does not run through sudo.
 
 ### What the GUI does not do
 
+It does not ask about the certificate, the image cache, or installing from a folder of images. An
+install that already has its own certificate or an image cache keeps them when re-run from the GUI,
+but setting them up — and any install without internet access — is done with the console installer.
+
 It does not upload a copy of the console installer and run it. That would mean a ~76 MB transfer per
 install and two architectures' worth of binaries carried inside the GUI to cover a decision it cannot
 make in advance. Instead it runs the same install logic locally against an SSH connection, sending
@@ -220,9 +228,11 @@ available and getting a binary onto the server first is the friction worth remov
 | Question | Default | Notes |
 | --- | --- | --- |
 | Public domain, or a local port | public domain | The public path runs Caddy on 80/443 with automatic Let's Encrypt. The local path publishes the app's own port with no TLS — evaluation only. |
-| Domain and ACME email | — | Required for the public path. DNS must already resolve to this host before Let's Encrypt will issue. |
+| Domain | — | Required for the public path. |
+| Where the certificate comes from | Let's Encrypt | Or a certificate you supply. Let's Encrypt asks for an account email, and needs DNS to resolve to this host already. See [Your own certificate](#your-own-certificate). |
 | Database | bundled PostgreSQL 17 | Or an external Postgres you supply a connection string for, or SQLite for evaluation. |
 | Telemetry storage | local disk | Or the bundled MinIO, or an S3 bucket. See below. |
+| Image cache | none | A registry on this server that clusters pull their images through. Public path only. See [The image cache](#the-image-cache). |
 | Retention | 14 days | Sealed telemetry segments older than this are dropped. |
 | Registry | `entit.azurecr.io`, anonymous | Public, so the common case needs nothing. |
 | Seeded admin email | none | Granted Admin on every startup. The way back in if the last admin account is lost. |
@@ -363,6 +373,8 @@ and tells you how to clean up deliberately when you are ready.
 | | |
 | --- | --- |
 | `docker-compose.yml`, `Caddyfile` | **Replaced** with generated ones. The previous versions are kept as timestamped `.bak` files. |
+| `tls.crt`, `tls.key`, `tls-ca.crt` | Written only when you hand in new files. A run that names none keeps the ones installed. |
+| `image-cache.json`, `image-cache.htpasswd` | **Replaced**, from the passwords in `.env`, which are never regenerated. |
 | `.env` | **Merged.** Settings the installer does not manage — an OIDC block, anything you added — are carried through verbatim. |
 | `VAULT__ROOTKEY`, `POSTGRES_PASSWORD`, `MINIO_ROOT_*` | Reused exactly as found, never regenerated. |
 | Named volumes | Untouched. Your data stays where it is. |
@@ -449,6 +461,206 @@ Run `entkube-install --help` for the full flag list.
 
 ---
 
+## Your own certificate
+
+Let's Encrypt has to reach the server from the internet before it issues anything. A server it
+cannot reach never gets a certificate and never answers on HTTPS. For that server, hand the
+installer a certificate from your own authority instead:
+
+```bash
+entkube-install --directory /opt/entkube \
+  --domain entkube.example.com \
+  --tls-cert site.crt --tls-key site.key --tls-ca authority.crt
+```
+
+Naming the files is enough; it implies `--tls provided`, and no Let's Encrypt email is asked for.
+The interactive wizard asks the same thing as a question.
+
+| File | What it is |
+| --- | --- |
+| `--tls-cert` | The server's certificate in PEM, followed by any intermediates. |
+| `--tls-key` | Its private key in PEM, **without a passphrase** — Caddy starts unattended. Installed readable only by the account that runs the deployment. |
+| `--tls-ca` | Optional. The certificate of the authority that issued yours. Public, not a key. See [Clusters have to trust your authority](#clusters-have-to-trust-your-authority). |
+
+**One certificate covers every hostname the server answers to.** With an image cache that is two
+names — the main domain and the cache's — so the certificate must list both, or be a wildcard for
+their domain. There is no option for a certificate per hostname.
+
+The certificate is checked before anything is written. The installer stops, with the old
+configuration still in place, when it is:
+
+- expired, or not valid yet;
+- missing one of the hostnames;
+- paired with a key that is not its own, or with a passphrase-protected key;
+- accompanied by an authority certificate that did not issue it.
+
+**Renewing** is running the installer again with the new files. Caddy is restarted only when the
+certificate actually changed. **Running it again without the files** keeps the certificate that is
+installed — the choice is recorded in `.env` as `TLS_MODE=provided`, so a later run does not fall
+back to Let's Encrypt. `--tls letsencrypt` switches back deliberately.
+
+Adding an image cache later adds a hostname. The installed certificate is checked against it, and
+the run is refused before anything changes if the certificate does not cover it.
+
+---
+
+## The image cache
+
+The installer can run a small registry beside EntKube. Each cluster's Harbor is then pointed at it,
+and every cluster pulls its public images through this one place instead of from the internet.
+
+```bash
+entkube-install --directory /opt/entkube \
+  --domain entkube.example.com \
+  --image-cache pull-through --image-cache-domain images.example.com
+```
+
+| Mode | What it does |
+| --- | --- |
+| `pull-through` | The first request for an image fetches it from its real home and keeps a copy. Fetches from Docker Hub, `ghcr.io`, `quay.io` and `registry.k8s.io`. |
+| `offline` | Serves only what has been loaded into it. For a site with no internet access. |
+
+It needs:
+
+- **The HTTPS option.** Clusters do not pull from a registry over plain HTTP.
+- **A hostname of its own**, with its own DNS record pointing at this server. A registry has to
+  answer at the root of a hostname, and so does the app.
+- **A certificate that covers that hostname** — automatic with Let's Encrypt, and one more name on
+  the certificate if you bring your own.
+
+Two accounts are generated and kept in `.env`. They are never regenerated on a re-run.
+
+| Account | Can | Used by |
+| --- | --- | --- |
+| `entkube-pull` | read | Clusters. EntKube hands it to each Harbor it connects. |
+| `entkube-push` | read and write | `entkube-install images load`. Never give it to a cluster. |
+
+Images are stored in the `image-cache-data` volume and filed under the registry they came from, so
+`nginx:1.27` is `docker.io/library/nginx:1.27` inside the cache.
+
+### Connecting a cluster
+
+In EntKube, open the tenant's **Registry** page, pick the cluster's Harbor, go to its **Registries**
+tab and press **Connect** on the *EntKube image cache* card. That adds a registry endpoint for the cache and one proxy project,
+`cache`. From then on the cluster pulls an image by its full name behind that project:
+
+```
+harbor.example.com/cache/docker.io/library/nginx:1.27
+```
+
+Nothing rewrites image references for you. Workloads and Helm values have to name the image this
+way to go through the cache.
+
+### Clusters have to trust your authority
+
+A certificate from your own authority is one a cluster's Harbor has never heard of. It checks the
+cache's certificate before pulling, cannot tell who vouches for it, and refuses the endpoint — Harbor
+reports only *"the registry is unhealthy"*.
+
+So hand the installer the authority's certificate with `--tls-ca`. If your `--tls-cert` file already
+ends with its issuer (a "full chain" file), that is used and no extra flag is needed. It can also be
+added later on its own:
+
+```bash
+entkube-install --non-interactive --directory /opt/entkube --tls-ca authority.crt
+```
+
+With an authority in place, **Connect takes two presses with an apply between them**:
+
+1. **Connect** stores the authority's certificate for that Harbor and tells Harbor's chart to read
+   it. Nothing is created in Harbor yet.
+2. **Apply the Harbor component** on the cluster's Components page. Harbor reads its authorities
+   when it starts, so this restarts its core, jobservice and registry pods.
+3. **Connect** again creates the endpoint and the `cache` project — with certificate checking on.
+
+The card says which step it is at. Renewing the authority is the same three steps again, per Harbor.
+
+A Harbor whose chart already names a secret of its own in `caBundleSecretName` is left alone. Harbor
+reads its extra authorities from one secret only, so add the authority's certificate to the `ca.crt`
+entry of yours, apply Harbor, and connect.
+
+A certificate from an authority every machine already trusts — Let's Encrypt included — needs none
+of this, and Connect finishes in one press.
+
+---
+
+## Installing without internet access
+
+Three things have to be carried to the server: the console installer, a certificate from your own
+authority, and the container images. The images come in one folder, made on a machine that does
+have internet access.
+
+### 1. On a machine with internet access
+
+```bash
+entkube-install images save --installer --images cluster-images.txt \
+  --platform linux/amd64 --output bundle
+```
+
+| Flag | What it adds to the folder |
+| --- | --- |
+| `--installer` | The images EntKube itself runs as: the app, PostgreSQL, Caddy and the image cache. `--registry` and `--image-tag` choose which EntKube, as they do for an install. |
+| `--images <file>` | Images for your clusters: a text file with one image per line. Blank lines and `#` notes are allowed. |
+| `--platform` | Keep only the builds for these kinds of machine. Without it every build is saved, which is several times larger. |
+
+Docker is not needed on this machine. A private registry is signed in to with whatever
+`docker login` has stored there. The save can be run again: a piece already in the folder is not
+fetched twice, so an interrupted save picks up where it stopped, and every piece is checked against
+its fingerprint as it arrives.
+
+An image asked for by exact fingerprint (`name@sha256:…`) is always saved for every kind of machine,
+whatever `--platform` says — narrowing it would change the fingerprint.
+
+### 2. Carry it over
+
+The whole `bundle` folder, the `entkube-install` binary for the server's architecture, and the
+certificate files.
+
+### 3. On the server
+
+```bash
+entkube-install --directory /opt/entkube \
+  --domain entkube.example.com \
+  --tls-cert site.crt --tls-key site.key --tls-ca authority.crt \
+  --image-cache offline --image-cache-domain images.example.com \
+  --image-bundle bundle
+
+entkube-install images load --bundle bundle --directory /opt/entkube
+```
+
+The first command installs EntKube. `--image-bundle` makes it hand the images to Docker from the
+folder instead of pulling them, choosing the build that matches the server. The second puts every
+image in the folder into the image cache — EntKube's own as well as your clusters' — signing in
+with the push account from `.env`.
+
+`images load` talks to the cache over HTTPS at its own hostname, and checks its certificate. It
+trusts the authority you gave the installer (kept as `tls-ca.crt` in the install directory), so on
+the server itself nothing more is needed, even when the server's own list of authorities does not
+include yours. The hostname is still checked. Without an installed authority it says so and stops:
+give the installer one with `--tls-ca`, add the authority to that machine's trusted certificates,
+or pass `--skip-tls-verify` — which sends the push password to whatever answers at that address, so
+only on a network you trust. `--cache-url` reaches the cache by another address.
+
+### What to expect afterwards
+
+- **Nothing is pulled, now or later.** The choice is recorded as `IMAGE_SOURCE=bundle`. Running the
+  installer again without the folder uses the images already on the server.
+  `--image-source registry` goes back to pulling.
+- **A missing image stops the install before anything is written.** Every image the install needs
+  has to be in the folder or already on the server. If one is in neither, the installer names it and
+  prints the `images save` command that fetches it.
+- **An upgrade** is a new save with the new `--image-tag`, carried over, and the same install
+  command with that tag.
+- **More cluster images** are another `images save --images` and `images load`. Loading is safe to
+  repeat: only what the cache lacks is sent.
+- **The folder is only loaded on the server itself.** It cannot be fed to a server over SSH, so this
+  is the console installer's job, not the GUI's.
+
+⚠️ **Bundled MinIO cannot be installed this way.** Its images are no longer published on Docker Hub,
+so `--installer` leaves them out. Use local disk or an external S3 bucket for telemetry storage.
+
+---
+
 ## Telemetry storage
 
 EntKube's own logs, traces and RUM are indexed into segments that are sealed and moved to object
@@ -459,7 +671,7 @@ the vault rather than in a file on the host.
 | Choice | What it is |
 | --- | --- |
 | Local disk | Under the app's data volume. Works immediately, single node, bounded by this host's disk. |
-| Bundled MinIO | Self-hosted object storage on this same host, with the bucket created for you. Better than local disk, still one machine. |
+| Bundled MinIO | Self-hosted object storage on this same host, with the bucket created for you. Better than local disk, still one machine. ⚠️ The `minio/minio` and `minio/mc` images it uses are no longer published on Docker Hub, so on a server that does not already hold them the pull fails. |
 | External S3 | An existing bucket. Credentials land in `.env` in clear text — a StorageLink keeps them in the vault instead. |
 
 Switching later loses nothing: sealed segments already written stay where they are.
@@ -509,7 +721,9 @@ scripts/release.sh web --registry <yours> --push   # both, to your own registry
 | --- | --- |
 | `docker` present and the daemon reachable | A stopped daemon otherwise surfaces as a permission error. |
 | Docker **Compose v2**, in either form | Compose v2 ships both as a `docker compose` CLI plugin and as a standalone `docker-compose` binary; both are v2 and both work, and whichever is found is used for every command. Only v1 is refused — it differs in profile handling and `depends_on` conditions that the generated file relies on, so it would produce a subtly different deployment rather than an obviously broken one. |
-| Install directory writable | Every later step writes there. |
+| Install directory writable | Every later step writes there. It is created first: commands run from inside it. |
+| Your own certificate, when there is one | Dates, hostnames, key and authority, as listed under [Your own certificate](#your-own-certificate). A wrong one otherwise starts fine and is found out by a browser warning, or by a cluster that cannot pull. |
+| Every image is within reach, when installing from a folder | In the folder or already on the server. Nothing can be fetched later. |
 | Ports free | A warning, not an error — the usual cause is this same deployment already running. A distribution's nginx on 80 otherwise surfaces minutes later as a failed ACME order. |
 | `docker compose config` | Catches a bad interpolation in five seconds instead of after a several-hundred-megabyte pull. |
 

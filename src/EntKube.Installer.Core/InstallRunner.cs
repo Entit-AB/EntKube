@@ -383,6 +383,12 @@ public sealed class InstallRunner(IExecutor executor, IInstallLog log)
         return $"Check that the target can reach {a.Registry}, and that the tag '{a.ImageTag}' exists.";
     }
 
+    /// <summary>How long to leave between two tries at the address. Shortened only by tests.</summary>
+    internal TimeSpan ProbePause { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long to keep trying. Left unset, it depends on the kind of install. Set only by tests.</summary>
+    internal TimeSpan? ProbeBudget { get; init; }
+
     /// <summary>
     /// Waits for the app to answer, and reports what it found either way.
     ///
@@ -394,35 +400,56 @@ public sealed class InstallRunner(IExecutor executor, IInstallLog log)
     /// </summary>
     public bool WaitForHttp(Answers a, CancellationToken cancellation = default)
     {
-        TimeSpan budget = a.Exposure == Exposure.PublicTls ? TimeSpan.FromMinutes(3) : TimeSpan.FromMinutes(2);
-        DateTime deadline = DateTime.UtcNow + budget;
+        TimeSpan budget = ProbeBudget
+            ?? (a.Exposure == Exposure.PublicTls ? TimeSpan.FromMinutes(3) : TimeSpan.FromMinutes(2));
 
-        while (DateTime.UtcNow < deadline && !cancellation.IsCancellationRequested)
+        System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+        int? notYet = null;
+
+        while (waited.Elapsed < budget && !cancellation.IsCancellationRequested)
         {
             int? status = _executor.ProbeHttp(a.PublicUrl);
 
-            if (status is > 0)
+            // Caddy is up within a second of being started; the app behind it first brings its
+            // database up to date. Until it has, Caddy answers on its behalf with one of these:
+            // "I am here, what I pass requests on to is not." That is an answer from the address
+            // but not from EntKube, so it is remembered and waited out.
+
+            if (status is 502 or 503 or 504)
             {
-                // Any HTTP answer at all means the app is up and routing. The sign-in redirect is
-                // the expected one, so a 200 is not required — only that something replied.
+                notYet = status;
+            }
+            else if (status is > 0)
+            {
+                // Any other HTTP answer means the app is up and routing. The sign-in redirect is
+                // the expected one, so a 200 is not required — only that the app itself replied.
                 _log.Step("HTTP", $"{status} from {a.PublicUrl}");
                 return true;
             }
 
-            if (cancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)))
+            if (cancellation.WaitHandle.WaitOne(ProbePause))
             {
                 break;
             }
         }
 
-        _log.Warn($"No answer from {a.PublicUrl} after {budget.TotalMinutes:0} minutes.");
-
-        ExecResult ps = _docker.PsDetailed();
-
-        foreach (string line in ps.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        if (notYet is not null)
         {
-            _log.Detail("  " + line.Replace('\t', ' '));
+            // Something answered all along, so the address, the ports and the certificate are
+            // fine. What never came up is the app, and its own log is where the reason is.
+
+            _log.Warn($"{a.PublicUrl} answers, but only with {notYet}: the app behind it has not come up "
+                + $"after {Waited(budget)}.");
+
+            ReportContainers();
+            _log.Detail("It may still be starting. See what it is doing with:  docker compose logs entkube");
+
+            return false;
         }
+
+        _log.Warn($"No answer from {a.PublicUrl} after {Waited(budget)}.");
+
+        ReportContainers();
 
         _log.Detail(a.Exposure == Exposure.PublicTls && a.Certificate == Certificate.Provided
             ? $"Check that {a.Domain} resolves to this host from where the installer runs, and what "
@@ -435,6 +462,20 @@ public sealed class InstallRunner(IExecutor executor, IInstallLog log)
 
         return false;
     }
+
+    /// <summary>Shows what each container is doing, for an operator working out why nothing answered.</summary>
+    private void ReportContainers()
+    {
+        ExecResult ps = _docker.PsDetailed();
+
+        foreach (string line in ps.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            _log.Detail("  " + line.Replace('\t', ' '));
+        }
+    }
+
+    private static string Waited(TimeSpan budget) =>
+        budget.TotalMinutes >= 1 ? $"{budget.TotalMinutes:0} minutes" : $"{budget.TotalSeconds:0.#} seconds";
 
     private static string PathName(string path) => path[(path.LastIndexOf('/') + 1)..];
 }

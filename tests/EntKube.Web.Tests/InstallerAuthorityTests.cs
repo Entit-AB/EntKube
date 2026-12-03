@@ -1,3 +1,5 @@
+using System.Net.Security;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using EntKube.Installer;
@@ -355,5 +357,98 @@ public class InstallerAuthorityTests : IDisposable
             "--tls-ca", Path.Combine(_dir, "nowhere.crt")));
 
         Assert.Contains("nowhere.crt", refused.Message);
+    }
+
+    // ── Loading images into the cache from the server itself ─────────────────────────────────────
+    //
+    // `images load` talks to the cache over HTTPS at its own hostname. On the server that was just
+    // installed, the cache's certificate comes from the site's authority — and the server's own
+    // list of trusted authorities may well not have it. The installer was handed that authority a
+    // moment ago, so the loader trusts it too. But only it, and only for who vouches: a certificate
+    // for some other hostname is refused as it always was.
+
+    private static X509Certificate2 Served((string Cert, string Key) issued) =>
+        X509Certificate2.CreateFromPem(issued.Cert);
+
+    [Fact]
+    public void The_loader_accepts_a_cache_certificate_from_the_authority_that_was_installed()
+    {
+        using X509Certificate2 served = Served(_site.Issue(Names));
+
+        bool accepted = ProvidedCertificate.Accepts(
+            SslPolicyErrors.RemoteCertificateChainErrors, served, sentAlong: null, _site.Pem);
+
+        Assert.True(accepted);
+    }
+
+    [Fact]
+    public void The_loader_refuses_a_certificate_from_any_other_authority()
+    {
+        using Authority stranger = new("Someone Else");
+        using X509Certificate2 served = Served(stranger.Issue(Names));
+
+        bool accepted = ProvidedCertificate.Accepts(
+            SslPolicyErrors.RemoteCertificateChainErrors, served, sentAlong: null, _site.Pem);
+
+        Assert.False(accepted);
+    }
+
+    [Fact]
+    public void The_loader_refuses_the_right_authority_on_the_wrong_hostname()
+    {
+        using X509Certificate2 served = Served(_site.Issue("somewhere-else.example.com"));
+
+        bool accepted = ProvidedCertificate.Accepts(
+            SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch,
+            served, sentAlong: null, _site.Pem);
+
+        Assert.False(accepted);
+    }
+
+    [Fact]
+    public void Without_an_installed_authority_an_unknown_certificate_stays_refused()
+    {
+        using X509Certificate2 served = Served(_site.Issue(Names));
+
+        Assert.False(ProvidedCertificate.Accepts(
+            SslPolicyErrors.RemoteCertificateChainErrors, served, sentAlong: null, authorityPem: null));
+    }
+
+    [Fact]
+    public void A_certificate_this_machine_already_trusts_needs_no_authority()
+    {
+        using X509Certificate2 served = Served(_site.Issue(Names));
+
+        Assert.True(ProvidedCertificate.Accepts(SslPolicyErrors.None, served, sentAlong: null, authorityPem: null));
+    }
+
+    [Fact]
+    public async Task A_certificate_nobody_vouches_for_is_named_as_the_problem_with_the_way_out()
+    {
+        // What .NET says when it will not accept a certificate is "The SSL connection could not be
+        // established, see inner exception" — which sends nobody anywhere.
+
+        using HttpClient http = new(new Untrusting());
+        RegistryClient cache = new(http)
+        {
+            UntrustedCertificateAdvice = "Pass --skip-tls-verify on a network you trust.",
+        };
+
+        InstallAbortedException refused = await Assert.ThrowsAsync<InstallAbortedException>(() =>
+            cache.HasBlobAsync(new Uri("https://images.example.com"), "docker.io/library/nginx", "sha256:abc", default));
+
+        Assert.Contains("images.example.com", refused.Message);
+        Assert.Contains("certificate", refused.Message);
+        Assert.Contains("does not trust", refused.Message);
+        Assert.Contains("Pass --skip-tls-verify on a network you trust.", refused.Message);
+        Assert.DoesNotContain("see inner exception", refused.Message);
+    }
+
+    private sealed class Untrusting : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            throw new HttpRequestException(
+                "The SSL connection could not be established, see inner exception.",
+                new AuthenticationException("The remote certificate is invalid because of errors in the certificate chain: PartialChain"));
     }
 }
