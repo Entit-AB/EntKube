@@ -187,7 +187,7 @@ mkdir entkube-ha && cd entkube-ha
 cp .../docs/examples/docker-compose.two-instances.yml docker-compose.yml
 cp .../docs/examples/Caddyfile.two-instances            Caddyfile
 cp .../docs/examples/env.two-instances.example          .env
-$EDITOR .env          # DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, VAULT__ROOTKEY, MINIO_ROOT_PASSWORD
+$EDITOR .env          # DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, VAULT__ROOTKEY, OBJECT_STORE_SECRET_KEY
 ```
 
 Generate the vault root key **once for the installation**, not once per container:
@@ -199,7 +199,7 @@ openssl rand -base64 32
 Then bring it up in two steps, worker first:
 
 ```bash
-docker compose up -d postgres redis minio minio-init entkube-worker
+docker compose up -d postgres redis seaweedfs seaweedfs-init entkube-worker
 docker compose logs -f entkube-worker      # wait for "Application started"
 docker compose up -d
 ```

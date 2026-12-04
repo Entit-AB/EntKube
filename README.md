@@ -88,7 +88,7 @@ The app launches at `https://localhost:7136` (see `src/EntKube.Web/Properties/la
 ```
 EntKube/
 ├── EntKube.slnx              # Solution file
-├── docker-compose.yml        # Production stack (Caddy + Postgres + app, optional MinIO)
+├── docker-compose.yml        # Production stack (Caddy + Postgres + app, optional SeaweedFS)
 ├── .env.example              # Copy to .env and fill in
 ├── src/
 │   ├── EntKube.Web/          # Server-side Blazor host, Identity, data layer, services
@@ -257,11 +257,11 @@ The native telemetry engine stores logs and traces as sealed segments in object 
 | Setting | Description |
 |---|---|
 | `Telemetry__StorageLinkId` | **Primary/production.** GUID of a registered StorageLink (AWS S3 / Cleura S3 / MinIO) whose credentials live in the vault. |
-| `Telemetry__ObjectStorage__Endpoint` / `__Bucket` / `__Region` / `__AccessKey` / `__SecretKey` / `__ForcePathStyle` | **Simple/dev alternative.** Flat S3/MinIO config used when no StorageLink is set. |
+| `Telemetry__ObjectStorage__Endpoint` / `__Bucket` / `__Region` / `__AccessKey` / `__SecretKey` / `__ForcePathStyle` | **Simple/dev alternative.** Flat S3 config used when no StorageLink is set. |
 
 If neither is configured, sealed segments live on local disk under `Telemetry__DataPath` (**single-node only**).
 
-The repo bundles an optional MinIO for local/dev object storage, started with the `objectstore` profile:
+The repo bundles an optional SeaweedFS for local/dev object storage, started with the `objectstore` profile:
 
 ```bash
 docker compose --profile objectstore up -d
@@ -269,8 +269,8 @@ docker compose --profile objectstore up -d
 
 | Variable | Default | Description |
 |---|---|---|
-| `MINIO_ROOT_USER` | `entkube` | Root user for the bundled MinIO. |
-| `MINIO_ROOT_PASSWORD` | `changeme-minio` | Root password for the bundled MinIO. |
+| `OBJECT_STORE_ACCESS_KEY` | `entkube` | The one S3 access key the bundled SeaweedFS accepts. |
+| `OBJECT_STORE_SECRET_KEY` | `changeme-objectstore` | Its secret key. Change it before starting. |
 | `TELEMETRY_BUCKET` | `entkube-telemetry` | Bucket created for sealed segments. |
 
 ### Email / SMTP (optional)

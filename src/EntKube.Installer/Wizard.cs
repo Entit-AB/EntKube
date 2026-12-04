@@ -90,7 +90,9 @@ public sealed partial class Wizard(
         AskVaultKey(answers);
         AskTelemetry(answers);
         AskImage(answers);
+        AskImageCache(answers);
         AskAdmin(answers);
+        CheckCertificate(answers);
 
         return answers;
     }
@@ -104,10 +106,9 @@ public sealed partial class Wizard(
         string mode = _prompt.Choice(
             "Serve over HTTPS on a public domain, or on a local port?",
             [
-                new Prompt.Option("tls", "Public domain with automatic HTTPS",
-                    "Caddy binds 80 and 443 and gets a Let's Encrypt certificate on first start. "
-                    + "Needs a DNS record already pointing at this host and both ports reachable "
-                    + "from the internet."),
+                new Prompt.Option("tls", "A domain name with HTTPS",
+                    "Caddy binds 80 and 443 and serves a certificate — from Let's Encrypt, or one "
+                    + "you supply. Needs a DNS record already pointing at this host."),
                 new Prompt.Option("local", "Local port, no TLS",
                     "Publishes the app's own port with no reverse proxy. For evaluation, or behind "
                     + "a proxy you already run. Do not expose this to the internet — sessions and "
@@ -141,17 +142,158 @@ public sealed partial class Wizard(
             "Public domain for this server",
             @default: _existing.Get("DOMAIN") ?? _detected.Domain,
             note: "The name operators and clusters will use. A DNS A/AAAA record for it must already "
-                + "resolve to this host — Let's Encrypt validates over HTTP on port 80, and issuance "
-                + "fails if it does not.",
+                + "resolve to this host.",
             validate: v => DomainPattern().IsMatch(v)
                 ? null
                 : "That does not look like a hostname. Enter something like entkube.example.com.");
 
-        a.AcmeEmail = _prompt.Text(
-            "Email for the Let's Encrypt account",
-            @default: _existing.Get("ACME_EMAIL") ?? _detected.AcmeEmail,
-            note: "Used for the ACME registration and expiry warnings. Not shown to users.",
-            validate: v => v.Contains('@') && v.Length > 3 ? null : "Enter an email address.");
+        AskCertificate(a);
+    }
+
+    /// <summary>
+    /// Asks where the HTTPS certificate comes from: Let's Encrypt, or the site itself.
+    ///
+    /// Let's Encrypt is the default because it needs nothing from the operator. It does need to
+    /// reach this server from the internet, though, so a site with no way out has to bring a
+    /// certificate from its own authority instead.
+    /// </summary>
+    private void AskCertificate(Answers a)
+    {
+        // A flag decides; naming certificate files is itself a way of deciding. Otherwise whatever
+        // the last run recorded stands, so a site that brought its own certificate is not quietly
+        // moved back to an authority it cannot reach.
+        bool filesNamed = _options.CertificateFile is not null || _options.CertificateKeyFile is not null
+            || _options.CertificateAuthorityFile is not null;
+        bool alreadyProvided = _existing.Get("TLS_MODE") == "provided";
+
+        string source = _prompt.Choice(
+            "Where does the HTTPS certificate come from?",
+            [
+                new Prompt.Option("letsencrypt", "Let's Encrypt, automatically",
+                    "Caddy orders and renews it. Needs this server to be reachable from the internet "
+                    + "on ports 80 and 443."),
+                new Prompt.Option("provided", "Your own certificate",
+                    "You supply a certificate and key from your own authority. The choice for a site "
+                    + "with no internet access. Renewing it is re-running this installer with the new files."),
+            ],
+            @default: _options.Certificate switch
+            {
+                Certificate.LetsEncrypt => "letsencrypt",
+                Certificate.Provided => "provided",
+                _ => filesNamed || alreadyProvided ? "provided" : "letsencrypt",
+            });
+
+        if (source == "letsencrypt")
+        {
+            a.Certificate = Certificate.LetsEncrypt;
+            a.AcmeEmail = _prompt.Text(
+                "Email for the Let's Encrypt account",
+                @default: _existing.Get("ACME_EMAIL") ?? _detected.AcmeEmail,
+                note: "Used for the ACME registration and expiry warnings. Not shown to users.",
+                validate: v => v.Contains('@') && v.Length > 3 ? null : "Enter an email address.");
+            return;
+        }
+
+        a.Certificate = Certificate.Provided;
+
+        // The authority behind the certificate, when the site hands that over too. It is asked
+        // for on its own because it can be added on its own: a site that installed without one
+        // and later connects a cluster's registry to the image cache needs only this.
+        a.CertificateAuthorityInstalled = alreadyProvided && _existing.Get("TLS_CA_FINGERPRINT") is not null;
+
+        string? authorityFile = _prompt.OptionalText(
+            a.CertificateAuthorityInstalled
+                ? "Certificate of the authority that issued it (PEM), or blank to keep the one installed"
+                : "Certificate of the authority that issued it (PEM), or blank for none",
+            @default: _options.CertificateAuthorityFile,
+            note: "Public, not a key. EntKube hands it to cluster registries so they trust the image "
+                + "cache. Not needed when the certificate file already ends with it, or comes from an "
+                + "authority every machine already trusts.");
+
+        if (authorityFile is not null)
+        {
+            if (!File.Exists(authorityFile))
+            {
+                throw new InstallAbortedException($"There is no authority certificate file at {authorityFile}.");
+            }
+
+            a.CertificateAuthorityPem = File.ReadAllText(authorityFile);
+        }
+
+        // An install that already has a certificate may keep it: leaving the question blank means
+        // "the one that is there". A first install has nothing to keep, so there it must be answered.
+        string? certificateFile = alreadyProvided
+            ? _prompt.OptionalText(
+                "Certificate file (PEM), or blank to keep the one installed",
+                @default: _options.CertificateFile,
+                note: "The server's certificate first, then any intermediates. It must cover every "
+                    + "hostname this server answers to — including the image cache's, if you run one.")
+            : _prompt.Text(
+                "Certificate file (PEM)",
+                @default: _options.CertificateFile,
+                note: "The server's certificate first, then any intermediates. It must cover every "
+                    + "hostname this server answers to — including the image cache's, if you run one.",
+                validate: v => File.Exists(v) ? null : "There is no file at that path.");
+
+        if (certificateFile is null)
+        {
+            if (_options.CertificateKeyFile is not null)
+            {
+                throw new InstallAbortedException("--tls-key was given without --tls-cert. A key is only used with its certificate.");
+            }
+
+            return;
+        }
+
+        if (!_prompt.Interactive && _options.CertificateKeyFile is null)
+        {
+            throw new InstallAbortedException("--tls-cert needs --tls-key: the private key that goes with the certificate.");
+        }
+
+        string keyFile = _prompt.Text(
+            "Private key file (PEM, no passphrase)",
+            @default: _options.CertificateKeyFile,
+            note: "Installed readable only by the account that runs the deployment.",
+            validate: v => File.Exists(v) ? null : "There is no file at that path.");
+
+        if (!File.Exists(certificateFile))
+        {
+            throw new InstallAbortedException($"There is no certificate file at {certificateFile}.");
+        }
+
+        a.CertificatePem = File.ReadAllText(certificateFile);
+        a.CertificateKeyPem = File.ReadAllText(keyFile);
+
+        // A certificate file that ends with its authority has already answered the question.
+        a.CertificateAuthorityPem ??= ProvidedCertificate.AuthorityFrom(a.CertificatePem);
+    }
+
+    /// <summary>
+    /// Checks a certificate that was just handed in against every name the answers gave this
+    /// server. Done once all the questions are answered, because the image cache's hostname is
+    /// asked for after the certificate is — and before anything is confirmed or written.
+    /// </summary>
+    private static void CheckCertificate(Answers a)
+    {
+        if (a.Certificate != Certificate.Provided || a.CertificatePem is null)
+        {
+            return;
+        }
+
+        List<string> hostnames = [a.Domain!];
+
+        if (a.ImageCache != ImageCache.None)
+        {
+            hostnames.Add(a.ImageCacheDomain!);
+        }
+
+        string? problem = ProvidedCertificate.Problem(
+            a.CertificatePem, a.CertificateKeyPem, hostnames, DateTimeOffset.UtcNow);
+
+        if (problem is not null)
+        {
+            throw new InstallAbortedException(problem);
+        }
     }
 
     // ── Where state lives ────────────────────────────────────────────────────────────────────────
@@ -249,22 +391,46 @@ public sealed partial class Wizard(
 
         string existingDefault = _existing.Get("TELEMETRY_STORAGE") ?? DetectedTelemetry() ?? "disk";
 
+        // MinIO's publisher withdrew its images, so it cannot be installed anywhere new: the pull
+        // would fail with nothing wrong on the operator's side. A server that already runs it has
+        // the image on its own disk and its telemetry inside it, and may go on as it is.
+        bool runsMinio = existingDefault == "minio";
+
+        if (_options.TelemetryStorage == TelemetryStorage.BundledMinio && !runsMinio)
+        {
+            throw new InstallAbortedException(
+                "--telemetry-storage minio cannot be installed: MinIO's images are no longer published. "
+                + "Use --telemetry-storage seaweedfs for object storage on this same host.");
+        }
+
+        List<Prompt.Option> offered =
+        [
+            new Prompt.Option("disk", "Local disk",
+                "Under the app's data volume. Works immediately, single-node only, and bounded "
+                + "by this host's disk. Switchable later without losing anything."),
+            new Prompt.Option("seaweedfs", "Bundled SeaweedFS",
+                "Starts a SeaweedFS beside the app and creates the bucket. Self-hosted object "
+                + "storage on this same host — better than local disk, still one machine."),
+            new Prompt.Option("s3", "External S3-compatible bucket",
+                "An existing bucket, configured here. Credentials land in .env in clear text — "
+                + "a StorageLink in the app keeps them in the vault instead."),
+        ];
+
+        if (runsMinio)
+        {
+            offered.Insert(1, new Prompt.Option("minio", "Keep the bundled MinIO that is here",
+                "It goes on running from the image already on this server. MinIO can no longer be "
+                + "downloaded, so this is not offered to a new install. Moving to SeaweedFS starts "
+                + "with an empty bucket: sealed telemetry still in MinIO is left in its volume, unread."));
+        }
+
         string choice = _prompt.Choice(
             "Where should sealed segments go for now?",
-            [
-                new Prompt.Option("disk", "Local disk",
-                    "Under the app's data volume. Works immediately, single-node only, and bounded "
-                    + "by this host's disk. Switchable later without losing anything."),
-                new Prompt.Option("minio", "Bundled MinIO",
-                    "Starts the compose file's MinIO and creates the bucket. Self-hosted object "
-                    + "storage on this same host — better than local disk, still one machine."),
-                new Prompt.Option("s3", "External S3-compatible bucket",
-                    "An existing bucket, configured here. Credentials land in .env in clear text — "
-                    + "a StorageLink in the app keeps them in the vault instead."),
-            ],
+            offered,
             @default: _options.TelemetryStorage switch
             {
                 TelemetryStorage.LocalDisk => "disk",
+                TelemetryStorage.BundledSeaweedFs => "seaweedfs",
                 TelemetryStorage.BundledMinio => "minio",
                 TelemetryStorage.ExternalS3 => "s3",
                 _ => existingDefault,
@@ -280,6 +446,13 @@ public sealed partial class Wizard(
 
         switch (choice)
         {
+            case "seaweedfs":
+                a.TelemetryStorage = TelemetryStorage.BundledSeaweedFs;
+                a.ObjectStoreAccessKey = _existing.Get("OBJECT_STORE_ACCESS_KEY") ?? "entkube";
+                a.ObjectStoreSecretKey = _existing.Get("OBJECT_STORE_SECRET_KEY") ?? Secrets.Password();
+                a.S3Bucket = _existing.Get("TELEMETRY_BUCKET") ?? "entkube-telemetry";
+                break;
+
             case "minio":
                 a.TelemetryStorage = TelemetryStorage.BundledMinio;
                 a.MinioUser = _existing.Get("MINIO_ROOT_USER") ?? "entkube";
@@ -313,6 +486,22 @@ public sealed partial class Wizard(
         a.ImageTag = _existing.Get("IMAGE_TAG") ?? "latest";
         a.RegistryUsername = _existing.Get("REGISTRY_USERNAME");
         a.RegistryPassword = _existing.Get("REGISTRY_PASSWORD");
+
+        // Whether the images are pulled or were carried here in a folder. Not a question: a site
+        // with no internet says so by naming the folder, and stays that way on later runs until
+        // it is told it can reach a registry again.
+
+        if (_options.ImageBundle is not null && _options.ImageSource == ImageSource.Registry)
+        {
+            throw new InstallAbortedException(
+                "--image-bundle loads images from a folder, and --image-source registry pulls them. Give one or the other.");
+        }
+
+        a.ImageBundlePath = _options.ImageBundle;
+        a.ImageSource = _options.ImageSource
+            ?? (_options.ImageBundle is not null || _existing.Get("IMAGE_SOURCE") == "bundle"
+                ? ImageSource.Bundle
+                : ImageSource.Registry);
 
         // entit.azurecr.io is public, so the common case needs nothing here and is not worth a
         // question. Only offered when the operator has already moved off the default registry, or
@@ -352,6 +541,93 @@ public sealed partial class Wizard(
         }
     }
 
+    // ── Image cache ──────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Whether to run a registry beside EntKube for clusters to pull their images through, and if
+    /// so, what it is called. Asked after the image question because the cache mirrors whichever
+    /// registry was chosen there.
+    /// </summary>
+    private void AskImageCache(Answers a)
+    {
+        string wanted = _options.ImageCache switch
+        {
+            ImageCache.PullThrough => "pull-through",
+            ImageCache.Offline => "offline",
+            ImageCache.None => "none",
+            _ => _existing.Get("IMAGE_CACHE") ?? "none",
+        };
+
+        // The cache needs a certificate, and the certificate comes from Caddy. Without TLS there is
+        // nothing to offer: clusters refuse a registry over plain HTTP unless every node is
+        // reconfigured to allow it, and its passwords would cross the network in the clear.
+        if (a.Exposure != Exposure.PublicTls)
+        {
+            if (_options.ImageCache is ImageCache.PullThrough or ImageCache.Offline)
+            {
+                throw new InstallAbortedException(
+                    "--image-cache needs --expose tls. The cache is served with a certificate from Caddy, "
+                    + "and clusters do not pull from a registry over plain HTTP.");
+            }
+
+            // A leftover choice from an earlier run on a public domain. Not an error — the operator
+            // changed how the server is reached, and the cache simply goes with it.
+            a.ImageCache = ImageCache.None;
+            return;
+        }
+
+        _prompt.Section("Image cache");
+        _prompt.Guidance(
+            "EntKube can run a small registry on this server for your clusters to pull their images "
+            + "through. The first pull of an image fetches it from its real home and keeps a copy; "
+            + "every later pull, from any cluster, is served from here. This server then becomes the "
+            + "only one that needs to reach the public registries.");
+
+        string choice = _prompt.Choice(
+            "Run an image cache on this server?",
+            [
+                new Prompt.Option("none", "No cache",
+                    "Clusters pull from the internet on their own, as they do today."),
+                new Prompt.Option("pull-through", "Cache images as clusters ask for them",
+                    "Mirrors Docker Hub, ghcr.io, quay.io, registry.k8s.io and EntKube's own registry. "
+                    + "Needs a second DNS name pointing at this server, and disk for the images."),
+                new Prompt.Option("offline", "Offline: serve only what is loaded in",
+                    "For a site with no way out. Nothing is fetched; images are pushed into the cache "
+                    + "from a machine that has them."),
+            ],
+            @default: wanted);
+
+        if (choice == "none")
+        {
+            a.ImageCache = ImageCache.None;
+            return;
+        }
+
+        a.ImageCache = choice == "offline" ? ImageCache.Offline : ImageCache.PullThrough;
+
+        a.ImageCacheDomain = _prompt.Text(
+            "Hostname for the image cache",
+            @default: _existing.Get("IMAGE_CACHE_DOMAIN"),
+            note: "A name of its own, such as images.example.com — a registry cannot share a hostname "
+                + "with the app. Like the main domain, its DNS record must already point at this server.",
+            validate: v =>
+            {
+                if (!DomainPattern().IsMatch(v))
+                {
+                    return "That does not look like a hostname. Enter something like images.example.com.";
+                }
+
+                return string.Equals(v, a.Domain, StringComparison.OrdinalIgnoreCase)
+                    ? $"{v} is already the address of EntKube itself. The cache needs a different name."
+                    : null;
+            });
+
+        // Generated, never asked for, and never regenerated. The pull password is handed to
+        // clusters; a new one on a re-run would leave the cache up and every cluster locked out.
+        a.ImageCachePullPassword = _existing.Get("IMAGE_CACHE_PULL_PASSWORD") ?? Secrets.Password();
+        a.ImageCachePushPassword = _existing.Get("IMAGE_CACHE_PUSH_PASSWORD") ?? Secrets.Password();
+    }
+
     // ── Admin ────────────────────────────────────────────────────────────────────────────────────
 
     private void AskAdmin(Answers a)
@@ -389,6 +665,7 @@ public sealed partial class Wizard(
     private string? DetectedTelemetry() => _detected.TelemetryStorage switch
     {
         TelemetryStorage.BundledMinio => "minio",
+        TelemetryStorage.BundledSeaweedFs => "seaweedfs",
         TelemetryStorage.ExternalS3 => "s3",
         TelemetryStorage.LocalDisk => "disk",
         _ => null,

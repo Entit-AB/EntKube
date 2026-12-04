@@ -98,6 +98,28 @@ public sealed class Docker(IExecutor executor)
         RunCompose(["pull", .. services], TimeSpan.FromMinutes(20), onLine);
 
     /// <summary>
+    /// The kind of machine the Docker on the target runs images for, written the usual way
+    /// (linux/amd64), or nothing when it would not say.
+    /// </summary>
+    public string? Platform()
+    {
+        ExecResult asked = _executor.Run(
+            "docker", ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"], TimeSpan.FromSeconds(30));
+
+        string answer = asked.StdOut.Trim();
+
+        return asked.Ok && answer.Contains('/') ? answer : null;
+    }
+
+    /// <summary>Whether the target already holds this image, so that it need not come from anywhere.</summary>
+    public bool HasImage(string image) =>
+        _executor.Run("docker", ["image", "inspect", "--format", "{{.Id}}", image], TimeSpan.FromSeconds(30)).Ok;
+
+    /// <summary>Hands Docker an archive of images from the target's own disk.</summary>
+    public ExecResult Load(string archive, Action<string>? onLine = null) =>
+        _executor.Run("docker", ["load", "-i", archive], TimeSpan.FromMinutes(20), onLine);
+
+    /// <summary>
     /// Starts the deployment.
     ///
     /// <paramref name="removeOrphans"/> is off whenever the change drops a service. `--remove-orphans`

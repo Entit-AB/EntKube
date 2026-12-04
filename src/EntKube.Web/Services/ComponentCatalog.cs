@@ -1361,7 +1361,7 @@ public static class ComponentCatalog
                 {
                     Key = "storage-link", Label = "S3 Metrics Storage",
                     YamlPath = "mimir:storage-link-id", Type = FormFieldType.StorageLink,
-                    HelpText = "S3-compatible bucket for long-term metric (block) storage. Leave empty to use the chart's bundled MinIO (fine for testing, not for production)."
+                    HelpText = "S3-compatible bucket for long-term metric (block) storage. Leave empty and Mimir gets a small SeaweedFS of its own inside this release: one pod on one volume, with no copy anywhere else. That is enough to try Mimir out; metrics that must survive the loss of a volume belong in a bucket chosen here."
                 },
                 // Hidden secret fields — written by MimirService.WriteStorageHelmValuesAsync,
                 // injected at install time via InjectSecretsIntoValuesAsync.
@@ -1382,10 +1382,7 @@ public static class ComponentCatalog
                 # Grafana Mimir (mimir-distributed 6.x, ingest-storage architecture).
                 # The write path buffers through Kafka, so the chart's own bundled Kafka
                 # is disabled and Mimir points at the shared Apache Kafka Cluster component
-                # instead. Object storage defaults to the chart's bundled MinIO; select an
-                # S3 storage link to switch to external object storage — that flips
-                # minio.enabled to false and writes mimir.structuredConfig.common.storage
-                # (see MimirService.WriteStorageHelmValuesAsync).
+                # instead.
                 image:
                   tag: "3.1.2"
 
@@ -1393,8 +1390,38 @@ public static class ComponentCatalog
                 kafka:
                   enabled: false
 
+                # The chart's own object storage is a bundled MinIO, and MinIO's images are no
+                # longer published: on 2026-12-03 quay.io answered "no such manifest" for both
+                # tags this chart pins, so with it switched on no pod of it can start. A Mimir
+                # installed before that date still has `enabled: true` here in its own values
+                # and keeps running from the image already on its node.
                 minio:
+                  enabled: false
+
+                # What Mimir uses instead when no S3 storage link is chosen: one SeaweedFS pod
+                # inside this release, rendered from extraObjects at the end of this file.
+                # Choosing a storage link sets `enabled` to false, which removes the pod and
+                # its Service; the volume is left for whoever wants the old blocks.
+                #
+                # There is one pod on one volume and no second copy of anything. The size
+                # cannot be changed on an installed release (Kubernetes refuses to edit a
+                # StatefulSet's volume template), so choose it before installing.
+                objectStore:
                   enabled: true
+                  image: chrislusf/seaweedfs:4.54
+                  size: 20Gi
+                  storageClass: ""
+                  # Only for a Mimir that is being moved off the chart's MinIO with its blocks.
+                  # While this is true and MinIO is still on, the store runs beside MinIO and a
+                  # pod copies MinIO's buckets into it every five minutes. Mimir itself stays on
+                  # MinIO until `minio.enabled` goes false. EntKube sets and clears this from the
+                  # component's row on the cluster page.
+                  copyFromMinio: false
+                  copyImage: rclone/rclone:1.72.0
+
+                # Mimir's configuration is rendered into one object, the bucket's secret key
+                # included. The chart would make that a ConfigMap.
+                configStorageType: Secret
 
                 mimir:
                   structuredConfig:
@@ -1405,6 +1432,344 @@ public static class ComponentCatalog
                         topic: mimir-ingest
                         auto_create_topic_enabled: true
                         auto_create_topic_default_partitions: 100
+                    # The bundled store. EntKube generates its key, keeps it in the vault and
+                    # adds access_key_id / secret_access_key here at install time; the store
+                    # reads the same two values, so there is one key and it is in one place.
+                    # The endpoint is the store's Service, which is named after the release.
+                    common:
+                      storage:
+                        backend: s3
+                        s3:
+                          endpoint: mimir-objectstore:8333
+                          bucket_name: mimir
+                          insecure: true
+                    # One bucket, three stores: Mimir refuses to start unless each has a prefix.
+                    blocks_storage:
+                      storage_prefix: blocks
+                    ruler_storage:
+                      storage_prefix: ruler
+                    alertmanager_storage:
+                      storage_prefix: alertmanager
+
+                # The bundled object store. Each object is a template of its own and renders
+                # nothing unless objectStore.enabled is true and the chart's MinIO is off, or a
+                # copy out of that MinIO was asked for (objectStore.copyFromMinio).
+                #
+                # Only SeaweedFS's S3 port asks for a key. Its master, volume server and filer
+                # are bound to loopback, which is enough because they share the pod. The S3
+                # gateway's gRPC port (18333) cannot be bound separately and offers PutIdentity
+                # to anyone who reaches it, so the NetworkPolicy admits the S3 port alone, and
+                # only from this release's pods. On a CNI that does not enforce NetworkPolicy
+                # (flannel, for one) that last protection is absent.
+                #
+                # Mimir checks that its bucket exists before it writes anything, and stops if it
+                # does not. So the store's pod has a second container that creates the bucket
+                # named in the configuration above and then idles; the pod is not ready, and the
+                # Service sends it nothing, until the bucket is there.
+                extraObjects:
+                  - |
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
+                    apiVersion: v1
+                    kind: Secret
+                    metadata:
+                      name: {{ .Release.Name }}-objectstore
+                      namespace: {{ .Release.Namespace }}
+                      labels:
+                        app.kubernetes.io/name: mimir-objectstore
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                    type: Opaque
+                    stringData:
+                      access-key: {{ required "The bundled object store needs mimir.structuredConfig.common.storage.s3.access_key_id; without a key it would accept anyone." ((((((.Values.mimir).structuredConfig).common).storage).s3).access_key_id) | quote }}
+                      secret-key: {{ required "The bundled object store needs mimir.structuredConfig.common.storage.s3.secret_access_key; without a key it would accept anyone." ((((((.Values.mimir).structuredConfig).common).storage).s3).secret_access_key) | quote }}
+                    {{- end }}
+                  - |
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
+                    apiVersion: v1
+                    kind: Service
+                    metadata:
+                      name: {{ .Release.Name }}-objectstore
+                      namespace: {{ .Release.Namespace }}
+                      labels:
+                        app.kubernetes.io/name: mimir-objectstore
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                    spec:
+                      selector:
+                        app.kubernetes.io/name: mimir-objectstore
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                      ports:
+                        - name: s3
+                          port: 8333
+                          targetPort: s3
+                    {{- end }}
+                  - |
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
+                    apiVersion: networking.k8s.io/v1
+                    kind: NetworkPolicy
+                    metadata:
+                      name: {{ .Release.Name }}-objectstore
+                      namespace: {{ .Release.Namespace }}
+                      labels:
+                        app.kubernetes.io/name: mimir-objectstore
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                    spec:
+                      podSelector:
+                        matchLabels:
+                          app.kubernetes.io/name: mimir-objectstore
+                          app.kubernetes.io/instance: {{ .Release.Name }}
+                      policyTypes: ["Ingress"]
+                      ingress:
+                        - from:
+                            - podSelector:
+                                matchLabels:
+                                  app.kubernetes.io/instance: {{ .Release.Name }}
+                          ports:
+                            - protocol: TCP
+                              port: 8333
+                    {{- end }}
+                  - |
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
+                    apiVersion: apps/v1
+                    kind: StatefulSet
+                    metadata:
+                      name: {{ .Release.Name }}-objectstore
+                      namespace: {{ .Release.Namespace }}
+                      labels:
+                        app.kubernetes.io/name: mimir-objectstore
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                    spec:
+                      serviceName: {{ .Release.Name }}-objectstore
+                      replicas: 1
+                      selector:
+                        matchLabels:
+                          app.kubernetes.io/name: mimir-objectstore
+                          app.kubernetes.io/instance: {{ .Release.Name }}
+                      template:
+                        metadata:
+                          labels:
+                            app.kubernetes.io/name: mimir-objectstore
+                            app.kubernetes.io/instance: {{ .Release.Name }}
+                          annotations:
+                            entkube.io/key-checksum: {{ printf "%s:%s" ((((((.Values.mimir).structuredConfig).common).storage).s3).access_key_id) ((((((.Values.mimir).structuredConfig).common).storage).s3).secret_access_key) | sha256sum | quote }}
+                        spec:
+                          automountServiceAccountToken: false
+                          securityContext:
+                            runAsNonRoot: true
+                            runAsUser: 1000
+                            runAsGroup: 1000
+                            fsGroup: 1000
+                            seccompProfile:
+                              type: RuntimeDefault
+                          containers:
+                            - name: seaweedfs
+                              image: {{ .Values.objectStore.image | quote }}
+                              args:
+                                - server
+                                - -dir=/data
+                                - -ip=127.0.0.1
+                                - -ip.bind=127.0.0.1
+                                - -s3
+                                - -s3.ip.bind=0.0.0.0
+                                - -s3.port.iceberg=0
+                                - -s3.port.lance=0
+                                - -volume.max=0
+                                - -master.volumeSizeLimitMB=1024
+                              env:
+                                - name: AWS_ACCESS_KEY_ID
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ .Release.Name }}-objectstore
+                                      key: access-key
+                                - name: AWS_SECRET_ACCESS_KEY
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ .Release.Name }}-objectstore
+                                      key: secret-key
+                                - name: WEED_MASTER_VOLUME_GROWTH_COPY_1
+                                  value: "1"
+                              ports:
+                                - name: s3
+                                  containerPort: 8333
+                              readinessProbe:
+                                tcpSocket:
+                                  port: s3
+                                periodSeconds: 5
+                              resources:
+                                requests:
+                                  cpu: 100m
+                                  memory: 128Mi
+                                limits:
+                                  memory: 1Gi
+                              securityContext:
+                                allowPrivilegeEscalation: false
+                                readOnlyRootFilesystem: true
+                                capabilities:
+                                  drop: ["ALL"]
+                              volumeMounts:
+                                - name: data
+                                  mountPath: /data
+                                - name: tmp
+                                  mountPath: /tmp
+                            - name: bucket
+                              image: {{ .Values.objectStore.image | quote }}
+                              command: ["/bin/sh", "-c"]
+                              args:
+                                - |
+                                  bucket={{ .Values.mimir.structuredConfig.common.storage.s3.bucket_name | quote }}
+                                  until echo 's3.bucket.list' | weed shell -master=127.0.0.1:9333 2>/dev/null | grep -q "^  $bucket[[:space:]]"; do
+                                    echo "s3.bucket.create -name $bucket" | weed shell -master=127.0.0.1:9333
+                                    sleep 2
+                                  done
+                                  touch /tmp/bucket-ready
+                                  echo "bucket $bucket is there"
+                                  while true; do sleep 3600; done
+                              env:
+                                - name: HOME
+                                  value: /tmp
+                              readinessProbe:
+                                exec:
+                                  command: ["test", "-f", "/tmp/bucket-ready"]
+                                periodSeconds: 5
+                              resources:
+                                requests:
+                                  cpu: 10m
+                                  memory: 32Mi
+                                limits:
+                                  memory: 256Mi
+                              securityContext:
+                                allowPrivilegeEscalation: false
+                                readOnlyRootFilesystem: true
+                                capabilities:
+                                  drop: ["ALL"]
+                              volumeMounts:
+                                - name: tmp
+                                  mountPath: /tmp
+                          volumes:
+                            - name: tmp
+                              emptyDir: {}
+                      volumeClaimTemplates:
+                        - metadata:
+                            name: data
+                          spec:
+                            accessModes: ["ReadWriteOnce"]
+                            {{- with .Values.objectStore.storageClass }}
+                            storageClassName: {{ . | quote }}
+                            {{- end }}
+                            resources:
+                              requests:
+                                storage: {{ .Values.objectStore.size | quote }}
+                    {{- end }}
+                  # The copier, for a Mimir on its way off the chart's MinIO. It lists both of
+                  # MinIO's buckets every five minutes and copies into the store whatever is not
+                  # there yet: blocks under blocks/, and the second bucket (rules and Alertmanager
+                  # configuration together) under both ruler/ and alertmanager/, which is where
+                  # Mimir will look for each once it has moved. It never deletes from the store.
+                  # Every pass ends with one "entkube-copy" line, which EntKube reads before it
+                  # lets anybody give MinIO up.
+                  - |
+                    {{- if and ((.Values.objectStore).enabled) .Values.minio.enabled ((.Values.objectStore).copyFromMinio) }}
+                    apiVersion: apps/v1
+                    kind: Deployment
+                    metadata:
+                      name: {{ .Release.Name }}-objectstore-copy
+                      namespace: {{ .Release.Namespace }}
+                      labels:
+                        app.kubernetes.io/name: mimir-objectstore-copy
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                    spec:
+                      replicas: 1
+                      strategy:
+                        type: Recreate
+                      selector:
+                        matchLabels:
+                          app.kubernetes.io/name: mimir-objectstore-copy
+                          app.kubernetes.io/instance: {{ .Release.Name }}
+                      template:
+                        metadata:
+                          labels:
+                            app.kubernetes.io/name: mimir-objectstore-copy
+                            app.kubernetes.io/instance: {{ .Release.Name }}
+                        spec:
+                          automountServiceAccountToken: false
+                          securityContext:
+                            runAsNonRoot: true
+                            runAsUser: 1000
+                            runAsGroup: 1000
+                            seccompProfile:
+                              type: RuntimeDefault
+                          containers:
+                            - name: copy
+                              image: {{ .Values.objectStore.copyImage | default "rclone/rclone:1.72.0" | quote }}
+                              command: ["/bin/sh", "-c"]
+                              args:
+                                - |
+                                  old={{ include "mimir.minioBucketPrefix" . | quote }}
+                                  new={{ .Values.mimir.structuredConfig.common.storage.s3.bucket_name | quote }}
+                                  count() { rclone size "$1" --json 2>/dev/null | sed -n 's/.*"count":\([0-9]*\).*/\1/p'; }
+                                  pass=0
+                                  while true; do
+                                    pass=$((pass+1))
+                                    failed=0
+                                    rclone copy "minio:$old-tsdb" "store:$new/blocks" --checksum --s3-no-check-bucket --transfers 4 || failed=1
+                                    rclone copy "minio:$old-ruler" "store:$new/ruler" --checksum --s3-no-check-bucket --transfers 4 || failed=1
+                                    rclone copy "minio:$old-ruler" "store:$new/alertmanager" --checksum --s3-no-check-bucket --transfers 4 || failed=1
+                                    echo "entkube-copy pass=$pass failed=$failed finished=$(date -u +%Y-%m-%dT%H:%M:%SZ) minio=$(count "minio:$old-tsdb") store=$(count "store:$new/blocks")"
+                                    sleep 300
+                                  done
+                              env:
+                                - name: HOME
+                                  value: /tmp
+                                - name: RCLONE_CONFIG
+                                  value: /tmp/rclone.conf
+                                - name: RCLONE_CONFIG_MINIO_TYPE
+                                  value: s3
+                                - name: RCLONE_CONFIG_MINIO_PROVIDER
+                                  value: Minio
+                                - name: RCLONE_CONFIG_MINIO_ENDPOINT
+                                  value: http://{{ template "minio.fullname" .Subcharts.minio }}:{{ .Values.minio.service.port }}
+                                - name: RCLONE_CONFIG_MINIO_ACCESS_KEY_ID
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ template "minio.fullname" .Subcharts.minio }}
+                                      key: rootUser
+                                - name: RCLONE_CONFIG_MINIO_SECRET_ACCESS_KEY
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ template "minio.fullname" .Subcharts.minio }}
+                                      key: rootPassword
+                                - name: RCLONE_CONFIG_STORE_TYPE
+                                  value: s3
+                                - name: RCLONE_CONFIG_STORE_PROVIDER
+                                  value: SeaweedFS
+                                - name: RCLONE_CONFIG_STORE_ENDPOINT
+                                  value: http://{{ .Release.Name }}-objectstore:8333
+                                - name: RCLONE_CONFIG_STORE_ACCESS_KEY_ID
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ .Release.Name }}-objectstore
+                                      key: access-key
+                                - name: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ .Release.Name }}-objectstore
+                                      key: secret-key
+                              resources:
+                                requests:
+                                  cpu: 50m
+                                  memory: 64Mi
+                                limits:
+                                  memory: 512Mi
+                              securityContext:
+                                allowPrivilegeEscalation: false
+                                readOnlyRootFilesystem: true
+                                capabilities:
+                                  drop: ["ALL"]
+                              volumeMounts:
+                                - name: tmp
+                                  mountPath: /tmp
+                          volumes:
+                            - name: tmp
+                              emptyDir: {}
+                    {{- end }}
                 """
         },
 

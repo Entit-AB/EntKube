@@ -36,6 +36,14 @@ public static class Program
 
         try
         {
+            // "images" is a separate job from installing: it carries container images to a site
+            // with no internet. It shares the binary so that one file is all an operator copies.
+            if (args.Length > 0 && args[0] == "images")
+            {
+                await ImageCommand.Parse(args[1..]).RunAsync(new Prompt(interactive: false), CancellationToken.None);
+                return ExitOk;
+            }
+
             return await RunAsync(args);
         }
         catch (InstallAbortedException ex)
@@ -133,9 +141,23 @@ public static class Program
         prompt.Heading(isUpgrade ? "Review changes" : "Review");
 
         prompt.Step("URL", a.PublicUrl);
-        prompt.Step("TLS", a.Exposure == Exposure.PublicTls
-            ? "Caddy, automatic Let's Encrypt"
-            : "none — HTTP on a published port");
+        prompt.Step("TLS", a.Exposure switch
+        {
+            Exposure.PublicTls when a.Certificate == Certificate.Provided && a.CertificatePem is null =>
+                "Caddy, your own certificate — keeping the one installed",
+            Exposure.PublicTls when a.Certificate == Certificate.Provided => "Caddy, your own certificate",
+            Exposure.PublicTls => "Caddy, automatic Let's Encrypt",
+            _ => "none — HTTP on a published port",
+        });
+
+        if (a.Exposure == Exposure.PublicTls && a.Certificate == Certificate.Provided)
+        {
+            prompt.Step("Its authority", a.CertificateAuthorityPem is not null
+                ? "handed over — passed on to registries that use the image cache"
+                : a.CertificateAuthorityInstalled
+                    ? "keeping the one installed"
+                    : "none — registries must already trust this server's certificate");
+        }
 
         prompt.Step("Database", a.Database switch
         {
@@ -147,14 +169,24 @@ public static class Program
 
         prompt.Step("Telemetry storage", a.TelemetryStorage switch
         {
-            TelemetryStorage.BundledMinio => $"bundled MinIO, bucket {a.S3Bucket}",
+            TelemetryStorage.BundledSeaweedFs => $"bundled SeaweedFS, bucket {a.S3Bucket}",
+            TelemetryStorage.BundledMinio => $"bundled MinIO (kept as found), bucket {a.S3Bucket}",
             TelemetryStorage.ExternalS3 => $"{a.S3Endpoint} bucket {a.S3Bucket}",
             _ => "local disk on the entkube-data volume",
         });
 
         prompt.Step("Telemetry retention", $"{a.TelemetryRetentionDays} days");
         prompt.Step("Image", $"{a.Registry}/entkube:{a.ImageTag}");
+        prompt.Step("Images come from", a.ImageSource == ImageSource.Bundle
+            ? a.ImageBundlePath ?? "this server — loaded on an earlier run, nothing is pulled"
+            : "their registries, pulled");
         prompt.Step("Registry auth", a.RegistryUsername is null ? "anonymous" : a.RegistryUsername);
+        prompt.Step("Image cache", a.ImageCache switch
+        {
+            ImageCache.PullThrough => $"https://{a.ImageCacheDomain}, caching images as clusters ask for them",
+            ImageCache.Offline => $"https://{a.ImageCacheDomain}, offline — serves only what is loaded in",
+            _ => "none",
+        });
         prompt.Step("Seeded admin", a.SeedAdminEmail ?? "none");
         prompt.Step("Vault root key", a.VaultRootKey.Length > 0 && isUpgrade
             ? "reusing the existing key"
@@ -204,6 +236,17 @@ public static class Program
             prompt.Blank();
         }
 
+        if (a.ImageCache != ImageCache.None)
+        {
+            prompt.Info($"  Image cache is at  https://{a.ImageCacheDomain}");
+            prompt.Note(
+                $"Clusters sign in as '{Renderer.ImageCachePullUser}', which can only read. Images are "
+                + $"loaded in as '{Renderer.ImageCachePushUser}'. Both passwords are in .env "
+                + "(IMAGE_CACHE_PULL_PASSWORD, IMAGE_CACHE_PUSH_PASSWORD). An image is addressed by "
+                + $"where it came from: {a.ImageCacheDomain}/docker.io/library/nginx.");
+            prompt.Blank();
+        }
+
         prompt.Warn("Back up .env somewhere other than this host.");
         prompt.Note(
             "It holds VAULT__ROOTKEY, which encrypts every secret in the vault. Without that exact key "
@@ -238,12 +281,23 @@ public static class Program
               --expose tls|local     HTTPS on a public domain via Caddy, or a plain published port.
               --domain <host>        Public domain, for --expose tls.
               --acme-email <email>   Let's Encrypt account address.
+              --tls letsencrypt|provided
+                                     Where the certificate comes from. Default letsencrypt.
+              --tls-cert <file>      Your own certificate (PEM: the server's, then intermediates).
+              --tls-key <file>       Its private key (PEM, no passphrase). Giving these two
+                                     implies --tls provided. For a site with no internet access;
+                                     re-run with new files to renew. Must cover the image cache's
+                                     hostname too, if there is one.
+              --tls-ca <file>        The certificate of the authority that issued yours (PEM,
+                                     public). EntKube hands it to cluster registries so they
+                                     trust the image cache. Not needed when --tls-cert already
+                                     ends with it. Can be added later on its own.
               --local-port <port>    Host port, for --expose local. Default 8080.
 
               --database bundled|external|sqlite
               --connection-string <s>   Npgsql connection string, for --database external.
 
-              --telemetry-storage disk|minio|s3
+              --telemetry-storage disk|seaweedfs|s3
               --retention-days <n>      Days of telemetry to keep. Default 14.
               --s3-endpoint <url>       For --telemetry-storage s3.
               --s3-bucket <name>
@@ -256,6 +310,38 @@ public static class Program
               --registry-username <u>   Only for a private registry.
               --registry-password <p>
               --seed-admin <email>      Granted Admin on every startup. The way back in.
+
+              --image-bundle <folder>   Load EntKube's own images from a folder made by
+                                        'images save --installer', instead of pulling them. For
+                                        a server with no internet. Later runs without the folder
+                                        use what was loaded and still pull nothing.
+              --image-source registry|bundle
+                                        'registry' goes back to pulling. Default registry.
+
+              --image-cache none|pull-through|offline
+                                        A registry on this server for clusters to pull images
+                                        through. Needs --expose tls. Default none.
+              --image-cache-domain <host>   Its own hostname, for example images.example.com.
+
+        Images for a site with no internet:
+          entkube-install images save [--installer] [--images <file>] --output <folder> [--platform <list>]
+              On a machine with internet access. Fetches images into <folder>. Safe to re-run:
+              only what is missing is fetched.
+              --installer            EntKube's own images: the app, PostgreSQL, Caddy and the
+                                     image cache. Install from the folder with --image-bundle.
+                                     --registry and --image-tag choose which EntKube, as they do
+                                     for an install.
+              --images <file>        Images for clusters, one per line. These go into the image
+                                     cache with 'images load' (needs --image-cache).
+              --platform linux/amd64,linux/arm64 keeps only those builds, which is much smaller.
+              Private registries use the logins 'docker login' has stored on that machine.
+
+          entkube-install images load --bundle <folder> [--directory <path>]
+              On the EntKube server. Hands every image in <folder> to the image cache, signing in
+              with the push account from the install's .env. Safe to re-run. A cache certificate
+              from the authority given with --tls-ca is trusted without further ado.
+              --cache-url <url>      Reach the cache by another address than its public one.
+              --skip-tls-verify      Accept a certificate this machine does not trust.
 
         Examples:
           entkube-install

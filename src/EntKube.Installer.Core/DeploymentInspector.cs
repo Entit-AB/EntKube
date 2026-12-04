@@ -350,6 +350,14 @@ public sealed class DeploymentInspector(IExecutor executor, Docker docker)
             return TelemetryStorage.BundledMinio;
         }
 
+        // Checked before the endpoint below: the app's endpoint points at this very service, and
+        // reading that as "an external bucket" would drop the service and keep the address.
+        if (running.Contains("seaweedfs") || config.Services.Contains("seaweedfs"))
+        {
+            findings.Add("A bundled SeaweedFS provides telemetry object storage.");
+            return TelemetryStorage.BundledSeaweedFs;
+        }
+
         if (config.EntKubeEnvironment.TryGetValue("Telemetry__ObjectStorage__Endpoint", out string? endpoint)
             && !string.IsNullOrWhiteSpace(endpoint))
         {
@@ -596,6 +604,8 @@ public sealed class DetectedDeployment
         // noise in a diff about what the deployment consists of.
         current.Remove("minio-init");
         planned.Remove("minio-init");
+        current.Remove("seaweedfs-init");
+        planned.Remove("seaweedfs-init");
 
         return new DeploymentChange(
             [.. planned.Except(current).Order()],

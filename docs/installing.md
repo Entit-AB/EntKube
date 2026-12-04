@@ -22,7 +22,11 @@ Whichever installer you use, have these ready:
 | **A server with Docker Engine and Docker Compose v2** | This is what the management plane runs on. Either form of Compose v2 is fine — the `docker compose` CLI plugin or the standalone `docker-compose` binary. The installer checks and stops if neither is there. |
 | **SSH access to it** (GUI only) | A username and either a private key or a password. If that user is not root and not in the `docker` group, you also need its `sudo` password. |
 | **A DNS record already pointing at the server** | Only for the HTTPS option. Let's Encrypt validates over HTTP on port 80 *before* issuing, so a record added afterwards is too late for the first attempt. |
-| **Ports 80 and 443 reachable from the internet** | Same reason. Choose the local-port option instead if the server is not public. |
+| **Ports 80 and 443 reachable from the internet** | Same reason. If the server is not public, either bring [your own certificate](#your-own-certificate) or choose the local-port option. |
+
+A server with **no internet access at all** needs three more things carried to it: a certificate
+from your own authority, the container images, and the console installer itself. That is its own
+procedure — see [Installing without internet access](#installing-without-internet-access).
 
 You do **not** need to prepare a database, object storage, or any secrets. The installer generates
 what it needs.
@@ -167,6 +171,18 @@ up over SFTP, which does not run through sudo.
 
 ### What the GUI does not do
 
+It asks about the certificate and the image cache as the console installer does. The certificate
+files are picked on the computer the GUI runs on and their contents sent to the server, and they are
+checked before the Install button can be pressed.
+
+It does not carry a folder of images to a server over SSH. Docker on the server has to read that
+folder from its own disk, so an install without internet access is run on the server itself: with
+the console installer, or with the GUI when it runs there and targets *this machine* — the folder is
+then offered under **Image and registry**. A server that was installed from a folder stays that way
+when re-run from the GUI over SSH; it uses the images already on it and pulls nothing.
+
+It does not load images into the image cache. That is `entkube-install images load`, on the server.
+
 It does not upload a copy of the console installer and run it. That would mean a ~76 MB transfer per
 install and two architectures' worth of binaries carried inside the GUI to cover a decision it cannot
 make in advance. Instead it runs the same install logic locally against an SSH connection, sending
@@ -220,9 +236,11 @@ available and getting a binary onto the server first is the friction worth remov
 | Question | Default | Notes |
 | --- | --- | --- |
 | Public domain, or a local port | public domain | The public path runs Caddy on 80/443 with automatic Let's Encrypt. The local path publishes the app's own port with no TLS — evaluation only. |
-| Domain and ACME email | — | Required for the public path. DNS must already resolve to this host before Let's Encrypt will issue. |
+| Domain | — | Required for the public path. |
+| Where the certificate comes from | Let's Encrypt | Or a certificate you supply. Let's Encrypt asks for an account email, and needs DNS to resolve to this host already. See [Your own certificate](#your-own-certificate). |
 | Database | bundled PostgreSQL 17 | Or an external Postgres you supply a connection string for, or SQLite for evaluation. |
-| Telemetry storage | local disk | Or the bundled MinIO, or an S3 bucket. See below. |
+| Telemetry storage | local disk | Or a bundled SeaweedFS, or an S3 bucket. See below. |
+| Image cache | none | A registry on this server that clusters pull their images through. Public path only. See [The image cache](#the-image-cache). |
 | Retention | 14 days | Sealed telemetry segments older than this are dropped. |
 | Registry | `entit.azurecr.io`, anonymous | Public, so the common case needs nothing. |
 | Seeded admin email | none | Granted Admin on every startup. The way back in if the last admin account is lost. |
@@ -256,7 +274,7 @@ the installer reads the shape from the deployment itself:
 | Probe | What it settles |
 | --- | --- |
 | `docker compose ps -a` | Which services actually have containers — the truth about what is deployed. `-a` on purpose: a stopped Postgres is still this deployment's database. |
-| `docker compose --profile '*' config` | The resolved configuration, so a service behind a profile (the bundled MinIO is one) still counts as defined, and `DatabaseProvider`, published ports and any `Telemetry__ObjectStorage__*` are visible. |
+| `docker compose --profile '*' config` | The resolved configuration, so a service behind a profile (bundled object storage is one) still counts as defined, and `DatabaseProvider`, published ports and any `Telemetry__ObjectStorage__*` are visible. |
 | The existing `Caddyfile` | The domain and the Let's Encrypt account address. On a deployment set up by hand these are usually typed straight into the site block and never reach `.env`, so without this the installer would ask for a value already sitting in a file beside it. |
 
 A value that cannot be confidently identified is left blank and asked for — the installer will not
@@ -264,14 +282,14 @@ guess a hostname, because a wrong one orders a certificate for a name that is no
 a bare `:443`, `localhost` and an unresolved `{env.DOMAIN}` all count as "cannot tell".
 
 From those it infers whether you are behind Caddy or publishing a port, whether the database is
-bundled / external / SQLite, and whether telemetry goes to MinIO, S3 or local disk. What it concluded
+bundled / external / SQLite, and whether telemetry goes to bundled object storage (SeaweedFS, or the MinIO older installs have), S3 or local disk. What it concluded
 is shown before anything is changed — check it.
 
 If the Caddyfile refers to `{env.DOMAIN}` and `.env` does not define `DOMAIN`, the installer says so
 — that deployment has no host name to serve, and filling the domain in fixes it.
 
-**This matters more than it sounds.** Without it, a deployment running the bundled MinIO would fall
-back to the "local disk" default, and the regenerated compose file would simply not contain MinIO —
+**This matters more than it sounds.** Without it, a deployment running bundled object storage would fall
+back to the "local disk" default, and the regenerated compose file would simply not contain it —
 taking a running service away with no mention of it. `InstallerAdoptionTests` covers that case
 specifically.
 
@@ -363,8 +381,10 @@ and tells you how to clean up deliberately when you are ready.
 | | |
 | --- | --- |
 | `docker-compose.yml`, `Caddyfile` | **Replaced** with generated ones. The previous versions are kept as timestamped `.bak` files. |
+| `tls.crt`, `tls.key`, `tls-ca.crt` | Written only when you hand in new files. A run that names none keeps the ones installed. |
+| `image-cache.json`, `image-cache.htpasswd` | **Replaced**, from the passwords in `.env`, which are never regenerated. |
 | `.env` | **Merged.** Settings the installer does not manage — an OIDC block, anything you added — are carried through verbatim. |
-| `VAULT__ROOTKEY`, `POSTGRES_PASSWORD`, `MINIO_ROOT_*` | Reused exactly as found, never regenerated. |
+| `VAULT__ROOTKEY`, `POSTGRES_PASSWORD`, `OBJECT_STORE_*`, `MINIO_ROOT_*` | Reused exactly as found, never regenerated. |
 | Named volumes | Untouched. Your data stays where it is. |
 | An existing database service | Reproduced exactly — name, image, data location, credentials. See above. |
 
@@ -374,19 +394,19 @@ Hand edits to the compose file or Caddyfile will not survive. Move them into a
 ### Filling in what is missing
 
 Once the current shape is detected, adding something absent is just changing that answer — turn on
-the bundled MinIO, switch from SQLite to Postgres, put Caddy in front of a deployment that was
+the bundled SeaweedFS, switch from SQLite to Postgres, put Caddy in front of a deployment that was
 serving on a plain port. Before writing anything, the installer prints what the change does to the
 service list:
 
 ```
   services (running now)      caddy, entkube, postgres
-  will be added               minio
+  will be added               seaweedfs
 ```
 
 and if an answer would *remove* something, it says so as a warning rather than doing it quietly:
 
 ```
-  ! These services will no longer be part of the deployment: minio
+  ! These services will no longer be part of the deployment: seaweedfs
 ```
 
 Containers dropped this way are stopped and left behind, and named volumes are kept — `docker compose
@@ -449,6 +469,203 @@ Run `entkube-install --help` for the full flag list.
 
 ---
 
+## Your own certificate
+
+Let's Encrypt has to reach the server from the internet before it issues anything. A server it
+cannot reach never gets a certificate and never answers on HTTPS. For that server, hand the
+installer a certificate from your own authority instead:
+
+```bash
+entkube-install --directory /opt/entkube \
+  --domain entkube.example.com \
+  --tls-cert site.crt --tls-key site.key --tls-ca authority.crt
+```
+
+Naming the files is enough; it implies `--tls provided`, and no Let's Encrypt email is asked for.
+The interactive wizard asks the same thing as a question.
+
+| File | What it is |
+| --- | --- |
+| `--tls-cert` | The server's certificate in PEM, followed by any intermediates. |
+| `--tls-key` | Its private key in PEM, **without a passphrase** — Caddy starts unattended. Installed readable only by the account that runs the deployment. |
+| `--tls-ca` | Optional. The certificate of the authority that issued yours. Public, not a key. See [Clusters have to trust your authority](#clusters-have-to-trust-your-authority). |
+
+**One certificate covers every hostname the server answers to.** With an image cache that is two
+names — the main domain and the cache's — so the certificate must list both, or be a wildcard for
+their domain. There is no option for a certificate per hostname.
+
+The certificate is checked before anything is written. The installer stops, with the old
+configuration still in place, when it is:
+
+- expired, or not valid yet;
+- missing one of the hostnames;
+- paired with a key that is not its own, or with a passphrase-protected key;
+- accompanied by an authority certificate that did not issue it.
+
+**Renewing** is running the installer again with the new files. Caddy is restarted only when the
+certificate actually changed. **Running it again without the files** keeps the certificate that is
+installed — the choice is recorded in `.env` as `TLS_MODE=provided`, so a later run does not fall
+back to Let's Encrypt. `--tls letsencrypt` switches back deliberately.
+
+Adding an image cache later adds a hostname. The installed certificate is checked against it, and
+the run is refused before anything changes if the certificate does not cover it.
+
+---
+
+## The image cache
+
+The installer can run a small registry beside EntKube. Each cluster's Harbor is then pointed at it,
+and every cluster pulls its public images through this one place instead of from the internet.
+
+```bash
+entkube-install --directory /opt/entkube \
+  --domain entkube.example.com \
+  --image-cache pull-through --image-cache-domain images.example.com
+```
+
+| Mode | What it does |
+| --- | --- |
+| `pull-through` | The first request for an image fetches it from its real home and keeps a copy. Fetches from Docker Hub, `ghcr.io`, `quay.io` and `registry.k8s.io`. |
+| `offline` | Serves only what has been loaded into it. For a site with no internet access. |
+
+It needs:
+
+- **The HTTPS option.** Clusters do not pull from a registry over plain HTTP.
+- **A hostname of its own**, with its own DNS record pointing at this server. A registry has to
+  answer at the root of a hostname, and so does the app.
+- **A certificate that covers that hostname** — automatic with Let's Encrypt, and one more name on
+  the certificate if you bring your own.
+
+Two accounts are generated and kept in `.env`. They are never regenerated on a re-run.
+
+| Account | Can | Used by |
+| --- | --- | --- |
+| `entkube-pull` | read | Clusters. EntKube hands it to each Harbor it connects. |
+| `entkube-push` | read and write | `entkube-install images load`. Never give it to a cluster. |
+
+Images are stored in the `image-cache-data` volume and filed under the registry they came from, so
+`nginx:1.27` is `docker.io/library/nginx:1.27` inside the cache.
+
+### Connecting a cluster
+
+In EntKube, open the tenant's **Registry** page, pick the cluster's Harbor, go to its **Registries**
+tab and press **Connect** on the *EntKube image cache* card. That adds a registry endpoint for the cache and one proxy project,
+`cache`. From then on the cluster pulls an image by its full name behind that project:
+
+```
+harbor.example.com/cache/docker.io/library/nginx:1.27
+```
+
+Nothing rewrites image references for you. Workloads and Helm values have to name the image this
+way to go through the cache.
+
+### Clusters have to trust your authority
+
+A certificate from your own authority is one a cluster's Harbor has never heard of. It checks the
+cache's certificate before pulling, cannot tell who vouches for it, and refuses the endpoint — Harbor
+reports only *"the registry is unhealthy"*.
+
+So hand the installer the authority's certificate with `--tls-ca`. If your `--tls-cert` file already
+ends with its issuer (a "full chain" file), that is used and no extra flag is needed. It can also be
+added later on its own:
+
+```bash
+entkube-install --non-interactive --directory /opt/entkube --tls-ca authority.crt
+```
+
+With an authority in place, **Connect takes two presses with an apply between them**:
+
+1. **Connect** stores the authority's certificate for that Harbor and tells Harbor's chart to read
+   it. Nothing is created in Harbor yet.
+2. **Apply the Harbor component** on the cluster's Components page. Harbor reads its authorities
+   when it starts, so this restarts its core, jobservice and registry pods.
+3. **Connect** again creates the endpoint and the `cache` project — with certificate checking on.
+
+The card says which step it is at. Renewing the authority is the same three steps again, per Harbor.
+
+A Harbor whose chart already names a secret of its own in `caBundleSecretName` is left alone. Harbor
+reads its extra authorities from one secret only, so add the authority's certificate to the `ca.crt`
+entry of yours, apply Harbor, and connect.
+
+A certificate from an authority every machine already trusts — Let's Encrypt included — needs none
+of this, and Connect finishes in one press.
+
+---
+
+## Installing without internet access
+
+Three things have to be carried to the server: the console installer, a certificate from your own
+authority, and the container images. The images come in one folder, made on a machine that does
+have internet access.
+
+### 1. On a machine with internet access
+
+```bash
+entkube-install images save --installer --images cluster-images.txt \
+  --platform linux/amd64 --output bundle
+```
+
+| Flag | What it adds to the folder |
+| --- | --- |
+| `--installer` | The images EntKube itself runs as: the app, PostgreSQL, Caddy, SeaweedFS and the image cache. `--registry` and `--image-tag` choose which EntKube, as they do for an install. |
+| `--images <file>` | Images for your clusters: a text file with one image per line. Blank lines and `#` notes are allowed. |
+| `--platform` | Keep only the builds for these kinds of machine. Without it every build is saved, which is several times larger. |
+
+Docker is not needed on this machine. A private registry is signed in to with whatever
+`docker login` has stored there. The save can be run again: a piece already in the folder is not
+fetched twice, so an interrupted save picks up where it stopped, and every piece is checked against
+its fingerprint as it arrives.
+
+An image asked for by exact fingerprint (`name@sha256:…`) is always saved for every kind of machine,
+whatever `--platform` says — narrowing it would change the fingerprint.
+
+### 2. Carry it over
+
+The whole `bundle` folder, the `entkube-install` binary for the server's architecture, and the
+certificate files.
+
+### 3. On the server
+
+```bash
+entkube-install --directory /opt/entkube \
+  --domain entkube.example.com \
+  --tls-cert site.crt --tls-key site.key --tls-ca authority.crt \
+  --image-cache offline --image-cache-domain images.example.com \
+  --image-bundle bundle
+
+entkube-install images load --bundle bundle --directory /opt/entkube
+```
+
+The first command installs EntKube. `--image-bundle` makes it hand the images to Docker from the
+folder instead of pulling them, choosing the build that matches the server. The second puts every
+image in the folder into the image cache — EntKube's own as well as your clusters' — signing in
+with the push account from `.env`.
+
+`images load` talks to the cache over HTTPS at its own hostname, and checks its certificate. It
+trusts the authority you gave the installer (kept as `tls-ca.crt` in the install directory), so on
+the server itself nothing more is needed, even when the server's own list of authorities does not
+include yours. The hostname is still checked. Without an installed authority it says so and stops:
+give the installer one with `--tls-ca`, add the authority to that machine's trusted certificates,
+or pass `--skip-tls-verify` — which sends the push password to whatever answers at that address, so
+only on a network you trust. `--cache-url` reaches the cache by another address.
+
+### What to expect afterwards
+
+- **Nothing is pulled, now or later.** The choice is recorded as `IMAGE_SOURCE=bundle`. Running the
+  installer again without the folder uses the images already on the server.
+  `--image-source registry` goes back to pulling.
+- **A missing image stops the install before anything is written.** Every image the install needs
+  has to be in the folder or already on the server. If one is in neither, the installer names it and
+  prints the `images save` command that fetches it.
+- **An upgrade** is a new save with the new `--image-tag`, carried over, and the same install
+  command with that tag.
+- **More cluster images** are another `images save --images` and `images load`. Loading is safe to
+  repeat: only what the cache lacks is sent.
+- **The folder is only loaded on the server itself.** It cannot be fed to a server over SSH. Use the
+  console installer there, or the GUI running on the server and targeting this machine.
+
+---
+
 ## Telemetry storage
 
 EntKube's own logs, traces and RUM are indexed into segments that are sealed and moved to object
@@ -459,10 +676,32 @@ the vault rather than in a file on the host.
 | Choice | What it is |
 | --- | --- |
 | Local disk | Under the app's data volume. Works immediately, single node, bounded by this host's disk. |
-| Bundled MinIO | Self-hosted object storage on this same host, with the bucket created for you. Better than local disk, still one machine. |
+| Bundled SeaweedFS | Self-hosted object storage on this same host, with the bucket created for you. Better than local disk, still one machine. `--telemetry-storage seaweedfs`. |
 | External S3 | An existing bucket. Credentials land in `.env` in clear text — a StorageLink keeps them in the vault instead. |
 
 Switching later loses nothing: sealed segments already written stay where they are.
+
+The bundled SeaweedFS accepts one key, generated at install and kept in `.env` as
+`OBJECT_STORE_ACCESS_KEY` and `OBJECT_STORE_SECRET_KEY`. None of its ports are published on the host.
+Only its S3 gateway asks for a key — its other ports answer anyone who reaches them — so it is
+reachable from the deployment's own network and nowhere else. Leave it that way.
+
+### A server that runs the bundled MinIO
+
+Bundled object storage used to be MinIO. Its images are no longer published, so it cannot be
+installed anywhere new: `--telemetry-storage minio` on a server that has none is refused, and the
+GUI does not offer it.
+
+A server that already runs it is left exactly as it is. It keeps running from the image on its own
+disk, the installer goes on offering "keep the bundled MinIO that is here", and re-runs do not touch
+it. Two things to know:
+
+- **That image cannot be fetched again.** If it is removed from the server (`docker image prune -a`
+  will do it while MinIO is stopped), MinIO cannot be started again.
+- **Moving to SeaweedFS starts with an empty bucket.** Nothing is copied across. The segments
+  already sealed into MinIO stay in the `minio-data` volume, which is not deleted, but EntKube no
+  longer reads them — so searches reach back only as far as the day of the switch. With the default
+  14-day retention that gap closes on its own.
 
 ## Support attachments
 
@@ -509,7 +748,9 @@ scripts/release.sh web --registry <yours> --push   # both, to your own registry
 | --- | --- |
 | `docker` present and the daemon reachable | A stopped daemon otherwise surfaces as a permission error. |
 | Docker **Compose v2**, in either form | Compose v2 ships both as a `docker compose` CLI plugin and as a standalone `docker-compose` binary; both are v2 and both work, and whichever is found is used for every command. Only v1 is refused — it differs in profile handling and `depends_on` conditions that the generated file relies on, so it would produce a subtly different deployment rather than an obviously broken one. |
-| Install directory writable | Every later step writes there. |
+| Install directory writable | Every later step writes there. It is created first: commands run from inside it. |
+| Your own certificate, when there is one | Dates, hostnames, key and authority, as listed under [Your own certificate](#your-own-certificate). A wrong one otherwise starts fine and is found out by a browser warning, or by a cluster that cannot pull. |
+| Every image is within reach, when installing from a folder | In the folder or already on the server. Nothing can be fetched later. |
 | Ports free | A warning, not an error — the usual cause is this same deployment already running. A distribution's nginx on 80 otherwise surfaces minutes later as a failed ACME order. |
 | `docker compose config` | Catches a bad interpolation in five seconds instead of after a several-hundred-megabyte pull. |
 

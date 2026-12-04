@@ -29,11 +29,69 @@ public enum TelemetryStorage
     /// <summary>Local disk under the entkube-data volume. Single node.</summary>
     LocalDisk,
 
-    /// <summary>The bundled MinIO, started with the compose "objectstore" profile.</summary>
+    /// <summary>
+    /// A MinIO on this same host. Only for a server that already runs one: its publisher withdrew
+    /// the images, so it cannot be installed anywhere new.
+    /// </summary>
     BundledMinio,
+
+    /// <summary>A SeaweedFS on this same host, serving one bucket over S3.</summary>
+    BundledSeaweedFs,
 
     /// <summary>An S3-compatible bucket configured here rather than as an in-app StorageLink.</summary>
     ExternalS3,
+}
+
+/// <summary>
+/// Whether a registry runs beside the management plane for clusters to pull their images through.
+/// </summary>
+public enum ImageCache
+{
+    /// <summary>No registry. Every cluster pulls from the internet on its own.</summary>
+    None,
+
+    /// <summary>
+    /// A registry that fetches an image from its real home the first time a cluster asks for it,
+    /// and serves its own copy from then on. This host becomes the only one that needs to reach
+    /// the public registries.
+    /// </summary>
+    PullThrough,
+
+    /// <summary>
+    /// The same registry with nothing behind it, for a site with no way out. It serves only what
+    /// has been loaded into it.
+    /// </summary>
+    Offline,
+}
+
+/// <summary>
+/// Where the certificate a public install is served with comes from.
+/// </summary>
+public enum Certificate
+{
+    /// <summary>Caddy orders one from Let's Encrypt, which must be able to reach this server.</summary>
+    LetsEncrypt,
+
+    /// <summary>
+    /// The site hands one over, from its own authority. The only option for a server that the
+    /// internet cannot reach, and so the one every air-gapped install uses.
+    /// </summary>
+    Provided,
+}
+
+/// <summary>
+/// How the containers EntKube itself runs as get onto the server.
+/// </summary>
+public enum ImageSource
+{
+    /// <summary>Docker pulls them from their registries, which the server must be able to reach.</summary>
+    Registry,
+
+    /// <summary>
+    /// They were saved into a folder somewhere with internet access, carried here, and are handed
+    /// to Docker from that folder. Nothing is pulled. The only way onto a server with no way out.
+    /// </summary>
+    Bundle,
 }
 
 /// <summary>
@@ -51,6 +109,29 @@ public sealed class Answers
     public string? Domain { get; set; }
 
     public string? AcmeEmail { get; set; }
+
+    /// <summary>Where the HTTPS certificate comes from. Only meaningful on a public domain.</summary>
+    public Certificate Certificate { get; set; } = Certificate.LetsEncrypt;
+
+    /// <summary>
+    /// A certificate to install, for <see cref="Certificate.Provided"/>: the certificate itself,
+    /// followed by any intermediates, as PEM text. Left empty on a re-run that brings no new
+    /// files, which means "keep the one already installed".
+    /// </summary>
+    public string? CertificatePem { get; set; }
+
+    /// <summary>The private key that goes with <see cref="CertificatePem"/>, as PEM text.</summary>
+    public string? CertificateKeyPem { get; set; }
+
+    /// <summary>
+    /// The certificate of the authority that issued <see cref="CertificatePem"/>, as PEM text.
+    /// Public, and passed on to every registry that pulls from the image cache so that it trusts
+    /// the cache. Left empty when none was handed in on this run.
+    /// </summary>
+    public string? CertificateAuthorityPem { get; set; }
+
+    /// <summary>True when an earlier run installed an authority certificate, which this run keeps.</summary>
+    public bool CertificateAuthorityInstalled { get; set; }
 
     /// <summary>Set when <see cref="Exposure"/> is <see cref="Exposure.LocalPort"/>.</summary>
     public int LocalPort { get; set; } = 8080;
@@ -99,6 +180,11 @@ public sealed class Answers
 
     public string? S3SecretKey { get; set; }
 
+    /// <summary>The one key the bundled SeaweedFS accepts, and the app signs with.</summary>
+    public string? ObjectStoreAccessKey { get; set; }
+
+    public string? ObjectStoreSecretKey { get; set; }
+
     public string? MinioUser { get; set; }
 
     public string? MinioPassword { get; set; }
@@ -114,6 +200,31 @@ public sealed class Answers
     public string? RegistryUsername { get; set; }
 
     public string? RegistryPassword { get; set; }
+
+    public ImageSource ImageSource { get; set; } = ImageSource.Registry;
+
+    /// <summary>
+    /// The folder of saved images to load from, for <see cref="ImageSource.Bundle"/>. Left empty
+    /// on a later run that brings no folder, which means "use what was loaded last time".
+    /// </summary>
+    public string? ImageBundlePath { get; set; }
+
+    public ImageCache ImageCache { get; set; } = ImageCache.None;
+
+    /// <summary>
+    /// The hostname clusters pull from. Its own name, never the main domain: a registry has to sit
+    /// at the root of a hostname, and so does the app.
+    /// </summary>
+    public string? ImageCacheDomain { get; set; }
+
+    /// <summary>
+    /// Handed out to clusters. Never regenerated for an install that already has one — the cache
+    /// would keep working and every cluster would be locked out of it.
+    /// </summary>
+    public string? ImageCachePullPassword { get; set; }
+
+    /// <summary>For whoever loads images into the cache. Kept apart from the one clusters hold.</summary>
+    public string? ImageCachePushPassword { get; set; }
 
     /// <summary>Granted the Admin role on every startup. The way back in when nobody can sign in.</summary>
     public string? SeedAdminEmail { get; set; }
@@ -156,6 +267,17 @@ public sealed class Answers
             {
                 services.Add("minio");
                 services.Add("minio-init");
+            }
+
+            if (TelemetryStorage == TelemetryStorage.BundledSeaweedFs)
+            {
+                services.Add("seaweedfs");
+                services.Add("seaweedfs-init");
+            }
+
+            if (ImageCache != ImageCache.None)
+            {
+                services.Add("image-cache");
             }
 
             return services;
