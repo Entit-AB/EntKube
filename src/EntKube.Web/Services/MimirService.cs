@@ -133,9 +133,7 @@ public class MimirService(
         // same pair of conditions the store's own templates test, and for the same reason:
         // pointing that Mimir at a store that is not there would cut it off from its blocks.
 
-        string? chartMinio = YamlFormMerger.ExtractValue(values, "minio.enabled");
-
-        if (string.Equals(chartMinio, "true", StringComparison.OrdinalIgnoreCase))
+        if (RunsOnChartMinio(values))
         {
             return;
         }
@@ -153,8 +151,141 @@ public class MimirService(
 
         await catalog.MergeHelmValuesAsync(tenantId, clusterComponentId, address, null, ct);
 
-        // Now the key. The store keeps whatever key it was first started with, and Mimir has
-        // already written blocks under it, so a store that has one keeps it for good.
+        // Now the key, made on the first save and kept from then on.
+
+        await EnsureStoreKeyAsync(tenantId, clusterComponentId, ct);
+    }
+
+    /// <summary>
+    /// Is this Mimir keeping its blocks in the MinIO that the mimir-distributed chart bundles?
+    ///
+    /// <para>The chart turns that MinIO on unless the values turn it off. So values that never
+    /// mention it, which is what an imported release has, answer yes just as
+    /// <c>minio.enabled: true</c> does.</para>
+    /// </summary>
+    public static bool RunsOnChartMinio(string? helmValues)
+    {
+        string? chartMinio = YamlFormMerger.ExtractValue(helmValues ?? "", "minio.enabled");
+
+        return !string.Equals(chartMinio, "false", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Writes the chart's own default for MinIO into values that leave it unsaid.
+    ///
+    /// <para>This runs just before an apply fills in the catalog's newer top-level keys. The
+    /// catalog now says <c>minio.enabled: false</c>, and for a Mimir whose values never mentioned
+    /// MinIO the fill-in would add exactly that line. Helm deletes MinIO's volume the moment the
+    /// switch goes false, so an ordinary apply would take such a Mimir's blocks with it. Saying
+    /// "true" out loud first means the fill-in finds the key present and leaves it alone.</para>
+    ///
+    /// <para>Values that already say where MinIO stands, either way, come back unchanged, and so
+    /// do empty ones: the fill-in does not touch those at all.</para>
+    /// </summary>
+    public static string? PinChartMinio(string? helmValues)
+    {
+        if (string.IsNullOrWhiteSpace(helmValues))
+        {
+            return helmValues;
+        }
+
+        bool mentionsMinio = System.Text.RegularExpressions.Regex.IsMatch(
+            helmValues, @"^minio\s*:", System.Text.RegularExpressions.RegexOptions.Multiline);
+
+        if (mentionsMinio)
+        {
+            return helmValues;
+        }
+
+        string separator = helmValues.EndsWith('\n') ? "" : "\n";
+
+        return helmValues + separator
+            + "# This Mimir was set up while the chart's bundled MinIO was its storage, and nothing\n"
+            + "# here said otherwise. Written down so that it stays that way until somebody moves it.\n"
+            + "minio:\n  enabled: true\n";
+    }
+
+    /// <summary>
+    /// An operator asked for a Mimir to be taken off the chart's MinIO, whose images are no
+    /// longer published, and put on the SeaweedFS store bundled in its own release.
+    ///
+    /// <para>Only the stored values and the vault change here. Nothing happens on the cluster
+    /// until the component is applied, and that apply is where the cost falls: Helm removes
+    /// MinIO together with its volume, so every block, rule and Alertmanager configuration kept
+    /// there is gone, and Mimir starts on an empty bucket. Nothing is copied across.</para>
+    ///
+    /// <para>Returns null when the move was written, or the reason it was not.</para>
+    /// </summary>
+    public async Task<string?> MoveOffChartMinioAsync(
+        Guid tenantId, Guid clusterComponentId, CancellationToken ct = default)
+    {
+        InstalledComponent component =
+            await catalog.GetComponentAsync(tenantId, clusterComponentId, ct)
+            ?? throw new InvalidOperationException("Component not found.");
+
+        string values = component.HelmValues ?? "";
+
+        // A release imported with no values at all is one we know nothing about: not its Kafka,
+        // not its image. Writing a storage section into that blank would make it "values with
+        // gaps", and the next apply would pour every other catalog default into the gaps.
+
+        if (string.IsNullOrWhiteSpace(values))
+        {
+            return "This Mimir has no values of its own in EntKube, so EntKube does not know how it is "
+                + "configured and will not rewrite its storage. Give it its values first.";
+        }
+
+        // A Mimir on a bucket of its own, or already on the bundled store, has nothing to move.
+        // Going on would take it off the storage it is actually using.
+
+        if (!RunsOnChartMinio(values))
+        {
+            return "This Mimir is not on the chart's MinIO, so there is nothing to move.";
+        }
+
+        // First the store itself. Its switch, its image and size, and the templates that render
+        // it are top-level keys the catalog has and this component's values lack, so we bring
+        // them across the same way an apply would, and nothing the operator set is overwritten.
+
+        string? catalogDefaults = ComponentCatalog.GetByKey("mimir")?.DefaultValues;
+        string withStore = ComponentLifecycleService.FillMissingCatalogDefaults(PinChartMinio(values), catalogDefaults) ?? values;
+
+        // Then the change of address. MinIO goes off, the store comes on, and Mimir's three
+        // stores are pointed at the one bucket under a prefix each, exactly as a new install has
+        // them. The Service is named after the release this component really has.
+
+        string releaseName = string.IsNullOrWhiteSpace(component.ReleaseName) ? "mimir" : component.ReleaseName;
+
+        Dictionary<string, string> move = new()
+        {
+            ["minio.enabled"] = "false",
+            ["objectStore.enabled"] = "true",
+            ["mimir.structuredConfig.common.storage.backend"] = "s3",
+            ["mimir.structuredConfig.common.storage.s3.endpoint"] = $"{releaseName}-objectstore:8333",
+            ["mimir.structuredConfig.common.storage.s3.bucket_name"] = "mimir",
+            ["mimir.structuredConfig.common.storage.s3.insecure"] = "true",
+            ["mimir.structuredConfig.blocks_storage.storage_prefix"] = "blocks",
+            ["mimir.structuredConfig.ruler_storage.storage_prefix"] = "ruler",
+            ["mimir.structuredConfig.alertmanager_storage.storage_prefix"] = "alertmanager",
+        };
+
+        await catalog.SetHelmValuesAsync(
+            tenantId, clusterComponentId, YamlFormMerger.MergeFormValues(withStore, move), null, ct);
+
+        // Last, the key the store will be started with.
+
+        await EnsureStoreKeyAsync(tenantId, clusterComponentId, ct);
+
+        return null;
+    }
+
+    /// <summary>
+    /// Makes sure the bundled store has a key in the vault, without ever replacing one.
+    /// </summary>
+    private async Task EnsureStoreKeyAsync(Guid tenantId, Guid clusterComponentId, CancellationToken ct)
+    {
+        // The store keeps whatever key it was first started with, and Mimir has already written
+        // blocks under it, so a store that has one keeps it for good.
 
         await vaultService.InitializeVaultAsync(tenantId, ct);
 
@@ -166,9 +297,9 @@ public class MimirService(
             return;
         }
 
-        // No key yet, so this is the first save. We make one up and put both halves in the
-        // vault under the names the catalog's hidden fields read at install time. From there
-        // the same two values reach Mimir's configuration and the store's own Secret.
+        // No key yet. We make one up and put both halves in the vault under the names the
+        // catalog's hidden fields read at install time. From there the same two values reach
+        // Mimir's configuration and the store's own Secret.
 
         await vaultService.SetComponentSecretAsync(
             tenantId, clusterComponentId, "mimir-s3-access-key", NewKey(18), ct);

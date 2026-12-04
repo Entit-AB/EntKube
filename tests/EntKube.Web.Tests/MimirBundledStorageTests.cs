@@ -315,6 +315,163 @@ public class MimirBundledStorageTests : IDisposable
         (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-access-key")).Should().Be("outside-access");
     }
 
+    // ── Moving a Mimir off the chart's MinIO ────────────────────────────────────────────────
+
+    /// <summary>What the catalog gave a Mimir registered before the bundled store existed.</summary>
+    private const string RegisteredBefore =
+        "image:\n  tag: \"3.0.0\"\nkafka:\n  enabled: false\nminio:\n  enabled: true\nmimir:\n  structuredConfig:\n" +
+        "    ingest_storage:\n      enabled: true\n      kafka:\n        address: events-kafka-bootstrap.kafka.svc.cluster.local:9092\n" +
+        "        topic: mimir-ingest\n";
+
+    /// <summary>
+    /// The chart turns its MinIO on unless told otherwise, so values that never mention it are a
+    /// Mimir on MinIO just as much as values that say <c>enabled: true</c>. That is what an
+    /// imported release looks like.
+    /// </summary>
+    [Theory]
+    [InlineData("minio:\n  enabled: true\n", true)]
+    [InlineData("image:\n  tag: \"3.1.2\"\n", true)]
+    [InlineData("", true)]
+    [InlineData("minio:\n  enabled: false\n", false)]
+    public void A_mimir_is_on_the_charts_minio_unless_its_values_turn_it_off(string values, bool onMinio)
+    {
+        MimirService.RunsOnChartMinio(values).Should().Be(onMinio);
+    }
+
+    [Fact]
+    public void A_new_mimir_is_not_on_the_charts_minio()
+    {
+        MimirService.RunsOnChartMinio(Mimir.DefaultValues).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// The apply adds the catalog's top-level keys that a component's values lack, and the
+    /// catalog now says <c>minio.enabled: false</c>. For an imported Mimir whose values never
+    /// mentioned MinIO that would switch its storage off behind its back: Helm deletes MinIO's
+    /// volume the moment the switch goes false. So before the fill-in, the chart's own default is
+    /// written down where it was only implied.
+    /// </summary>
+    [Fact]
+    public void An_apply_cannot_switch_minio_off_for_a_mimir_that_never_mentioned_it()
+    {
+        const string imported = "image:\n  tag: \"3.1.2\"\nmimir:\n  structuredConfig:\n    limits:\n      max_global_series_per_user: 0\n";
+
+        string pinned = MimirService.PinChartMinio(imported)!;
+        string applied = ComponentLifecycleService.FillMissingCatalogDefaults(pinned, Mimir.DefaultValues)!;
+
+        YamlFormMerger.ExtractValue(applied, "minio.enabled").Should().Be("true");
+        MimirService.RunsOnChartMinio(applied).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("minio:\n  enabled: false\nimage:\n  tag: \"3.1.2\"\n")]
+    [InlineData("minio:\n  enabled: true\n")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void Values_that_already_say_where_minio_stands_are_not_touched_by_the_pin(string? values)
+    {
+        MimirService.PinChartMinio(values).Should().Be(values);
+    }
+
+    [Fact]
+    public async Task Moving_points_mimir_at_a_store_of_its_own_and_turns_the_charts_minio_off()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "metrics");
+        VaultService vault = testDb.CreateVaultService();
+
+        string? refusal = await Build(vault).MoveOffChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().BeNull();
+
+        string values = StoredValues(componentId);
+        YamlFormMerger.ExtractValue(values, "minio.enabled").Should().Be("false");
+        YamlFormMerger.ExtractValue(values, "objectStore.enabled").Should().Be("true");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.common.storage.backend").Should().Be("s3");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.common.storage.s3.endpoint").Should().Be("metrics-objectstore:8333");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.common.storage.s3.bucket_name").Should().Be("mimir");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.common.storage.s3.insecure").Should().Be("true");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.blocks_storage.storage_prefix").Should().Be("blocks");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.ruler_storage.storage_prefix").Should().Be("ruler");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.alertmanager_storage.storage_prefix").Should().Be("alertmanager");
+
+        // The store itself: the same templates a new install gets, and a key to start it with.
+        ExtraObjects(values).Should().Equal(ExtraObjects(Mimir.DefaultValues!));
+        YamlFormMerger.ExtractValue(values, "objectStore.image").Should().Be("chrislusf/seaweedfs:4.54");
+        (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-access-key")).Should().StartWith("EK");
+        (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-secret-key")).Should().StartWith("EK");
+    }
+
+    /// <summary>The move changes where the blocks go and nothing else the operator chose.</summary>
+    [Fact]
+    public async Task Moving_keeps_everything_else_the_operator_had_set()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+
+        await Build(testDb.CreateVaultService()).MoveOffChartMinioAsync(tenantId, componentId);
+
+        string values = StoredValues(componentId);
+        YamlFormMerger.ExtractValue(values, "image.tag").Should().Be("3.0.0");
+        YamlFormMerger.ExtractValue(values, "kafka.enabled").Should().Be("false");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.ingest_storage.kafka.address")
+            .Should().Be("events-kafka-bootstrap.kafka.svc.cluster.local:9092");
+    }
+
+    /// <summary>
+    /// After the move the component is an ordinary Mimir on the bundled store: the next form save
+    /// finds it so, and keeps the key the move made.
+    /// </summary>
+    [Fact]
+    public async Task A_moved_mimir_is_from_then_on_treated_as_one_on_the_bundled_store()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+        VaultService vault = testDb.CreateVaultService();
+        MimirService sut = Build(vault);
+
+        await sut.MoveOffChartMinioAsync(tenantId, componentId);
+        string? key = await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-secret-key");
+        string moved = StoredValues(componentId);
+
+        await sut.UseBundledStorageAsync(tenantId, componentId);
+
+        MimirService.RunsOnChartMinio(moved).Should().BeFalse();
+        (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-secret-key")).Should().Be(key);
+        (await sut.MoveOffChartMinioAsync(tenantId, componentId)).Should().Contain("not on the chart's MinIO");
+    }
+
+    /// <summary>
+    /// A Mimir on a bucket of its own, or already on the bundled store, has nothing to move, and
+    /// "moving" it would take it off the storage it is using.
+    /// </summary>
+    [Fact]
+    public async Task A_mimir_that_is_not_on_minio_is_refused_and_left_as_it_is()
+    {
+        const string linked = "minio:\n  enabled: false\nobjectStore:\n  enabled: false\nmimir:\n  structuredConfig:\n    common:\n      storage:\n        backend: s3\n        s3:\n          endpoint: s3.example.com\n          bucket_name: long-term\n";
+        Guid componentId = SeedMimir(linked, releaseName: "mimir");
+        VaultService vault = testDb.CreateVaultService();
+
+        string? refusal = await Build(vault).MoveOffChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().Contain("not on the chart's MinIO");
+        StoredValues(componentId).Should().Be(linked);
+        (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-access-key")).Should().BeNull();
+    }
+
+    /// <summary>
+    /// A release imported with no values of its own is one EntKube knows nothing about: which
+    /// Kafka it uses, which image. Writing a storage section into that blank would make the next
+    /// apply pour every other catalog default in after it.
+    /// </summary>
+    [Fact]
+    public async Task A_mimir_with_no_values_of_its_own_is_refused()
+    {
+        Guid componentId = SeedMimir("", releaseName: "mimir");
+
+        string? refusal = await Build(testDb.CreateVaultService()).MoveOffChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().Contain("no values");
+        StoredValues(componentId).Should().BeEmpty();
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────
 
     private Guid SeedMimir(string helmValues, string releaseName)

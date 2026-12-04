@@ -60,6 +60,11 @@ public class ClusterPageWriteGuardTests
         new(Detail, "DeleteComponent", TenantFeature.Clusters, AccessLevel.Manage),
         new(Detail, "RepairMissingGatewayApiCrds", TenantFeature.Clusters, AccessLevel.Manage),
 
+        // Moving a Mimir off the chart's MinIO only rewrites its values, but the apply that
+        // follows deletes MinIO's volume and every block on it. The decision is taken here, so
+        // this is where the top level is asked for.
+        new(Detail, "MoveMimirOffMinio", TenantFeature.Clusters, AccessLevel.Manage),
+
         // Changing an installed component's configuration and applying it is running the cluster:
         // Edit. Two kinds of apply cannot be taken back the same way and take the top level: an
         // upgrade across a major version, and one that takes a workload to zero replicas because
@@ -251,6 +256,10 @@ public class ClusterPageWriteGuardTests
         new(Detail, "ShowRouteYaml",
             "ExternalRouteService.GenerateFullManifestYamlAsync renders the HTTPRoute the route would apply as text " +
             "for a preview; it applies and stores nothing"),
+        new(Detail, "IsMimirOnChartMinio",
+            "MimirService.RunsOnChartMinio is a static function of the Helm values text the page already holds " +
+            "(is minio.enabled anything but false); it reaches no database, vault or cluster. Acting on the " +
+            "answer is MoveMimirOffMinio, which asks for Manage"),
     ];
 
     [Fact]

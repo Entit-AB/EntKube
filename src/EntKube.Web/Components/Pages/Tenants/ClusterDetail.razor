@@ -1093,6 +1093,43 @@ else if (section == "components")
                             </div>
                         }
 
+                        @* ── A Mimir still on the chart's MinIO ── *@
+                        @if (IsMimirOnChartMinio(comp))
+                        {
+                            <div class="px-3 py-2 bg-warning bg-opacity-10 border-top">
+                                <div class="d-flex align-items-start gap-2">
+                                    <i class="bi bi-exclamation-triangle text-warning mt-1"></i>
+                                    <div class="flex-grow-1">
+                                        <small class="fw-semibold">This Mimir keeps its blocks in the chart's bundled MinIO</small>
+                                        <div class="small text-muted">
+                                            MinIO's images are no longer published. A MinIO pod that is running keeps running, but one
+                                            that is rescheduled to a node without the image cannot start again, and a Mimir whose MinIO
+                                            never started cannot start either.
+                                        </div>
+                                        @if (confirmMoveMimirComponentId == comp.Id)
+                                        {
+                                            <div class="small mt-2">
+                                                <strong>Moving starts Mimir on an empty store.</strong> EntKube rewrites this component's values so that
+                                                Mimir uses a small SeaweedFS inside its own release. Nothing changes on the cluster until you apply the
+                                                component. That apply removes MinIO <strong>together with its volume</strong>: every metric block,
+                                                recording and alerting rule, and Alertmanager configuration stored there is deleted. Nothing is copied across.
+                                            </div>
+                                            <div class="d-flex gap-1 mt-2">
+                                                <button class="btn btn-sm btn-danger" @onclick="() => MoveMimirOffMinio(comp.Id)">Move and start empty</button>
+                                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmMoveMimirComponentId = null">Cancel</button>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <button class="btn btn-sm btn-outline-secondary mt-2" @onclick="() => confirmMoveMimirComponentId = comp.Id">
+                                                Move to the bundled store…
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+
                         @* ── Confirm uninstall/remove ── *@
                         @if (confirmDeleteComponentId == comp.Id)
                         {
@@ -2015,6 +2052,7 @@ else if (section == "components")
     private bool? certManagerGatewayApiEnabled;
     private string? componentError;
     private Guid? confirmDeleteComponentId;
+    private Guid? confirmMoveMimirComponentId;
     private Guid? selectedComponentId;
     private string compDetailTab = "config";
 
@@ -3294,6 +3332,53 @@ else if (section == "components")
         // Clear the LastError without changing the component's status.
 
         await LifecycleService.ClearErrorAsync(TenantId, componentId);
+        await LoadComponents();
+    }
+
+    /// <summary>
+    /// Whether a component is a Mimir that still keeps its blocks in the chart's bundled MinIO,
+    /// which is what decides if the row offers to move it. A question about values the page
+    /// already holds; it reads nothing and changes nothing.
+    /// </summary>
+    private static bool IsMimirOnChartMinio(ClusterComponent comp)
+    {
+        return comp.HelmChartName == "mimir-distributed" && MimirService.RunsOnChartMinio(comp.HelmValues);
+    }
+
+    /// <summary>
+    /// An operator confirmed that a Mimir should leave the chart's MinIO for the store bundled in
+    /// its own release. Only the component's values and the vault change here; the cluster is
+    /// touched when they apply the component afterwards.
+    /// </summary>
+    private async Task MoveMimirOffMinio(Guid componentId)
+    {
+        // The apply that follows this deletes MinIO's volume and everything on it. The decision
+        // is taken here, so this is where the top level is asked for.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        confirmMoveMimirComponentId = null;
+
+        string? refusal = await MimirService.MoveOffChartMinioAsync(TenantId, componentId);
+
+        if (refusal is not null)
+        {
+            // Nothing was written. The reason says what stands in the way.
+            Toasts.Error(refusal);
+            return;
+        }
+
+        // If this component's editor is open it still shows the values from before the move,
+        // and saving it would write them straight back. Closing it makes the next look fresh.
+
+        if (selectedComponentId == componentId)
+        {
+            selectedComponentId = null;
+        }
+
+        Toasts.Success("Mimir's values now use the bundled store. Apply the component to make the change on the cluster.");
         await LoadComponents();
     }
 

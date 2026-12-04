@@ -972,6 +972,16 @@ public class ComponentLifecycleService(
         // its own copy, so a fix shipped in the catalog reaches new installs and nothing else.
         // (Subcharts do not have this problem — they re-read SubchartDefaultValues every apply,
         // which is why an istiod change lands while the same edit to a gateway does not.)
+        //
+        // One key must not arrive that way. The catalog's Mimir now says `minio.enabled: false`,
+        // and for a Mimir whose values never mentioned MinIO the fill-in would add that line and
+        // Helm would delete MinIO's volume on this very apply. So the chart's own default is
+        // written down first, where it was only implied.
+        if (component.HelmChartName == "mimir-distributed")
+        {
+            valuesYaml = MimirService.PinChartMinio(valuesYaml);
+        }
+
         valuesYaml = FillMissingCatalogDefaults(valuesYaml, valuesCatalog?.DefaultValues);
 
         // trust-manager: `secretTargets.enabled: true` without the permission that goes with it produces a
