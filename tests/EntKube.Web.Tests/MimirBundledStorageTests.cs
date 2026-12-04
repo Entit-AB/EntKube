@@ -100,22 +100,71 @@ public class MimirBundledStorageTests : IDisposable
 
     /// <summary>
     /// Each object of the bundled store is a template of its own, and each one renders nothing
-    /// unless the store is switched on and the chart's MinIO is off. The second half matters for
-    /// an install from before the change: its values still say <c>minio.enabled: true</c>, and it
-    /// must not grow a second, unused store if these objects ever reach it.
+    /// unless the store is switched on and either the chart's MinIO is off or a copy out of it
+    /// is under way. That matters for an install from before the change: its values still say
+    /// <c>minio.enabled: true</c>, and it must not grow a second, unused store just because
+    /// these objects reached it.
     /// </summary>
     [Fact]
-    public void Every_object_of_the_bundled_store_is_guarded_by_the_same_two_switches()
+    public void Every_object_of_the_bundled_store_is_guarded_by_the_same_switches()
     {
-        List<string> objects = ExtraObjects(Mimir.DefaultValues!);
+        List<string> store = ExtraObjects(Mimir.DefaultValues!).Where(o => Kind(o) != "Deployment").ToList();
 
-        objects.Select(Kind).Should().BeEquivalentTo(["Secret", "Service", "NetworkPolicy", "StatefulSet"]);
+        store.Select(Kind).Should().BeEquivalentTo(["Secret", "Service", "NetworkPolicy", "StatefulSet"]);
 
-        foreach (string template in objects)
+        foreach (string template in store)
         {
-            template.TrimStart().Should().StartWith("{{- if and ((.Values.objectStore).enabled) (not .Values.minio.enabled) }}");
+            template.TrimStart().Should().StartWith(
+                "{{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}");
             template.TrimEnd().Should().EndWith("{{- end }}");
         }
+    }
+
+    /// <summary>
+    /// The one object that is not the store: the pod that copies an old MinIO into it. It exists
+    /// only while the chart's MinIO is still installed and somebody asked for the copy, so a new
+    /// install never has it and a finished move loses it.
+    /// </summary>
+    [Fact]
+    public void The_copier_exists_only_while_minio_is_installed_and_a_copy_was_asked_for()
+    {
+        string copier = ExtraObjects(Mimir.DefaultValues!).Single(o => Kind(o) == "Deployment");
+
+        copier.TrimStart().Should().StartWith(
+            "{{- if and ((.Values.objectStore).enabled) .Values.minio.enabled ((.Values.objectStore).copyFromMinio) }}");
+        copier.TrimEnd().Should().EndWith("{{- end }}");
+        YamlFormMerger.ExtractValue(Mimir.DefaultValues!, "objectStore.copyFromMinio").Should().Be("false");
+    }
+
+    /// <summary>
+    /// The copier only ever adds to the store. If MinIO came back empty, or half its listing went
+    /// missing, a mirroring copy would delete from the store whatever it no longer saw.
+    /// </summary>
+    [Fact]
+    public void The_copier_never_deletes_anything_from_the_store()
+    {
+        string copier = ExtraObjects(Mimir.DefaultValues!).Single(o => Kind(o) == "Deployment");
+
+        copier.Should().Contain("rclone copy ");
+        copier.Should().NotContain("rclone sync");
+        copier.Should().NotContain("rclone delete");
+        copier.Should().NotContain("rclone purge");
+        copier.Should().NotContain("rclone move");
+    }
+
+    /// <summary>
+    /// MinIO's three kinds of content sit in two buckets; the store has one bucket and a prefix
+    /// for each kind. Rules and Alertmanager configuration share MinIO's second bucket, so it is
+    /// copied under both prefixes and each reader finds its own folders there.
+    /// </summary>
+    [Fact]
+    public void The_copier_puts_each_of_minios_buckets_under_the_prefix_mimir_will_read()
+    {
+        string copier = ExtraObjects(Mimir.DefaultValues!).Single(o => Kind(o) == "Deployment");
+
+        copier.Should().Contain("rclone copy \"minio:$old-tsdb\" \"store:$new/blocks\"");
+        copier.Should().Contain("rclone copy \"minio:$old-ruler\" \"store:$new/ruler\"");
+        copier.Should().Contain("rclone copy \"minio:$old-ruler\" \"store:$new/alertmanager\"");
     }
 
     /// <summary>
@@ -379,7 +428,7 @@ public class MimirBundledStorageTests : IDisposable
         Guid componentId = SeedMimir(RegisteredBefore, releaseName: "metrics");
         VaultService vault = testDb.CreateVaultService();
 
-        string? refusal = await Build(vault).MoveOffChartMinioAsync(tenantId, componentId);
+        string? refusal = await Build(vault).MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true);
 
         refusal.Should().BeNull();
 
@@ -407,7 +456,7 @@ public class MimirBundledStorageTests : IDisposable
     {
         Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
 
-        await Build(testDb.CreateVaultService()).MoveOffChartMinioAsync(tenantId, componentId);
+        await Build(testDb.CreateVaultService()).MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true);
 
         string values = StoredValues(componentId);
         YamlFormMerger.ExtractValue(values, "image.tag").Should().Be("3.0.0");
@@ -427,7 +476,7 @@ public class MimirBundledStorageTests : IDisposable
         VaultService vault = testDb.CreateVaultService();
         MimirService sut = Build(vault);
 
-        await sut.MoveOffChartMinioAsync(tenantId, componentId);
+        await sut.MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true);
         string? key = await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-secret-key");
         string moved = StoredValues(componentId);
 
@@ -435,7 +484,7 @@ public class MimirBundledStorageTests : IDisposable
 
         MimirService.RunsOnChartMinio(moved).Should().BeFalse();
         (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-secret-key")).Should().Be(key);
-        (await sut.MoveOffChartMinioAsync(tenantId, componentId)).Should().Contain("not on the chart's MinIO");
+        (await sut.MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true)).Should().Contain("not on the chart's MinIO");
     }
 
     /// <summary>
@@ -449,7 +498,7 @@ public class MimirBundledStorageTests : IDisposable
         Guid componentId = SeedMimir(linked, releaseName: "mimir");
         VaultService vault = testDb.CreateVaultService();
 
-        string? refusal = await Build(vault).MoveOffChartMinioAsync(tenantId, componentId);
+        string? refusal = await Build(vault).MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true);
 
         refusal.Should().Contain("not on the chart's MinIO");
         StoredValues(componentId).Should().Be(linked);
@@ -466,10 +515,241 @@ public class MimirBundledStorageTests : IDisposable
     {
         Guid componentId = SeedMimir("", releaseName: "mimir");
 
-        string? refusal = await Build(testDb.CreateVaultService()).MoveOffChartMinioAsync(tenantId, componentId);
+        string? refusal = await Build(testDb.CreateVaultService()).MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true);
 
         refusal.Should().Contain("no values");
         StoredValues(componentId).Should().BeEmpty();
+    }
+
+    // ── Copying the blocks across before the move ───────────────────────────────────────────
+
+    /// <summary>
+    /// Asking for a copy changes nothing about where Mimir reads and writes: MinIO stays on, and
+    /// the store comes up beside it with a pod that copies into it. The chart writes MinIO's
+    /// address into each of Mimir's three stores, which outranks the shared section, so naming
+    /// the new store there is inert for now. The prefixes are a different matter: one of those
+    /// set early would send Mimir looking for its blocks in a folder MinIO does not have.
+    /// </summary>
+    [Fact]
+    public async Task Asking_for_a_copy_brings_up_the_store_beside_minio_and_leaves_mimir_where_it_is()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "metrics");
+        VaultService vault = testDb.CreateVaultService();
+
+        string? refusal = await Build(vault).StartCopyFromChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().BeNull();
+
+        string values = StoredValues(componentId);
+        YamlFormMerger.ExtractValue(values, "minio.enabled").Should().Be("true");
+        YamlFormMerger.ExtractValue(values, "objectStore.enabled").Should().Be("true");
+        YamlFormMerger.ExtractValue(values, "objectStore.copyFromMinio").Should().Be("true");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.common.storage.s3.endpoint").Should().Be("metrics-objectstore:8333");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.common.storage.s3.bucket_name").Should().Be("mimir");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.blocks_storage.storage_prefix").Should().BeNull();
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.ruler_storage.storage_prefix").Should().BeNull();
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.alertmanager_storage.storage_prefix").Should().BeNull();
+
+        MimirService.RunsOnChartMinio(values).Should().BeTrue();
+        MimirService.CopiesFromChartMinio(values).Should().BeTrue();
+        ExtraObjects(values).Should().Equal(ExtraObjects(Mimir.DefaultValues!));
+        (await vault.GetComponentSecretValueAsync(tenantId, componentId, "mimir-s3-access-key")).Should().StartWith("EK");
+    }
+
+    [Fact]
+    public async Task A_copy_is_refused_for_a_mimir_that_is_not_on_minio()
+    {
+        const string linked = "minio:\n  enabled: false\nobjectStore:\n  enabled: false\n";
+        Guid componentId = SeedMimir(linked, releaseName: "mimir");
+
+        string? refusal = await Build(testDb.CreateVaultService()).StartCopyFromChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().Contain("not on the chart's MinIO");
+        StoredValues(componentId).Should().Be(linked);
+    }
+
+    [Fact]
+    public async Task A_copy_is_refused_for_a_mimir_with_no_values_of_its_own()
+    {
+        Guid componentId = SeedMimir("", releaseName: "mimir");
+
+        string? refusal = await Build(testDb.CreateVaultService()).StartCopyFromChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().Contain("no values");
+        StoredValues(componentId).Should().BeEmpty();
+    }
+
+    /// <summary>Only a Mimir whose values ask for the copy, with MinIO still on, is copying.</summary>
+    [Theory]
+    [InlineData("minio:\n  enabled: true\nobjectStore:\n  enabled: true\n  copyFromMinio: true\n", true)]
+    [InlineData("objectStore:\n  enabled: true\n  copyFromMinio: true\n", true)]
+    [InlineData("minio:\n  enabled: true\nobjectStore:\n  enabled: true\n  copyFromMinio: false\n", false)]
+    [InlineData("minio:\n  enabled: true\nobjectStore:\n  enabled: true\n", false)]
+    [InlineData("minio:\n  enabled: false\nobjectStore:\n  enabled: true\n  copyFromMinio: true\n", false)]
+    [InlineData("minio:\n  enabled: true\nobjectStore:\n  enabled: false\n  copyFromMinio: true\n", false)]
+    public void A_mimir_is_copying_only_while_minio_is_on_and_the_copy_was_asked_for(string values, bool copying)
+    {
+        MimirService.CopiesFromChartMinio(values).Should().Be(copying);
+    }
+
+    /// <summary>Changing one's mind puts the values back to a plain Mimir on MinIO.</summary>
+    [Fact]
+    public async Task Stopping_the_copy_leaves_a_mimir_that_is_simply_on_minio_again()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+        MimirService sut = Build(testDb.CreateVaultService());
+        await sut.StartCopyFromChartMinioAsync(tenantId, componentId);
+
+        string? refusal = await sut.StopCopyFromChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().BeNull();
+        string values = StoredValues(componentId);
+        MimirService.CopiesFromChartMinio(values).Should().BeFalse();
+        MimirService.RunsOnChartMinio(values).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Stopping_a_copy_that_was_never_started_is_refused()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+
+        string? refusal = await Build(testDb.CreateVaultService()).StopCopyFromChartMinioAsync(tenantId, componentId);
+
+        refusal.Should().Contain("No copy");
+        StoredValues(componentId).Should().Be(RegisteredBefore);
+    }
+
+    // The copier ends every pass with one line. These are the lines it can end with.
+
+    private static readonly DateTimeOffset Now = new(2026, 12, 4, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void A_clean_pass_a_few_minutes_ago_with_everything_across_means_the_copy_is_in_step()
+    {
+        const string log = "some rclone notice\nentkube-copy pass=1 failed=1 finished=2026-12-04T09:40:00Z minio=40 store=12\n"
+            + "entkube-copy pass=2 failed=0 finished=2026-12-04T09:56:00Z minio=41 store=41\n";
+
+        MimirCopyStatus status = MimirService.ReadCopyLog(log, Now);
+
+        status.InStep.Should().BeTrue();
+        status.Summary.Should().Contain("41");
+        status.Summary.Should().Contain("09:56");
+    }
+
+    /// <summary>
+    /// The store may hold more than MinIO: the copier never deletes, and Mimir's compactor
+    /// removes old blocks from MinIO while the copy runs.
+    /// </summary>
+    [Fact]
+    public void A_store_holding_more_than_minio_is_still_in_step()
+    {
+        MimirService.ReadCopyLog("entkube-copy pass=7 failed=0 finished=2026-12-04T09:58:00Z minio=38 store=41\n", Now)
+            .InStep.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null, "No copy")]
+    [InlineData("", "No copy")]
+    [InlineData("2026/12/04 09:59:00 NOTICE: something\n", "first pass")]
+    [InlineData("entkube-copy pass=3 failed=1 finished=2026-12-04T09:58:00Z minio=41 store=41\n", "could not copy everything")]
+    [InlineData("entkube-copy pass=3 failed=0 finished=2026-12-04T09:58:00Z minio=41 store=40\n", "fewer")]
+    [InlineData("entkube-copy pass=3 failed=0 finished=2026-12-04T09:58:00Z minio= store=\n", "could not be counted")]
+    [InlineData("entkube-copy pass=3 failed=0 finished=2026-12-04T09:30:00Z minio=41 store=41\n", "stopped")]
+    public void Anything_short_of_a_recent_clean_and_complete_pass_is_not_in_step(string? log, string because)
+    {
+        MimirCopyStatus status = MimirService.ReadCopyLog(log, Now);
+
+        status.InStep.Should().BeFalse();
+        status.Summary.Should().Contain(because);
+    }
+
+    /// <summary>
+    /// The switch is where MinIO's volume is given up. With a copy asked for, it goes ahead only
+    /// when the copier's own last line says everything is across.
+    /// </summary>
+    [Fact]
+    public async Task The_move_goes_ahead_once_the_copier_reports_everything_across()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "metrics");
+        string line = $"entkube-copy pass=4 failed=0 finished={DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ssZ} minio=41 store=41\n";
+        MimirService sut = Build(testDb.CreateVaultService(), copierLog: line);
+        await sut.StartCopyFromChartMinioAsync(tenantId, componentId);
+
+        string? refusal = await sut.MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: false);
+
+        refusal.Should().BeNull();
+        string values = StoredValues(componentId);
+        YamlFormMerger.ExtractValue(values, "minio.enabled").Should().Be("false");
+        YamlFormMerger.ExtractValue(values, "objectStore.copyFromMinio").Should().Be("false");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.blocks_storage.storage_prefix").Should().Be("blocks");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.ruler_storage.storage_prefix").Should().Be("ruler");
+        YamlFormMerger.ExtractValue(values, "mimir.structuredConfig.alertmanager_storage.storage_prefix").Should().Be("alertmanager");
+        readCopierLogOf.Should().Be(("deploy/metrics-objectstore-copy", "monitoring", "copy"));
+    }
+
+    [Fact]
+    public async Task The_move_is_refused_while_the_copier_has_not_reported_everything_across()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+        string line = $"entkube-copy pass=4 failed=1 finished={DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ssZ} minio=41 store=17\n";
+        MimirService sut = Build(testDb.CreateVaultService(), copierLog: line);
+        await sut.StartCopyFromChartMinioAsync(tenantId, componentId);
+        string copying = StoredValues(componentId);
+
+        string? refusal = await sut.MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: false);
+
+        refusal.Should().Contain("could not copy everything");
+        StoredValues(componentId).Should().Be(copying);
+    }
+
+    /// <summary>
+    /// Before the component has been applied there is no copier on the cluster, and asking for
+    /// its log fails. That is "not copied", never "nothing left to copy".
+    /// </summary>
+    [Fact]
+    public async Task The_move_is_refused_when_the_copier_cannot_be_read()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+        MimirService sut = Build(testDb.CreateVaultService(), copierLog: null);
+        await sut.StartCopyFromChartMinioAsync(tenantId, componentId);
+        string copying = StoredValues(componentId);
+
+        string? refusal = await sut.MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: false);
+
+        refusal.Should().Contain("No copy");
+        StoredValues(componentId).Should().Be(copying);
+    }
+
+    [Fact]
+    public async Task A_move_that_expects_a_copy_is_refused_when_none_was_asked_for()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+
+        string? refusal = await Build(testDb.CreateVaultService())
+            .MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: false);
+
+        refusal.Should().Contain("No copy");
+        StoredValues(componentId).Should().Be(RegisteredBefore);
+    }
+
+    /// <summary>
+    /// An operator whose MinIO died halfway can still leave it. That is their decision to make,
+    /// said out loud, and it does not ask the copier anything.
+    /// </summary>
+    [Fact]
+    public async Task Leaving_the_blocks_behind_goes_ahead_whatever_the_copier_says()
+    {
+        Guid componentId = SeedMimir(RegisteredBefore, releaseName: "mimir");
+        MimirService sut = Build(testDb.CreateVaultService(), copierLog: null);
+        await sut.StartCopyFromChartMinioAsync(tenantId, componentId);
+
+        string? refusal = await sut.MoveOffChartMinioAsync(tenantId, componentId, leaveBlocksBehind: true);
+
+        refusal.Should().BeNull();
+        string values = StoredValues(componentId);
+        YamlFormMerger.ExtractValue(values, "minio.enabled").Should().Be("false");
+        YamlFormMerger.ExtractValue(values, "objectStore.copyFromMinio").Should().Be("false");
+        readCopierLogOf.Should().BeNull();
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────
@@ -497,8 +777,27 @@ public class MimirBundledStorageTests : IDisposable
         return db.ClusterComponents.Single(c => c.Id == componentId).HelmValues!;
     }
 
-    private MimirService Build(VaultService vault)
+    /// <summary>Which log the service last asked the cluster for: target, namespace, container.</summary>
+    private (string Target, string Namespace, string? Container)? readCopierLogOf;
+
+    /// <param name="copierLog">What the cluster answers when asked for the copier's log; null for "there is no such pod".</param>
+    private MimirService Build(VaultService vault, string? copierLog = null)
     {
+        Mock<EntKube.Web.Services.Clusters.IClusterClient> cluster = new();
+        cluster
+            .Setup(c => c.GetPodLogsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Returns((string target, string ns, int _, string? container, CancellationToken _) =>
+            {
+                readCopierLogOf = (target, ns, container);
+
+                return copierLog is null
+                    ? Task.FromException<string>(new InvalidOperationException("deployments.apps \"copy\" not found"))
+                    : Task.FromResult(copierLog);
+            });
+
+        Mock<EntKube.Web.Services.Clusters.IClusterClientFactory> reach = new();
+        reach.Setup(f => f.ForAsync(tenantId, clusterId, It.IsAny<CancellationToken>())).ReturnsAsync(cluster.Object);
+
         Mock<IKubernetesClientFactory> k8s = new();
         Mock<IHttpClientFactory> innerHttp = new();
         innerHttp.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient());
@@ -518,7 +817,7 @@ public class MimirBundledStorageTests : IDisposable
 
         return new MimirService(
             new EntKube.Web.Modules.Api.DataServicesApi(testDb.Factory), vault, storageService,
-            new EntKube.Web.Modules.Api.CatalogApi(testDb.Factory));
+            new EntKube.Web.Modules.Api.CatalogApi(testDb.Factory), reach.Object);
     }
 
     /// <summary>The templates under <c>extraObjects</c>, each as the text the chart will render.</summary>

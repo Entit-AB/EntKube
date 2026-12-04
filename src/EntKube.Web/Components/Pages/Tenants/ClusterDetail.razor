@@ -1094,7 +1094,57 @@ else if (section == "components")
                         }
 
                         @* ── A Mimir still on the chart's MinIO ── *@
-                        @if (IsMimirOnChartMinio(comp))
+                        @if (IsMimirCopyingFromMinio(comp))
+                        {
+                            <div class="px-3 py-2 bg-info bg-opacity-10 border-top">
+                                <div class="d-flex align-items-start gap-2">
+                                    <i class="bi bi-arrow-left-right text-info mt-1"></i>
+                                    <div class="flex-grow-1">
+                                        <small class="fw-semibold">This Mimir's MinIO is being copied into the bundled store</small>
+                                        <div class="small text-muted">
+                                            Mimir still reads and writes MinIO. Once this component has been applied, a small pod copies
+                                            MinIO's buckets into the new store every five minutes. When a pass has brought everything
+                                            across, Mimir can be switched over.
+                                        </div>
+                                        @if (mimirCopyCheckedComponentId == comp.Id && mimirCopyStatus is not null)
+                                        {
+                                            <div class="small mt-2">
+                                                <i class="bi @(mimirCopyStatus.InStep ? "bi-check-circle text-success" : "bi-hourglass-split text-warning")"></i>
+                                                @mimirCopyStatus.Summary
+                                            </div>
+                                        }
+                                        @if (confirmMoveMimirComponentId == comp.Id)
+                                        {
+                                            <div class="small mt-2">
+                                                <strong>Switching without the copy starts Mimir on whatever is in the store now.</strong> The next apply
+                                                removes MinIO <strong>together with its volume</strong>, and every metric block, rule and Alertmanager
+                                                configuration that has not been copied is deleted with it.
+                                            </div>
+                                            <div class="d-flex gap-1 mt-2">
+                                                <button class="btn btn-sm btn-danger" @onclick="() => MoveMimirOffMinio(comp.Id, true)">Switch anyway</button>
+                                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmMoveMimirComponentId = null">Cancel</button>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="d-flex flex-wrap gap-1 mt-2">
+                                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => CheckMimirCopy(comp.Id)">Check the copy</button>
+                                                @if (mimirCopyCheckedComponentId == comp.Id && mimirCopyStatus is { InStep: true })
+                                                {
+                                                    <button class="btn btn-sm btn-primary" @onclick="() => MoveMimirOffMinio(comp.Id, false)"
+                                                            title="Rewrites the values so that the next apply moves Mimir to the store and removes MinIO and its volume. What Mimir uploads between the last pass and that apply is not copied.">
+                                                        Switch Mimir to the store
+                                                    </button>
+                                                }
+                                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => StopMimirCopy(comp.Id)">Stop copying</button>
+                                                <button class="btn btn-sm btn-outline-danger" @onclick="() => confirmMoveMimirComponentId = comp.Id">Switch without the copy…</button>
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                        else if (IsMimirOnChartMinio(comp))
                         {
                             <div class="px-3 py-2 bg-warning bg-opacity-10 border-top">
                                 <div class="d-flex align-items-start gap-2">
@@ -1109,13 +1159,21 @@ else if (section == "components")
                                         @if (confirmMoveMimirComponentId == comp.Id)
                                         {
                                             <div class="small mt-2">
-                                                <strong>Moving starts Mimir on an empty store.</strong> EntKube rewrites this component's values so that
-                                                Mimir uses a small SeaweedFS inside its own release. Nothing changes on the cluster until you apply the
-                                                component. That apply removes MinIO <strong>together with its volume</strong>: every metric block,
-                                                recording and alerting rule, and Alertmanager configuration stored there is deleted. Nothing is copied across.
+                                                EntKube can move this Mimir to a small SeaweedFS inside its own release. Either way only this
+                                                component's values change now; the cluster changes when you apply the component.
                                             </div>
-                                            <div class="d-flex gap-1 mt-2">
-                                                <button class="btn btn-sm btn-danger" @onclick="() => MoveMimirOffMinio(comp.Id)">Move and start empty</button>
+                                            <div class="small mt-2">
+                                                <strong>Copy first</strong> works while MinIO is still running. The next apply brings the new store up
+                                                beside MinIO and starts copying; Mimir stays on MinIO until you switch it over from this row.
+                                            </div>
+                                            <div class="small mt-2">
+                                                <strong>Moving empty</strong> is for a MinIO that is already gone or holds nothing worth keeping. The next
+                                                apply removes MinIO <strong>together with its volume</strong>: every metric block, recording and alerting
+                                                rule, and Alertmanager configuration stored there is deleted, and nothing is copied.
+                                            </div>
+                                            <div class="d-flex flex-wrap gap-1 mt-2">
+                                                <button class="btn btn-sm btn-primary" @onclick="() => StartMimirCopy(comp.Id)">Copy first</button>
+                                                <button class="btn btn-sm btn-danger" @onclick="() => MoveMimirOffMinio(comp.Id, true)">Move and start empty</button>
                                                 <button class="btn btn-sm btn-outline-secondary" @onclick="() => confirmMoveMimirComponentId = null">Cancel</button>
                                             </div>
                                         }
@@ -2053,6 +2111,10 @@ else if (section == "components")
     private string? componentError;
     private Guid? confirmDeleteComponentId;
     private Guid? confirmMoveMimirComponentId;
+
+    // What the copier of a Mimir being moved off MinIO last said, and for which component it was asked.
+    private Guid? mimirCopyCheckedComponentId;
+    private MimirCopyStatus? mimirCopyStatus;
     private Guid? selectedComponentId;
     private string compDetailTab = "config";
 
@@ -3346,11 +3408,91 @@ else if (section == "components")
     }
 
     /// <summary>
+    /// Whether a component is a Mimir whose MinIO is being copied into the bundled store, which
+    /// is what decides if the row shows the copy and offers the switch. Like the question above,
+    /// it only reads values the page already holds.
+    /// </summary>
+    private static bool IsMimirCopyingFromMinio(ClusterComponent comp)
+    {
+        return comp.HelmChartName == "mimir-distributed" && MimirService.CopiesFromChartMinio(comp.HelmValues);
+    }
+
+    /// <summary>
+    /// An operator wants a Mimir off the chart's MinIO with its blocks. This writes the request
+    /// into the component's values: the next apply brings the new store up beside MinIO and
+    /// starts the copy. Mimir stays where it is.
+    /// </summary>
+    private async Task StartMimirCopy(Guid componentId)
+    {
+        // Nothing is deleted by this, but it decides how a component's storage is laid out and
+        // adds a workload to the cluster at the next apply, so it is asked at the same level as
+        // the move it leads to.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        confirmMoveMimirComponentId = null;
+
+        string? refusal = await MimirService.StartCopyFromChartMinioAsync(TenantId, componentId);
+
+        if (refusal is not null)
+        {
+            Toasts.Error(refusal);
+            return;
+        }
+
+        ForgetWhatTheMimirRowKnew(componentId);
+
+        Toasts.Success("The copy is set up in Mimir's values. Apply the component to start it; Mimir stays on MinIO meanwhile.");
+        await LoadComponents();
+    }
+
+    /// <summary>
+    /// The operator changed their mind about copying. The request is taken out of the values
+    /// again, and Mimir, which never left MinIO, is back to being simply a Mimir on MinIO.
+    /// </summary>
+    private async Task StopMimirCopy(Guid componentId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        string? refusal = await MimirService.StopCopyFromChartMinioAsync(TenantId, componentId);
+
+        if (refusal is not null)
+        {
+            Toasts.Error(refusal);
+            return;
+        }
+
+        ForgetWhatTheMimirRowKnew(componentId);
+
+        Toasts.Success("The copy is no longer asked for. Apply the component to remove the copier and the store's pod.");
+        await LoadComponents();
+    }
+
+    /// <summary>
+    /// The operator asks how far the copy is. We read the end of the copier's log from the
+    /// cluster and show what its last pass said. Nothing is changed anywhere.
+    /// </summary>
+    private async Task CheckMimirCopy(Guid componentId)
+    {
+        mimirCopyStatus = await MimirService.GetCopyStatusAsync(TenantId, componentId);
+        mimirCopyCheckedComponentId = componentId;
+    }
+
+    /// <summary>
     /// An operator confirmed that a Mimir should leave the chart's MinIO for the store bundled in
     /// its own release. Only the component's values and the vault change here; the cluster is
     /// touched when they apply the component afterwards.
+    ///
+    /// <para><paramref name="leaveBlocksBehind"/> is the operator saying that whatever is not in
+    /// the store may be lost. Without it the service goes ahead only if the copier's last pass
+    /// says everything is across.</para>
     /// </summary>
-    private async Task MoveMimirOffMinio(Guid componentId)
+    private async Task MoveMimirOffMinio(Guid componentId, bool leaveBlocksBehind)
     {
         // The apply that follows this deletes MinIO's volume and everything on it. The decision
         // is taken here, so this is where the top level is asked for.
@@ -3361,7 +3503,7 @@ else if (section == "components")
 
         confirmMoveMimirComponentId = null;
 
-        string? refusal = await MimirService.MoveOffChartMinioAsync(TenantId, componentId);
+        string? refusal = await MimirService.MoveOffChartMinioAsync(TenantId, componentId, leaveBlocksBehind);
 
         if (refusal is not null)
         {
@@ -3370,16 +3512,29 @@ else if (section == "components")
             return;
         }
 
-        // If this component's editor is open it still shows the values from before the move,
-        // and saving it would write them straight back. Closing it makes the next look fresh.
+        ForgetWhatTheMimirRowKnew(componentId);
 
+        Toasts.Success("Mimir's values now use the bundled store. Apply the component to make the change on the cluster.");
+        await LoadComponents();
+    }
+
+    /// <summary>
+    /// After the values of a Mimir were rewritten, two things the page holds are stale. The
+    /// component's editor, if open, still shows the values from before, and saving it would
+    /// write them straight back. And the copier's last answer belongs to the state we just left.
+    /// </summary>
+    private void ForgetWhatTheMimirRowKnew(Guid componentId)
+    {
         if (selectedComponentId == componentId)
         {
             selectedComponentId = null;
         }
 
-        Toasts.Success("Mimir's values now use the bundled store. Apply the component to make the change on the cluster.");
-        await LoadComponents();
+        if (mimirCopyCheckedComponentId == componentId)
+        {
+            mimirCopyCheckedComponentId = null;
+            mimirCopyStatus = null;
+        }
     }
 
     private async Task DeleteComponent(Guid componentId)

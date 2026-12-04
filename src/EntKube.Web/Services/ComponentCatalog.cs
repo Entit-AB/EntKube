@@ -1411,6 +1411,13 @@ public static class ComponentCatalog
                   image: chrislusf/seaweedfs:4.54
                   size: 20Gi
                   storageClass: ""
+                  # Only for a Mimir that is being moved off the chart's MinIO with its blocks.
+                  # While this is true and MinIO is still on, the store runs beside MinIO and a
+                  # pod copies MinIO's buckets into it every five minutes. Mimir itself stays on
+                  # MinIO until `minio.enabled` goes false. EntKube sets and clears this from the
+                  # component's row on the cluster page.
+                  copyFromMinio: false
+                  copyImage: rclone/rclone:1.72.0
 
                 # Mimir's configuration is rendered into one object, the bucket's secret key
                 # included. The chart would make that a ConfigMap.
@@ -1445,7 +1452,8 @@ public static class ComponentCatalog
                       storage_prefix: alertmanager
 
                 # The bundled object store. Each object is a template of its own and renders
-                # nothing unless objectStore.enabled is true and the chart's MinIO is off.
+                # nothing unless objectStore.enabled is true and the chart's MinIO is off, or a
+                # copy out of that MinIO was asked for (objectStore.copyFromMinio).
                 #
                 # Only SeaweedFS's S3 port asks for a key. Its master, volume server and filer
                 # are bound to loopback, which is enough because they share the pod. The S3
@@ -1460,7 +1468,7 @@ public static class ComponentCatalog
                 # Service sends it nothing, until the bucket is there.
                 extraObjects:
                   - |
-                    {{- if and ((.Values.objectStore).enabled) (not .Values.minio.enabled) }}
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
                     apiVersion: v1
                     kind: Secret
                     metadata:
@@ -1475,7 +1483,7 @@ public static class ComponentCatalog
                       secret-key: {{ required "The bundled object store needs mimir.structuredConfig.common.storage.s3.secret_access_key; without a key it would accept anyone." ((((((.Values.mimir).structuredConfig).common).storage).s3).secret_access_key) | quote }}
                     {{- end }}
                   - |
-                    {{- if and ((.Values.objectStore).enabled) (not .Values.minio.enabled) }}
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
                     apiVersion: v1
                     kind: Service
                     metadata:
@@ -1494,7 +1502,7 @@ public static class ComponentCatalog
                           targetPort: s3
                     {{- end }}
                   - |
-                    {{- if and ((.Values.objectStore).enabled) (not .Values.minio.enabled) }}
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
                     apiVersion: networking.k8s.io/v1
                     kind: NetworkPolicy
                     metadata:
@@ -1519,7 +1527,7 @@ public static class ComponentCatalog
                               port: 8333
                     {{- end }}
                   - |
-                    {{- if and ((.Values.objectStore).enabled) (not .Values.minio.enabled) }}
+                    {{- if and ((.Values.objectStore).enabled) (or (not .Values.minio.enabled) ((.Values.objectStore).copyFromMinio)) }}
                     apiVersion: apps/v1
                     kind: StatefulSet
                     metadata:
@@ -1649,6 +1657,118 @@ public static class ComponentCatalog
                             resources:
                               requests:
                                 storage: {{ .Values.objectStore.size | quote }}
+                    {{- end }}
+                  # The copier, for a Mimir on its way off the chart's MinIO. It lists both of
+                  # MinIO's buckets every five minutes and copies into the store whatever is not
+                  # there yet: blocks under blocks/, and the second bucket (rules and Alertmanager
+                  # configuration together) under both ruler/ and alertmanager/, which is where
+                  # Mimir will look for each once it has moved. It never deletes from the store.
+                  # Every pass ends with one "entkube-copy" line, which EntKube reads before it
+                  # lets anybody give MinIO up.
+                  - |
+                    {{- if and ((.Values.objectStore).enabled) .Values.minio.enabled ((.Values.objectStore).copyFromMinio) }}
+                    apiVersion: apps/v1
+                    kind: Deployment
+                    metadata:
+                      name: {{ .Release.Name }}-objectstore-copy
+                      namespace: {{ .Release.Namespace }}
+                      labels:
+                        app.kubernetes.io/name: mimir-objectstore-copy
+                        app.kubernetes.io/instance: {{ .Release.Name }}
+                    spec:
+                      replicas: 1
+                      strategy:
+                        type: Recreate
+                      selector:
+                        matchLabels:
+                          app.kubernetes.io/name: mimir-objectstore-copy
+                          app.kubernetes.io/instance: {{ .Release.Name }}
+                      template:
+                        metadata:
+                          labels:
+                            app.kubernetes.io/name: mimir-objectstore-copy
+                            app.kubernetes.io/instance: {{ .Release.Name }}
+                        spec:
+                          automountServiceAccountToken: false
+                          securityContext:
+                            runAsNonRoot: true
+                            runAsUser: 1000
+                            runAsGroup: 1000
+                            seccompProfile:
+                              type: RuntimeDefault
+                          containers:
+                            - name: copy
+                              image: {{ .Values.objectStore.copyImage | default "rclone/rclone:1.72.0" | quote }}
+                              command: ["/bin/sh", "-c"]
+                              args:
+                                - |
+                                  old={{ include "mimir.minioBucketPrefix" . | quote }}
+                                  new={{ .Values.mimir.structuredConfig.common.storage.s3.bucket_name | quote }}
+                                  count() { rclone size "$1" --json 2>/dev/null | sed -n 's/.*"count":\([0-9]*\).*/\1/p'; }
+                                  pass=0
+                                  while true; do
+                                    pass=$((pass+1))
+                                    failed=0
+                                    rclone copy "minio:$old-tsdb" "store:$new/blocks" --checksum --s3-no-check-bucket --transfers 4 || failed=1
+                                    rclone copy "minio:$old-ruler" "store:$new/ruler" --checksum --s3-no-check-bucket --transfers 4 || failed=1
+                                    rclone copy "minio:$old-ruler" "store:$new/alertmanager" --checksum --s3-no-check-bucket --transfers 4 || failed=1
+                                    echo "entkube-copy pass=$pass failed=$failed finished=$(date -u +%Y-%m-%dT%H:%M:%SZ) minio=$(count "minio:$old-tsdb") store=$(count "store:$new/blocks")"
+                                    sleep 300
+                                  done
+                              env:
+                                - name: HOME
+                                  value: /tmp
+                                - name: RCLONE_CONFIG
+                                  value: /tmp/rclone.conf
+                                - name: RCLONE_CONFIG_MINIO_TYPE
+                                  value: s3
+                                - name: RCLONE_CONFIG_MINIO_PROVIDER
+                                  value: Minio
+                                - name: RCLONE_CONFIG_MINIO_ENDPOINT
+                                  value: http://{{ template "minio.fullname" .Subcharts.minio }}:{{ .Values.minio.service.port }}
+                                - name: RCLONE_CONFIG_MINIO_ACCESS_KEY_ID
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ template "minio.fullname" .Subcharts.minio }}
+                                      key: rootUser
+                                - name: RCLONE_CONFIG_MINIO_SECRET_ACCESS_KEY
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ template "minio.fullname" .Subcharts.minio }}
+                                      key: rootPassword
+                                - name: RCLONE_CONFIG_STORE_TYPE
+                                  value: s3
+                                - name: RCLONE_CONFIG_STORE_PROVIDER
+                                  value: SeaweedFS
+                                - name: RCLONE_CONFIG_STORE_ENDPOINT
+                                  value: http://{{ .Release.Name }}-objectstore:8333
+                                - name: RCLONE_CONFIG_STORE_ACCESS_KEY_ID
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ .Release.Name }}-objectstore
+                                      key: access-key
+                                - name: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
+                                  valueFrom:
+                                    secretKeyRef:
+                                      name: {{ .Release.Name }}-objectstore
+                                      key: secret-key
+                              resources:
+                                requests:
+                                  cpu: 50m
+                                  memory: 64Mi
+                                limits:
+                                  memory: 512Mi
+                              securityContext:
+                                allowPrivilegeEscalation: false
+                                readOnlyRootFilesystem: true
+                                capabilities:
+                                  drop: ["ALL"]
+                              volumeMounts:
+                                - name: tmp
+                                  mountPath: /tmp
+                          volumes:
+                            - name: tmp
+                              emptyDir: {}
                     {{- end }}
                 """
         },
