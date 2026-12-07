@@ -280,6 +280,15 @@
                     <label class="form-label small mb-0" for="own-disk">Disk to install to</label>
                     <input id="own-disk" class="form-control form-control-sm" placeholder="/dev/sda" @bind="ownInstallDisk" disabled="@busy" />
                 </div>
+                <div class="col-md-12">
+                    <label class="form-label small mb-0" for="own-mirrors">Registry mirrors (optional)</label>
+                    <textarea id="own-mirrors" class="form-control form-control-sm font-monospace" rows="3" @bind="ownRegistryMirrors" disabled="@busy"
+                              placeholder="docker.io=https://cache.example.com/docker.io&#10;ghcr.io=https://cache.example.com/ghcr.io"></textarea>
+                    <div class="form-text">
+                        For machines that cannot reach the public registries: one line per registry, as
+                        <code>registry=address to pull through</code>. Every machine added later gets the same.
+                    </div>
+                </div>
             </div>
             @if (busy)
             {
@@ -360,6 +369,7 @@
     private string ownFirstAddress = "";
     private string ownFingerprint = "";
     private string ownInstallDisk = "/dev/sda";
+    private string ownRegistryMirrors = "";
 
     private Mode mode = Mode.Provision;
     private Step step = Step.Target;
@@ -547,7 +557,8 @@
 
         EntKube.Web.Services.BareMetal.NewTalosCluster request = new EntKube.Web.Services.BareMetal.NewTalosCluster(
             environmentId, ownName.Trim(), ownEndpoint.Trim(), ownKubernetesVersion.Trim(), ownControlPlanes,
-            NullIfBlank(ownInstallDisk), ownFirstAddress.Trim(), NullIfBlank(ownFingerprint), RegistryMirrors: []);
+            NullIfBlank(ownInstallDisk), ownFirstAddress.Trim(), NullIfBlank(ownFingerprint),
+            RegistryMirrors: ownRegistryMirrors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
         EntKube.Web.Services.BareMetal.BareMetalOutcome outcome = await TalosClusters.CreateAsync(TenantId, request);
 

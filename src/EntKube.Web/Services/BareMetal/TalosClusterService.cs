@@ -20,6 +20,13 @@ public sealed record TalosCommandResult(int ExitCode, string Output, string Erro
 /// </summary>
 public delegate Task<TalosCommandResult> TalosCommandRunner(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct);
 
+/// <summary>
+/// Takes the Kubernetes node of the machine at an address out of the cluster's list, once
+/// the machine itself is gone. Returns null when the node is gone (or was never there), and
+/// otherwise why it is still listed. A function so that this service needs no cluster to be tested.
+/// </summary>
+public delegate Task<string?> NodeForgetter(Guid tenantId, Guid clusterId, string address, CancellationToken ct);
+
 /// <summary>How patiently EntKube waits for a machine: how often it looks, and how many times.</summary>
 public sealed record TalosPacing(TimeSpan Interval, int Attempts)
 {
@@ -70,6 +77,7 @@ public class TalosClusterService(
     VaultService vault,
     TalosCommandRunner talosctl,
     ISnapshotStore snapshots,
+    NodeForgetter forgetNode,
     ILogger<TalosClusterService> logger,
     TalosPacing? pacing = null)
 {
@@ -378,9 +386,11 @@ public class TalosClusterService(
                 TalosCommandResult reset = await talosctl(TalosCommands.Reset(files.TalosConfig, machine.Address, machine.Address, graceful: true), Slow, ct);
                 await ForgetMachineAsync(machine.Id, ct);
 
+                string leftover = await NodeLeftoverAsync(tenantId, clusterId, machine.Address, ct);
+
                 return reset.Succeeded
-                    ? BareMetalOutcome.Done($"{machine.Address} was drained and wiped.", clusterId)
-                    : BareMetalOutcome.Done($"{machine.Address} did not answer, so it was not wiped. It is no longer listed; delete its node from the cluster if it is still shown there.", clusterId);
+                    ? BareMetalOutcome.Done($"{machine.Address} was drained and wiped.{leftover}", clusterId)
+                    : BareMetalOutcome.Done($"{machine.Address} did not answer, so it was not wiped. It is no longer listed here.{leftover}", clusterId);
             }
 
             ControlPlaneView view = await ObserveAsync(cluster, files.TalosConfig, ct);
@@ -465,7 +475,10 @@ public class TalosClusterService(
                 }
 
                 await ForgetMachineAsync(machine.Id, ct);
-                return BareMetalOutcome.Done(decision.Caution ?? $"{machine.Address} is no longer a control plane of this cluster.", clusterId);
+
+                string leftover = await NodeLeftoverAsync(tenantId, clusterId, machine.Address, ct);
+
+                return BareMetalOutcome.Done((decision.Caution ?? $"{machine.Address} is no longer a control plane of this cluster.") + leftover, clusterId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -480,7 +493,98 @@ public class TalosClusterService(
         }, ct);
     }
 
+    /// <summary>
+    /// The machine is out; now its node in Kubernetes. If that cannot be removed the machine
+    /// is still gone, so this never fails the removal: it returns a sentence to add to the
+    /// outcome, or nothing.
+    /// </summary>
+    private async Task<string> NodeLeftoverAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct)
+    {
+        string? why;
+
+        try
+        {
+            why = await forgetNode(tenantId, clusterId, address, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            why = ex.Message;
+        }
+
+        return why is null ? "" : $" Its node is still listed in Kubernetes ({why}); delete it there.";
+    }
+
+    // ──────── Taking a whole cluster down ────────
+
+    /// <summary>
+    /// The cluster is to be given up. A last snapshot is stored, so the decision can still
+    /// be undone by a restore; then every machine is wiped and sent back to waiting, the
+    /// workers first so that nothing is running when the control plane goes. The cluster's
+    /// record stays in EntKube until an operator unregisters it.
+    /// </summary>
+    public async Task<BareMetalOutcome> DecommissionAsync(
+        Guid tenantId, Guid clusterId, bool withoutSnapshot = false, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null)
+        {
+            return BareMetalOutcome.Refused("Bare-metal cluster not found.");
+        }
+
+        return await WithConfigurationAsync(tenantId, clusterId, async files =>
+        {
+            if (!await TryClaimChangeAsync(cluster.Id, "taking the cluster down", ct))
+            {
+                return BareMetalOutcome.Refused(OneAtATime);
+            }
+
+            try
+            {
+                if (!withoutSnapshot)
+                {
+                    ControlPlaneView view = await ObserveAsync(cluster, files.TalosConfig, ct);
+                    string? noSnapshot = view.Problem ?? await SnapshotAsync(tenantId, cluster, files.TalosConfig, view, "before taking the cluster down", ct);
+
+                    if (noSnapshot is not null)
+                    {
+                        return BareMetalOutcome.Refused(noSnapshot + WithoutSnapshotHint);
+                    }
+                }
+
+                // Nothing is asked to leave etcd politely: all of it is going. A machine
+                // that does not answer is named, because it still holds the cluster's keys.
+
+                List<string> silent = [];
+
+                foreach (BareMetalMachine machine in cluster.Machines.OrderByDescending(m => m.Role).ThenBy(m => m.Address))
+                {
+                    TalosCommandResult wiped = await talosctl(TalosCommands.Reset(files.TalosConfig, machine.Address, machine.Address, graceful: false), Quick, ct);
+
+                    if (!wiped.Succeeded)
+                    {
+                        silent.Add(machine.Address);
+                    }
+
+                    await ForgetMachineAsync(machine.Id, ct);
+                }
+
+                string unreachable = silent.Count == 0 ? "" : $" Not wiped, because they did not answer: {string.Join(", ", silent)}. They still hold this cluster's keys; reinstall them before using them for anything else.";
+
+                return BareMetalOutcome.Done(
+                    $"{cluster.Machines.Count - silent.Count} of {cluster.Machines.Count} machines were wiped and wait for a new configuration.{unreachable} Unregister the cluster to remove it from EntKube; its snapshots stay on their storage.",
+                    clusterId);
+            }
+            finally
+            {
+                await ReleaseChangeAsync(cluster.Id, ct);
+            }
+        }, ct);
+    }
+
     // ──────── Snapshots of etcd ────────
+
+    private static readonly string OneAtATime = ControlPlaneRules.MayAdd([], 1, anotherChangeIsRunning: true).Reason;
 
     private const string WithoutSnapshotHint = " Nothing was changed. You can choose to go on without a snapshot.";
 
@@ -515,8 +619,13 @@ public class TalosClusterService(
         return BareMetalOutcome.Done(storageLinkId is null ? "This cluster no longer has a place for snapshots." : "Snapshots of this cluster will be kept on the chosen storage.", clusterId);
     }
 
-    /// <summary>An operator asks for a snapshot now, outside any change.</summary>
-    public async Task<BareMetalOutcome> TakeSnapshotAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    /// <summary>
+    /// A snapshot outside any change: asked for by an operator, or taken by the schedule.
+    /// It holds the cluster's "changing" mark while it runs, so that no control plane is
+    /// added or removed underneath it, and so that two snapshots are never taken at once.
+    /// </summary>
+    public async Task<BareMetalOutcome> TakeSnapshotAsync(
+        Guid tenantId, Guid clusterId, string reason = "asked for by an operator", CancellationToken ct = default)
     {
         BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
 
@@ -534,11 +643,23 @@ public class TalosClusterService(
                 return BareMetalOutcome.Refused(view.Problem);
             }
 
-            string? why = await SnapshotAsync(tenantId, cluster, files.TalosConfig, view, "asked for by an operator", ct);
+            if (!await TryClaimChangeAsync(cluster.Id, "taking a snapshot of etcd", ct))
+            {
+                return BareMetalOutcome.Refused(OneAtATime);
+            }
 
-            return why is null
-                ? BareMetalOutcome.Done("A snapshot of etcd was taken and stored.", clusterId)
-                : BareMetalOutcome.Refused(why, clusterId);
+            try
+            {
+                string? why = await SnapshotAsync(tenantId, cluster, files.TalosConfig, view, reason, ct);
+
+                return why is null
+                    ? BareMetalOutcome.Done("A snapshot of etcd was taken and stored.", clusterId)
+                    : BareMetalOutcome.Refused(why, clusterId);
+            }
+            finally
+            {
+                await ReleaseChangeAsync(cluster.Id, ct);
+            }
         }, ct);
     }
 
@@ -712,7 +833,7 @@ public class TalosClusterService(
 
             if (!await TryClaimChangeAsync(cluster.Id, $"restoring from the snapshot of {snapshot.TakenAt:yyyy-MM-dd HH:mm} UTC", ct))
             {
-                return BareMetalOutcome.Refused(ControlPlaneRules.MayAdd([], 1, anotherChangeIsRunning: true).Reason);
+                return BareMetalOutcome.Refused(OneAtATime);
             }
 
             string directory = NewWorkDirectory();
@@ -1031,6 +1152,16 @@ public class TalosClusterService(
         if (string.IsNullOrWhiteSpace(request.FirstMachineAddress))
         {
             return "Give the address of the first machine.";
+        }
+
+        // A mirror is "registry=address". A line without the registry would only fail later,
+        // inside talosctl, after the cluster had been written down.
+
+        string? badMirror = request.RegistryMirrors.FirstOrDefault(m => m.IndexOf('=') <= 0 || m.IndexOf('=') == m.Length - 1);
+
+        if (badMirror is not null)
+        {
+            return $"The registry mirror “{badMirror}” must be written as registry=address, for example docker.io=https://cache.example.com/docker.io.";
         }
 
         return null;

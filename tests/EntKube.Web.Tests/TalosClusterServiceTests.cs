@@ -26,6 +26,8 @@ public class TalosClusterServiceTests : IDisposable
     private readonly PretendMachines machines = new();
     private readonly InMemorySnapshotStore store = new();
     private readonly Guid storageLinkId = Guid.NewGuid();
+    private readonly List<string> nodesForgotten = [];
+    private string? nodeCannotBeForgotten;
 
     public TalosClusterServiceTests()
     {
@@ -43,8 +45,14 @@ public class TalosClusterServiceTests : IDisposable
     }
 
     private TalosClusterService Build() =>
-        new TalosClusterService(testDb.Factory, testDb.CreateVaultService(), machines.RunAsync, store,
+        new TalosClusterService(testDb.Factory, testDb.CreateVaultService(), machines.RunAsync, store, ForgetNode,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
+
+    private Task<string?> ForgetNode(Guid tenant, Guid cluster, string address, CancellationToken ct)
+    {
+        nodesForgotten.Add(address);
+        return Task.FromResult(nodeCannotBeForgotten);
+    }
 
     private NewTalosCluster Request(int controlPlanes = 3, string address = "10.0.0.21", string? fingerprint = "console-fp=") =>
         new NewTalosCluster(environmentId, "rack-one", "https://10.0.0.10:6443", "1.37.1", controlPlanes,
@@ -176,6 +184,22 @@ public class TalosClusterServiceTests : IDisposable
         stored.Machines.Single().State.Should().Be(BareMetalMachineState.Failed);
         stored.Machines.Single().LastError.Should().NotBeNullOrWhiteSpace();
         stored.ChangeInProgress.Should().BeNull("a failed creation must not lock the cluster");
+    }
+
+    [Fact]
+    public async Task Create_WithARegistryMirrorThatNamesNoRegistry_IsRefused()
+    {
+        // Arrange — "registry=address" is what talosctl takes; a bare address would fail later, half way.
+        machines.Waiting("10.0.0.21");
+        NewTalosCluster request = Request() with { RegistryMirrors = ["https://cache.example.com/docker.io"] };
+
+        // Act
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, request);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("registry=address");
+        machines.Asked.Should().BeEmpty();
     }
 
     // ──────── Adding machines ────────
@@ -434,6 +458,130 @@ public class TalosClusterServiceTests : IDisposable
         outcome.Succeeded.Should().BeFalse();
         outcome.Message.Should().Contain("no longer exists");
         (await Stored(clusterId)).SnapshotStorageLinkId.Should().BeNull();
+    }
+
+    // ──────── Snapshots on a schedule, and how long they are kept ────────
+
+    private EtcdSnapshotSchedule Schedule() =>
+        new EtcdSnapshotSchedule(testDb.Factory, Build(), store, NullLogger<EtcdSnapshotSchedule>.Instance);
+
+    /// <summary>Write down a snapshot taken some time ago, with its object in the store.</summary>
+    private async Task ASnapshotFrom(Guid clusterId, TimeSpan ago)
+    {
+        using ApplicationDbContext db = testDb.CreateContext();
+        Guid bareMetalId = (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).Id;
+        string key = $"etcd-snapshots/{clusterId:N}/{Guid.NewGuid():N}.sealed";
+
+        db.EtcdSnapshots.Add(new EtcdSnapshot
+        {
+            Id = Guid.NewGuid(), BareMetalClusterId = bareMetalId, TakenAt = DateTime.UtcNow - ago,
+            Reason = "scheduled", StorageLinkId = storageLinkId, ObjectKey = key, SizeBytes = 3,
+        });
+
+        await db.SaveChangesAsync();
+        store.Objects.Add((storageLinkId, key, [1, 2, 3]));
+    }
+
+    [Fact]
+    public async Task Schedule_TakesASnapshotOfAClusterThatHasNone()
+    {
+        // Arrange — a cluster nobody is changing still needs a recent copy.
+        Guid clusterId = await ACluster();
+
+        // Act
+        await Schedule().RunOnceAsync(DateTime.UtcNow);
+
+        // Assert
+        EtcdSnapshot taken = (await Build().ListSnapshotsAsync(tenantId, clusterId)).Should().ContainSingle().Subject;
+        taken.Reason.Should().Be("scheduled");
+        store.Objects.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(10, 0)]
+    [InlineData(61, 1)]
+    public async Task Schedule_TakesAnotherOnlyOnceTheNewestIsAnHourOld(int minutesAgo, int expectedNew)
+    {
+        // Arrange
+        Guid clusterId = await ACluster();
+        await ASnapshotFrom(clusterId, TimeSpan.FromMinutes(minutesAgo));
+
+        // Act
+        await Schedule().RunOnceAsync(DateTime.UtcNow);
+
+        // Assert
+        (await Build().ListSnapshotsAsync(tenantId, clusterId)).Should().HaveCount(1 + expectedNew);
+    }
+
+    [Fact]
+    public async Task Schedule_LeavesAClusterWithNowhereToKeepSnapshotsAlone()
+    {
+        // Arrange — the advisor reports such a cluster; the schedule cannot do anything for it.
+        Guid clusterId = await ACluster(withSnapshotDestination: false);
+
+        // Act
+        await Schedule().RunOnceAsync(DateTime.UtcNow);
+
+        // Assert
+        machines.Asked.Should().BeEmpty();
+        (await Build().ListSnapshotsAsync(tenantId, clusterId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Schedule_RemovesSnapshotsOlderThanAWeek_ButNeverTheThreeNewest()
+    {
+        // Arrange — five snapshots; three are older than a week. The newest of those three is
+        // still among the three newest overall, so it stays.
+        Guid clusterId = await ACluster();
+
+        foreach (double daysAgo in new[] { 10, 9, 8, 1, 0.01 })
+        {
+            await ASnapshotFrom(clusterId, TimeSpan.FromDays(daysAgo));
+        }
+
+        // Act
+        await Schedule().RunOnceAsync(DateTime.UtcNow);
+
+        // Assert — the two oldest are gone from the storage and from the list.
+        IReadOnlyList<EtcdSnapshot> kept = await Build().ListSnapshotsAsync(tenantId, clusterId);
+        kept.Should().HaveCount(3);
+        kept.Min(s => s.TakenAt).Should().BeCloseTo(DateTime.UtcNow.AddDays(-8), TimeSpan.FromMinutes(1));
+        store.Objects.Select(o => o.Key).Should().BeEquivalentTo(kept.Select(s => s.ObjectKey));
+    }
+
+    [Fact]
+    public void Retention_KeepsEverythingWhenThereAreOnlyThree_HoweverOld()
+    {
+        // Arrange — a cluster whose schedule stopped a month ago still keeps what it has.
+        List<EtcdSnapshot> old = Enumerable.Range(30, 3)
+            .Select(days => new EtcdSnapshot { Id = Guid.NewGuid(), TakenAt = DateTime.UtcNow.AddDays(-days), Reason = "scheduled", ObjectKey = $"k{days}" })
+            .ToList();
+
+        // Act / Assert
+        SnapshotRetention.Expired(old, DateTime.UtcNow).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TakeSnapshot_WhileAControlPlaneChangeIsRunning_IsRefused()
+    {
+        // Arrange — a copy taken in the middle of a membership change describes neither state.
+        Guid clusterId = await ACluster();
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            BareMetalCluster stored = await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId);
+            stored.ChangeInProgress = "adding 10.0.0.29";
+            stored.ChangeStartedAt = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        // Act
+        BareMetalOutcome outcome = await Build().TakeSnapshotAsync(tenantId, clusterId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("one at a time");
+        machines.Asked.Should().NotContain(a => a.Contains("snapshot"));
     }
 
     // ──────── Restoring from a snapshot ────────
@@ -713,6 +861,87 @@ public class TalosClusterServiceTests : IDisposable
         (await Stored(clusterId)).Machines.Should().ContainSingle();
     }
 
+    [Fact]
+    public async Task RemoveWorker_AlsoTakesItsNodeOutOfKubernetes()
+    {
+        // Arrange
+        Guid clusterId = await ACluster();
+        machines.Waiting("10.0.0.31");
+        await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, null);
+        Guid worker = (await Stored(clusterId)).Machines.Single(m => m.Role == BareMetalMachineRole.Worker).Id;
+
+        // Act
+        await Build().RemoveMachineAsync(tenantId, clusterId, worker);
+
+        // Assert — otherwise Kubernetes keeps listing a machine that is gone, as NotReady, for good.
+        nodesForgotten.Should().Equal("10.0.0.31");
+    }
+
+    [Fact]
+    public async Task RemoveWorker_WhoseNodeCannotBeTakenOut_StillSucceedsAndSaysSo()
+    {
+        // Arrange — the machine is wiped either way; the leftover is the operator's to clear.
+        Guid clusterId = await ACluster();
+        machines.Waiting("10.0.0.31");
+        await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, null);
+        Guid worker = (await Stored(clusterId)).Machines.Single(m => m.Role == BareMetalMachineRole.Worker).Id;
+        nodeCannotBeForgotten = "the API server did not answer";
+
+        // Act
+        BareMetalOutcome outcome = await Build().RemoveMachineAsync(tenantId, clusterId, worker);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue();
+        outcome.Message.Should().Contain("still listed in Kubernetes").And.Contain("the API server did not answer");
+    }
+
+    // ──────── Taking a whole cluster down ────────
+
+    [Fact]
+    public async Task Decommission_StoresALastSnapshot_ThenWipesEveryMachine_WorkersFirst()
+    {
+        // Arrange
+        Guid clusterId = await ACluster();
+        machines.Waiting("10.0.0.22");
+        await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.22", BareMetalMachineRole.ControlPlane, null);
+        machines.Waiting("10.0.0.31");
+        await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, null);
+        machines.Asked.Clear();
+        store.Objects.Clear();
+
+        // Act
+        BareMetalOutcome outcome = await Build().DecommissionAsync(tenantId, clusterId);
+
+        // Assert — the copy first, so that the decision can still be undone by a restore.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        store.Objects.Should().ContainSingle();
+        List<string> wiped = machines.Asked.Where(a => a.Contains("reset")).Select(a => a[a.ToList().IndexOf("--nodes") + 1]).ToList();
+        wiped.Should().Equal("10.0.0.31", "10.0.0.21", "10.0.0.22");
+        machines.Asked.FindIndex(a => a.Contains("snapshot")).Should().BeLessThan(machines.Asked.FindIndex(a => a.Contains("reset")));
+        machines.Asked.Where(a => a.Contains("reset")).Should().OnlyContain(a => a.Contains("--graceful=false"));
+        (await Stored(clusterId)).Machines.Should().BeEmpty();
+        outcome.Message.Should().Contain("Unregister");
+    }
+
+    [Fact]
+    public async Task Decommission_OfAClusterWithNowhereToKeepSnapshots_IsRefusedUnlessToldToGoOn()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(withSnapshotDestination: false);
+
+        // Act
+        BareMetalOutcome refused = await Build().DecommissionAsync(tenantId, clusterId);
+        bool anythingWiped = machines.Asked.Any(a => a.Contains("reset"));
+        BareMetalOutcome goneOn = await Build().DecommissionAsync(tenantId, clusterId, withoutSnapshot: true);
+
+        // Assert
+        refused.Succeeded.Should().BeFalse();
+        refused.Message.Should().Contain("nowhere to keep snapshots");
+        anythingWiped.Should().BeFalse();
+        goneOn.Succeeded.Should().BeTrue(goneOn.Message);
+        (await Stored(clusterId)).Machines.Should().BeEmpty();
+    }
+
     /// <summary>
     /// A rack of pretend Talos machines. It answers the commands the service issues and
     /// remembers them, so a test can say what was asked, of whom, and in what order.
@@ -937,6 +1166,12 @@ internal sealed class InMemorySnapshotStore : ISnapshotStore
 
         await File.WriteAllBytesAsync(filePath, Objects[found].Bytes, ct);
         return true;
+    }
+
+    public Task DeleteAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default)
+    {
+        Objects.RemoveAll(o => o.Link == storageLinkId && o.Key == key);
+        return Task.CompletedTask;
     }
 
     public async Task PutAsync(Guid tenantId, Guid storageLinkId, string key, string filePath, CancellationToken ct = default)

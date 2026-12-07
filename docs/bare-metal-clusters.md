@@ -38,17 +38,29 @@ Phase 1, for Talos:
 - **Snapshots are sealed with a key of the cluster's own**, kept in the vault (`SnapshotSeal`:
   AES-256-GCM in pieces, a derived key per file). A file that was cut short, changed, reordered or
   sealed with another key is refused when opened.
+- **A snapshot every hour** for every cluster that has a storage link for them, taken by a
+  background schedule. A snapshot is kept for a week, and the three newest are kept however old.
+  The advisor warns about a cluster with nowhere to keep snapshots, and reports one whose newest
+  snapshot is missing or stale.
+- **Restore.** "Restore the control plane from a snapshot" on the Machines panel rebuilds a lost
+  control plane on one machine. It is refused while etcd still works, and the snapshot is fetched
+  and opened before any machine is wiped. Every other known control plane is wiped; the others are
+  then added again in the normal way.
+- **A removed machine's node is deleted from Kubernetes**, through the cluster change gate. If that
+  fails the removal still stands and the outcome says the node is left.
+- **Take this cluster down** stores a last snapshot and wipes every machine, workers first. The
+  cluster stays listed until it is unregistered.
+- **Registry mirrors** can be given in the wizard, one `registry=address` per line, and are kept
+  with the cluster so that every later machine gets the same.
 - **The machine configuration is never stored.** It is produced from the secrets with `talosctl`
   into an owner-only folder for the length of one operation.
 - **The public discovery service is switched off** in every configuration.
 
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
-`SnapshotSeal`, `SnapshotStore`), `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
+`SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`), `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
-Not built yet: **restoring from a snapshot** (the snapshots are taken and can be opened, but the
-guided restore of phase 2 does not exist), scheduled snapshots and their retention, deleting the
-Node object of a removed machine, deleting a whole cluster, and registry mirrors in the wizard
-(the service takes them).
+Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
+one week), Talos and Kubernetes upgrades, enrolment at boot, autoscaling, and kubeadm over SSH.
 
 ## Why Talos first
 

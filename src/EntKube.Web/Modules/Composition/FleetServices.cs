@@ -58,7 +58,10 @@ internal static class FleetServices
         // that the service's decisions can be tested against pretend machines.
         services.AddSingleton<EntKube.Web.Services.BareMetal.TalosCommandRunner>(EntKube.Web.Services.BareMetal.TalosProcess.RunAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.ISnapshotStore, EntKube.Web.Services.BareMetal.S3SnapshotStore>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.NodeForgetter>(sp => sp.GetRequiredService<NodeManagementService>().ForgetNodeAtAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosClusterService>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.EtcdSnapshotSchedule>();
+        services.AddSingletonWork<EntKube.Web.Services.BareMetal.EtcdSnapshotScheduleHost>();
         services.AddScoped<RemediationService>();
         services.AddScoped<EntKube.Web.Services.Dr.VeleroService>();
         services.AddSingleton<EntKube.Web.Services.Dr.DrScanCache>();

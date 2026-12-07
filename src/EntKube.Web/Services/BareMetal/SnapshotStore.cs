@@ -16,6 +16,9 @@ public interface ISnapshotStore
     /// <summary>Fetch the object under the key into a file. False when there is no such object.</summary>
     Task<bool> GetAsync(Guid tenantId, Guid storageLinkId, string key, string filePath, CancellationToken ct = default);
 
+    /// <summary>Remove the object under the key. Removing one that is already gone is not an error.</summary>
+    Task DeleteAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default);
+
     /// <summary>Store the file under the key. Throws when it could not be stored.</summary>
     Task PutAsync(Guid tenantId, Guid storageLinkId, string key, string filePath, CancellationToken ct = default);
 }
@@ -60,6 +63,24 @@ public sealed class S3SnapshotStore(StorageService storage, StorageLinkClientFac
             {
                 return false;
             }
+        }
+    }
+
+    public async Task DeleteAsync(Guid tenantId, Guid storageLinkId, string key, CancellationToken ct = default)
+    {
+        (StorageLink? link, string? why) = await LinkAsync(tenantId, storageLinkId, ct);
+
+        if (link is null)
+        {
+            throw new InvalidOperationException(why);
+        }
+
+        (AmazonS3Client client, IDisposable? cleanup) = await clients.CreateClientAsync(tenantId, link, ct);
+
+        using (cleanup)
+        using (client)
+        {
+            await client.DeleteObjectAsync(link.BucketName, key, ct);
         }
     }
 

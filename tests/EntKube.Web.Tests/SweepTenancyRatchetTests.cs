@@ -96,6 +96,7 @@ public class SweepTenancyRatchetTests
         ["SearchStatusPollingService"] = ["ElasticsearchService"],
         ["RedisUserReconcileService"] = ["RedisService"],
         ["ScrapeMonitorReconcileService"] = ["ScrapeMonitorService"],
+        ["EtcdSnapshotScheduleHost"] = ["EtcdSnapshotSchedule"],
     };
 
     /// <summary>Sweeps with no tenant-scoped work to do, and why.</summary>

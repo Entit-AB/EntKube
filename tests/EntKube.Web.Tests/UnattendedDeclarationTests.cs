@@ -42,6 +42,7 @@ public class UnattendedDeclarationTests
         "DeploymentSyncService:deployment-sync",
         "DrScanService:dr-scan",
         "DriftScanService:drift-scan",
+        "EtcdSnapshotSchedule:etcd-snapshot-schedule",
         "ExternalRouteHealthService:external-route-health",
         "GitSyncService:git-sync",
         "HeadscaleCertSyncService:headscale-cert-sync",
