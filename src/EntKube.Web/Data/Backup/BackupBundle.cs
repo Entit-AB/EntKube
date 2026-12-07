@@ -2,6 +2,7 @@ namespace EntKube.Web.Data.Backup;
 
 public class BackupBundle
 {
+    // Version 24 added clusters built on bare metal and their machines.
     // Version 23 added each tenant role's permission schema; older roles are carried across
     // to enforced permissions after the restore (BackupService.PrepareTenantRolesForRestore).
     // Version 13 added published virtual machine ports (VmRoutes).
@@ -32,7 +33,7 @@ public class BackupBundle
     /// literal here and a second literal in the import's guard, which is how a bundle
     /// this very code wrote came to be rejected by it.</para>
     /// </summary>
-    public const int CurrentVersion = 23;
+    public const int CurrentVersion = 24;
 
     public int Version { get; set; } = CurrentVersion;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -192,6 +193,16 @@ public class BackupBundle
 
     // Server inventory & identity bindings
     public List<ClusterServer> ClusterServers { get; set; } = [];
+
+    // Clusters EntKube built on the customer's own machines: what each is meant to look like and
+    // which machines it is made of. This is intent, not observation; without it a restored
+    // server could see such a cluster but no longer add, remove or replace its machines.
+    public List<BareMetalCluster> BareMetalClusters { get; set; } = [];
+    public List<BareMetalMachine> BareMetalMachines { get; set; } = [];
+
+    // Where each stored etcd snapshot is. The snapshots themselves stay on their storage link;
+    // without these rows a restored server would not know they exist.
+    public List<EtcdSnapshot> EtcdSnapshots { get; set; } = [];
     public List<IdentityBinding> IdentityBindings { get; set; } = [];
 
     // Cluster blueprints (ordered recipes + variables)

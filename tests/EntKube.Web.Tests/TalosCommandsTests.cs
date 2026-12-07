@@ -1,0 +1,188 @@
+using EntKube.Web.Services.BareMetal;
+using FluentAssertions;
+
+namespace EntKube.Web.Tests;
+
+/// <summary>
+/// EntKube drives Talos through <c>talosctl</c>. These tests pin the commands it issues and
+/// how it reads the answers. The sample outputs were captured from Talos 1.14.7.
+/// </summary>
+public class TalosCommandsTests
+{
+    // ──────── Reading etcd's member list ────────
+
+    private const string ThreeMembers = """
+        NODE       ID                 HOSTNAME   PEER URLS               CLIENT URLS             LEARNER
+        10.5.0.2   3480a96ed6c55d15   ek-m3      https://10.5.0.4:2380   https://10.5.0.4:2379   false
+        10.5.0.2   c3d3020cf75b8728   ek-m1      https://10.5.0.2:2380   https://10.5.0.2:2379   false
+        10.5.0.2   da3ebb224408e6f8   ek-m2      https://10.5.0.3:2380   https://10.5.0.3:2379   false
+        """;
+
+    // A machine that was added a moment ago: it has a seat but no name and no client address yet.
+    private const string OneStillJoining = """
+        NODE       ID                 HOSTNAME                  PEER URLS               CLIENT URLS             LEARNER
+        10.5.0.2   15ef8a1a4a6599cd                             https://10.5.0.5:2380                           true
+        10.5.0.2   c3d3020cf75b8728   ek-talos-controlplane-1   https://10.5.0.2:2380   https://10.5.0.2:2379   false
+        """;
+
+    [Fact]
+    public void ParseEtcdMembers_ReadsEveryMemberWithTheAddressOfItsOwnMachine()
+    {
+        // Act
+        IReadOnlyList<TalosEtcdSeat> seats = TalosCommands.ParseEtcdMembers(ThreeMembers);
+
+        // Assert — the address is the member's own, not the node that was asked.
+        seats.Should().BeEquivalentTo(
+        [
+            new TalosEtcdSeat("3480a96ed6c55d15", "ek-m3", "10.5.0.4", false),
+            new TalosEtcdSeat("c3d3020cf75b8728", "ek-m1", "10.5.0.2", false),
+            new TalosEtcdSeat("da3ebb224408e6f8", "ek-m2", "10.5.0.3", false),
+        ]);
+    }
+
+    [Fact]
+    public void ParseEtcdMembers_KeepsALearnerWhoseNameIsStillBlank()
+    {
+        // Act
+        IReadOnlyList<TalosEtcdSeat> seats = TalosCommands.ParseEtcdMembers(OneStillJoining);
+
+        // Assert — blank columns must not shift the ones after them.
+        seats.Should().HaveCount(2);
+        seats[0].Should().Be(new TalosEtcdSeat("15ef8a1a4a6599cd", "", "10.5.0.5", true));
+        seats[1].IsLearner.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ParseEtcdMembers_OfNoOutput_IsEmpty()
+    {
+        TalosCommands.ParseEtcdMembers("").Should().BeEmpty();
+    }
+
+    // ──────── Reading which members answer ────────
+
+    private const string StatusAllWell = """
+        NODE       MEMBER             DB SIZE   IN USE            LEADER             RAFT INDEX   RAFT TERM   RAFT APPLIED INDEX   LEARNER   PROTOCOL   STORAGE   ERRORS
+        10.5.0.2   c3d3020cf75b8728   1.4 MB    1.4 MB (99.71%)   c3d3020cf75b8728   755          2           755                  false     3.7.4      3.7.0
+        10.5.0.5   15ef8a1a4a6599cd   1.4 MB    1.4 MB (99.71%)   c3d3020cf75b8728   756          2           756                  false     3.7.4      3.7.0
+        """;
+
+    private const string StatusNoLeader = """
+        NODE       MEMBER             DB SIZE   IN USE            LEADER             RAFT INDEX   RAFT TERM   RAFT APPLIED INDEX   LEARNER   PROTOCOL   STORAGE   ERRORS
+        10.5.0.2   c3d3020cf75b8728   3.3 MB    3.3 MB (99.38%)   0000000000000000   1848         2           1848                 false     3.7.4      3.7.0     etcdserver: no leader
+        """;
+
+    [Fact]
+    public void ParseHealthyAddresses_ListsTheMachinesThatAnsweredWithoutAnError()
+    {
+        TalosCommands.ParseHealthyAddresses(StatusAllWell).Should().BeEquivalentTo(["10.5.0.2", "10.5.0.5"]);
+    }
+
+    [Fact]
+    public void ParseHealthyAddresses_DoesNotCountAMachineThatHasNoLeader()
+    {
+        // The machine answered, but it cannot serve: a member without a leader is not healthy.
+        TalosCommands.ParseHealthyAddresses(StatusNoLeader).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Observe_MarksAMemberWhoseMachineDidNotAnswerAsUnhealthy()
+    {
+        // Arrange — three seats, but only two machines answered the status question.
+        IReadOnlyList<TalosEtcdSeat> seats = TalosCommands.ParseEtcdMembers(ThreeMembers);
+        IReadOnlySet<string> answered = new HashSet<string> { "10.5.0.2", "10.5.0.3" };
+
+        // Act
+        IReadOnlyList<EtcdMember> members = TalosCommands.Observe(seats, answered);
+
+        // Assert
+        members.Single(m => m.Hostname == "ek-m3").IsHealthy.Should().BeFalse();
+        members.Where(m => m.Hostname != "ek-m3").Should().OnlyContain(m => m.IsHealthy);
+    }
+
+    // ──────── Reading where a machine is in its life ────────
+
+    [Theory]
+    [InlineData("maintenance", true, TalosMachineStage.WaitingForConfiguration)]
+    [InlineData("booting", false, TalosMachineStage.Starting)]
+    [InlineData("installing", false, TalosMachineStage.Starting)]
+    [InlineData("running", true, TalosMachineStage.Running)]
+    [InlineData("running", false, TalosMachineStage.Starting)]
+    [InlineData("something-new", true, TalosMachineStage.Unknown)]
+    public void ParseMachineStage_ReadsTheStageTalosReports(string stage, bool ready, TalosMachineStage expected)
+    {
+        // Arrange
+        string json = $$"""
+            { "node": "10.5.0.2", "spec": { "stage": "{{stage}}", "status": { "ready": {{(ready ? "true" : "false")}}, "unmetConditions": [] } } }
+            """;
+
+        // Act / Assert
+        TalosCommands.ParseMachineStage(json).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ParseMachineStage_OfSomethingThatIsNotAnAnswer_IsUnknown()
+    {
+        TalosCommands.ParseMachineStage("rpc error: connection refused").Should().Be(TalosMachineStage.Unknown);
+    }
+
+    // ──────── The commands themselves ────────
+
+    [Fact]
+    public void GenerateConfig_SwitchesPublicDiscoveryOffAndNamesTheSecretsAsAFile()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.GenerateConfig(
+            clusterName: "prod", endpoint: "https://10.0.0.10:6443", secretsFile: "/w/secrets.yaml", outputDirectory: "/w/out",
+            kubernetesVersion: "1.37.1", installDisk: "/dev/nvme0n1", registryMirrors: ["docker.io=https://cache.example.com/docker.io"]);
+
+        // Assert — the secrets never travel on the argument list, only the path to them does.
+        arguments.Should().ContainInOrder("gen", "config", "prod", "https://10.0.0.10:6443");
+        arguments.Should().ContainInOrder("--with-secrets", "/w/secrets.yaml");
+        arguments.Should().Contain("--with-cluster-discovery=false");
+        arguments.Should().ContainInOrder("--kubernetes-version", "1.37.1");
+        arguments.Should().ContainInOrder("--install-disk", "/dev/nvme0n1");
+        arguments.Should().ContainInOrder("--registry-mirror", "docker.io=https://cache.example.com/docker.io");
+        arguments.Should().ContainInOrder("--output", "/w/out");
+    }
+
+    [Fact]
+    public void ApplyToWaitingMachine_PinsTheMachineWhenAFingerprintIsKnown()
+    {
+        // Act
+        IReadOnlyList<string> pinned = TalosCommands.ApplyToWaitingMachine("10.0.0.21", "/w/cp.yaml", "abc=");
+        IReadOnlyList<string> unpinned = TalosCommands.ApplyToWaitingMachine("10.0.0.21", "/w/cp.yaml", null);
+
+        // Assert
+        pinned.Should().ContainInOrder("apply-config", "--insecure", "--nodes", "10.0.0.21", "--endpoints", "10.0.0.21", "--file", "/w/cp.yaml");
+        pinned.Should().ContainInOrder("--cert-fingerprint", "abc=");
+        unpinned.Should().NotContain("--cert-fingerprint");
+    }
+
+    [Fact]
+    public void EveryCommandToAnEnrolledMachine_NamesTheCredentialsFileAndTheMachine()
+    {
+        // Act
+        IReadOnlyList<IReadOnlyList<string>> commands =
+        [
+            TalosCommands.Bootstrap("/w/talosconfig", "10.0.0.21"),
+            TalosCommands.EtcdMembers("/w/talosconfig", "10.0.0.21"),
+            TalosCommands.EtcdStatus("/w/talosconfig", "10.0.0.21", ["10.0.0.21", "10.0.0.22"]),
+            TalosCommands.EtcdRemoveMember("/w/talosconfig", "10.0.0.21", "c3d3020cf75b8728"),
+            TalosCommands.FetchKubeconfig("/w/talosconfig", "10.0.0.21", "/w/kubeconfig"),
+            TalosCommands.Reset("/w/talosconfig", "10.0.0.21", "10.0.0.25", graceful: true),
+            TalosCommands.EtcdLeave("/w/talosconfig", "10.0.0.23"),
+            TalosCommands.BootstrapFromSnapshot("/w/talosconfig", "10.0.0.21", "/w/etcd.snapshot"),
+        ];
+
+        // Assert
+        commands.Should().OnlyContain(c => c.Contains("--talosconfig") && c.Contains("/w/talosconfig") && c.Contains("--endpoints"));
+        commands[2].Should().ContainInOrder("--nodes", "10.0.0.21,10.0.0.22");
+        commands[5].Should().ContainInOrder("--nodes", "10.0.0.25").And.Contain("--graceful=true");
+
+        // A reset machine restarts, and by default talosctl waits for it to come back. Whether it
+        // does is not what EntKube needs to know, and a machine that is powered off never will.
+        commands[5].Should().Contain("--wait=false");
+        commands[6].Should().ContainInOrder("--nodes", "10.0.0.23", "etcd", "leave");
+        commands[7].Should().ContainInOrder("--nodes", "10.0.0.21", "bootstrap", "--recover-from", "/w/etcd.snapshot");
+    }
+}

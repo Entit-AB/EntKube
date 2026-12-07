@@ -44,6 +44,9 @@ public static partial class ModuleMap
         // ---- Fleet --------------------------------------------------------------------
         [typeof(KubernetesCluster)] = Module.Fleet,
         [typeof(ClusterServer)] = Module.Fleet,
+        [typeof(BareMetalCluster)] = Module.Fleet,
+        [typeof(BareMetalMachine)] = Module.Fleet,
+        [typeof(EtcdSnapshot)] = Module.Fleet,
         [typeof(OpenStackConnection)] = Module.Fleet,
         [typeof(EgressAgent)] = Module.Fleet,
         [typeof(MaintenanceWindow)] = Module.Fleet,

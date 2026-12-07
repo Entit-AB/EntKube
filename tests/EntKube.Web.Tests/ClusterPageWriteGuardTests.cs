@@ -30,9 +30,10 @@ public class ClusterPageWriteGuardTests
     private const string Monitors = "Tenants/ScrapeMonitorsPanel.razor";
     private const string Networking = "Tenants/NetworkingTab.razor";
     private const string Unregister = "Tenants/ClusterUnregisterConfirm.razor";
+    private const string Machines = "Tenants/BareMetalMachinesPanel.razor";
 
     private static readonly string[] Components =
-        [Detail, Nodes, Bootstrap, CaTrust, ClientCa, Headscale, Kyverno, Alerts, Monitors, Networking, Unregister];
+        [Detail, Nodes, Bootstrap, CaTrust, ClientCa, Headscale, Kyverno, Alerts, Monitors, Networking, Unregister, Machines];
 
     private static readonly GuardedWrite[] Writes =
     [
@@ -50,6 +51,14 @@ public class ClusterPageWriteGuardTests
         // Mimir, Tempo and Velero, and write the form's secret fields into the vault. Those are
         // accepted at the cluster's level: the form IS the component's configuration, and the
         // pages of those services do not install anything.
+        // A cluster built on the customer's own machines. Adding a machine configures hardware and,
+        // for a control plane, changes who holds the cluster's state; removing one wipes it. Both
+        // are the cluster's top level. Looking at the control plane only reads.
+        new(Machines, "AddMachine", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "RemoveMachine", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "SetSnapshotDestination", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "TakeSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "RestoreFromSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
         new(Unregister, "UnregisterAsync", TenantFeature.Clusters, AccessLevel.Manage),
         new(Unregister, "UnregisterAsync", TenantFeature.Deployments, AccessLevel.Manage),
         new(Detail, "RegisterCatalogComponent", TenantFeature.Clusters, AccessLevel.Manage),

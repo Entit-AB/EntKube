@@ -58,6 +58,7 @@ public class PlatformWriteGuardTests
         new("Tenants/ClustersTab.razor", "RegisterCluster", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/NewClusterWizard.razor", "Launch", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/NewClusterWizard.razor", "RegisterExistingClusterAsync", TenantFeature.Clusters, AccessLevel.Manage),
+        new("Tenants/NewClusterWizard.razor", "BuildOnOwnMachinesAsync", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/BlueprintsTab.razor", "ProvisionAndBootstrap", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/BlueprintsTab.razor", "ProvisionAndBootstrap", TenantFeature.Lifecycle, AccessLevel.Edit),
 

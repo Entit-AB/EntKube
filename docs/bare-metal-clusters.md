@@ -1,7 +1,7 @@
 # Clusters on bare metal
 
-**Status: design. Nothing in this document is built.** The section "What a test cluster showed"
-records what was run; everything else is a proposal.
+**Status: phase 1 is being built; phases 2 to 5 are design.** The section "What is built" says
+what exists. The section "What a test cluster showed" records what was run.
 
 EntKube can register a cluster somebody else built, and it has a path that builds one on OpenStack.
 This document is about the third case: machines the customer owns, in a rack or a server room, with
@@ -16,6 +16,39 @@ Two bases are proposed, under one model:
 
 Both end in the state every other cluster is in: a registered cluster whose kubeconfig is in the
 vault, ready for a blueprint.
+
+## What is built
+
+Phase 1, for Talos:
+
+- **New cluster › Build on your own machines** takes a name, the API address, the size of the
+  control plane and the address of one machine that is waiting for a configuration. EntKube creates
+  the cluster's secrets, keeps them in the vault, configures that machine as the first control
+  plane, starts etcd on it and registers the cluster.
+- **Cluster › Nodes › Machines** lists the cluster's machines, shows who holds a seat in etcd and
+  whether each answers, and adds or removes a machine. Both writes need Clusters: Manage.
+- **The rules** (`ControlPlaneRules`) are asked before a control plane is added or removed, and a
+  per-cluster mark makes control-plane changes run one at a time. A mark left by a run that died
+  stops counting after 30 minutes.
+- **A snapshot before every control-plane change** (rule 6). The cluster is given a storage link
+  for snapshots on the Machines panel. Before a control plane is added or removed, EntKube takes a
+  copy of etcd from a healthy control plane, seals it and stores it there; if that fails, the
+  change does not begin. An operator can tick "go on without a snapshot", and has to each time.
+  "Take a snapshot now" does the same on request.
+- **Snapshots are sealed with a key of the cluster's own**, kept in the vault (`SnapshotSeal`:
+  AES-256-GCM in pieces, a derived key per file). A file that was cut short, changed, reordered or
+  sealed with another key is refused when opened.
+- **The machine configuration is never stored.** It is produced from the secrets with `talosctl`
+  into an owner-only folder for the length of one operation.
+- **The public discovery service is switched off** in every configuration.
+
+Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
+`SnapshotSeal`, `SnapshotStore`), `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
+
+Not built yet: **restoring from a snapshot** (the snapshots are taken and can be opened, but the
+guided restore of phase 2 does not exist), scheduled snapshots and their retention, deleting the
+Node object of a removed machine, deleting a whole cluster, and registry mirrors in the wizard
+(the service takes them).
 
 ## Why Talos first
 
@@ -69,14 +102,29 @@ about installing, wiping or upgrading a machine is **not** covered here.
 | Every control-plane disk gone; one empty node started and bootstrapped with `--recover-from` the snapshot | The API answered after 35 seconds. What was written before the snapshot was there; what was written after it was not. The worker, never touched, was still a member. |
 | Two fresh control planes started against the restored one | Three voting members after 36 seconds. |
 
+A second run, on 2026-12-05, drove EntKube's own service (`TalosClusterLiveTests`) against four
+machines that had no configuration, with the public discovery service switched off:
+
+| Question | What happened |
+| --- | --- |
+| A machine started with no configuration | It waits in maintenance mode, also as a container, and prints a fingerprint. `apply-config` with a wrong fingerprint was refused. |
+| Create on one machine, then two more control planes and a worker, discovery off | All joined. Three healthy voting members; the whole run took under four minutes. |
+| A healthy control plane removed with a graceful `reset` alone | The machine stopped etcd and shut down **with its seat still held**: a healthy member became a dead one. Its reset ran two phases, stop and shut down, and no step that left etcd. |
+| The same, asking the machine to `etcd leave` first | The seat was gone when EntKube looked; the machine was then wiped. Two healthy members remained. |
+| `talosctl reset` left to wait for the machine | It waits for the machine to come back, for up to thirty minutes. A machine that is not restarted never does. |
+
+So EntKube never relies on a reset to free a seat. It asks the control plane to leave, looks until
+the seat is gone, and only then wipes the machine; and it tells `talosctl` not to wait for the
+restart. Whether a graceful reset leaves etcd on a machine with real disks was not tested.
+
 Two things the restore left behind that EntKube would have to clean up: the Node objects of
 machines that no longer exist come back with the snapshot, and so does anything else recorded in
 it that has since changed.
 
 One finding outside etcd: the generated configuration registers every node with Sidero's public
 discovery service (`https://discovery.talos.dev/`). The data is encrypted, but a closed site cannot
-reach it and others will not want it. EntKube should switch it off or point it at the cluster's own
-Kubernetes registry. **The test ran with it on; joining with it off is not yet verified.**
+reach it and others will not want it. EntKube switches it off in every configuration; the second
+run above confirmed that machines still join without it.
 
 ## Keeping etcd recoverable
 
@@ -189,10 +237,11 @@ The installer's `SshExecutor` is the starting point for the transport.
 
 ## Not verified
 
-- Installing Talos to a disk, maintenance mode, wiping a machine and upgrading one. Container mode
-  cannot show these; they need virtual machines (the build box has KVM, but the build user is not
+- Installing Talos to a disk, wiping a disk and upgrading a machine. Container mode cannot show
+  these; they need virtual machines (the build box has KVM, but the build user is not
   in the `kvm` group) or real hardware.
-- Joining with the public discovery service switched off.
+- The pages themselves: the wizard path and the Machines panel compile and their permission checks
+  are covered, but nobody has clicked through them.
 - The built-in shared API address.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
