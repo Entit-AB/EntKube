@@ -2,6 +2,7 @@
 @using EntKube.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ClusterBlueprintService BlueprintService
+@inject EntKube.Web.Services.BareMetal.TalosClusterService TalosClusters
 @inject StorageService StorageService
 @inject TenantService TenantService
 @inject ToastService Toasts
@@ -45,7 +46,7 @@
         {
             <p class="text-muted">How do you want to add this cluster?</p>
             <div class="row g-3">
-                <div class="col-md-6">
+                <div class="col-md-4">
                     <button class="btn btn-outline-primary w-100 h-100 text-start p-3" @onclick="ChooseProvision">
                         <div class="fs-5 mb-1"><i class="bi bi-cloud-arrow-up me-2"></i>Provision on OpenStack</div>
                         <div class="small text-muted">
@@ -54,7 +55,16 @@
                         </div>
                     </button>
                 </div>
-                <div class="col-md-6">
+                <div class="col-md-4">
+                    <button class="btn btn-outline-primary w-100 h-100 text-start p-3" @onclick="() => { mode = Mode.OwnMachines; step = Step.OwnMachines; }">
+                        <div class="fs-5 mb-1"><i class="bi bi-hdd-rack me-2"></i>Build on your own machines</div>
+                        <div class="small text-muted">
+                            Boot a machine from the Talos Linux image and give its address. EntKube turns it
+                            into the first control plane; more machines are added from the cluster's page.
+                        </div>
+                    </button>
+                </div>
+                <div class="col-md-4">
                     <button class="btn btn-outline-secondary w-100 h-100 text-start p-3" @onclick="() => { mode = Mode.Register; step = Step.RegisterExisting; }">
                         <div class="fs-5 mb-1"><i class="bi bi-link-45deg me-2"></i>Register existing cluster</div>
                         <div class="small text-muted">
@@ -218,6 +228,77 @@
             </div>
         }
 
+        @* ── Build on your own machines ── *@
+        else if (step == Step.OwnMachines)
+        {
+            <h6 class="mb-1">Build a cluster on your own machines</h6>
+            <p class="small text-muted">
+                The first machine must be booted from the Talos Linux image and waiting for a configuration.
+                EntKube needs to reach port 50000 on every machine and the API address on port 6443.
+            </p>
+            <div class="row g-2">
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-name">Cluster name</label>
+                    <input id="own-name" class="form-control form-control-sm" @bind="ownName" disabled="@busy" />
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-env">Environment</label>
+                    <select id="own-env" class="form-select form-select-sm" @bind="environmentId" disabled="@busy">
+                        <option value="@Guid.Empty">— select an environment —</option>
+                        @foreach (Data.Environment env in environments)
+                        {
+                            <option value="@env.Id">@env.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-endpoint">API address</label>
+                    <input id="own-endpoint" class="form-control form-control-sm" placeholder="https://10.0.0.10:6443" @bind="ownEndpoint" disabled="@busy" />
+                    <div class="form-text">An address that outlives any single machine: a shared address, a DNS name or a load balancer. It cannot be changed afterwards.</div>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small mb-0" for="own-version">Kubernetes version</label>
+                    <input id="own-version" class="form-control form-control-sm" @bind="ownKubernetesVersion" disabled="@busy" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small mb-0" for="own-size">Control planes</label>
+                    <select id="own-size" class="form-select form-select-sm" @bind="ownControlPlanes" disabled="@busy">
+                        <option value="3">3 (survives one loss)</option>
+                        <option value="5">5 (survives two)</option>
+                        <option value="1">1 (not for production)</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small mb-0" for="own-first">First machine's address</label>
+                    <input id="own-first" class="form-control form-control-sm" placeholder="10.0.0.21" @bind="ownFirstAddress" disabled="@busy" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small mb-0" for="own-fingerprint">Its fingerprint (optional)</label>
+                    <input id="own-fingerprint" class="form-control form-control-sm" placeholder="from the machine's console" @bind="ownFingerprint" disabled="@busy" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small mb-0" for="own-disk">Disk to install to</label>
+                    <input id="own-disk" class="form-control form-control-sm" placeholder="/dev/sda" @bind="ownInstallDisk" disabled="@busy" />
+                </div>
+                <div class="col-md-12">
+                    <label class="form-label small mb-0" for="own-mirrors">Registry mirrors (optional)</label>
+                    <textarea id="own-mirrors" class="form-control form-control-sm font-monospace" rows="3" @bind="ownRegistryMirrors" disabled="@busy"
+                              placeholder="docker.io=https://cache.example.com/docker.io&#10;ghcr.io=https://cache.example.com/ghcr.io"></textarea>
+                    <div class="form-text">
+                        For machines that cannot reach the public registries: one line per registry, as
+                        <code>registry=address to pull through</code>. Every machine added later gets the same.
+                    </div>
+                </div>
+            </div>
+            @if (busy)
+            {
+                <div class="small text-muted mt-3">
+                    <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                    Configuring the machine and starting the cluster. This takes a few minutes; keep this page open.
+                </div>
+            }
+        }
+
         @* ── Done ── *@
         else if (step == Step.Done)
         {
@@ -251,6 +332,12 @@
                         <i class="bi bi-rocket-takeoff me-1"></i>Provision &amp; bootstrap
                     </button>
                 }
+                else if (step == Step.OwnMachines)
+                {
+                    <button class="btn btn-sm btn-success" disabled="@busy" @onclick="BuildOnOwnMachinesAsync">
+                        Create cluster
+                    </button>
+                }
                 else if (step == Step.RegisterExisting)
                 {
                     <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="RegisterExistingClusterAsync">
@@ -271,8 +358,18 @@
     // What this person may do in the tenant, handed down by the tenant page.
     [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
 
-    private enum Mode { Provision, Register }
-    private enum Step { Target, Cloud, Sizing, Baseline, Review, RegisterExisting, Done }
+    private enum Mode { Provision, Register, OwnMachines }
+    private enum Step { Target, Cloud, Sizing, Baseline, Review, RegisterExisting, OwnMachines, Done }
+
+    // What the operator fills in to build a cluster on their own machines.
+    private string ownName = "";
+    private string ownEndpoint = "";
+    private string ownKubernetesVersion = "1.37.1";
+    private int ownControlPlanes = 3;
+    private string ownFirstAddress = "";
+    private string ownFingerprint = "";
+    private string ownInstallDisk = "/dev/sda";
+    private string ownRegistryMirrors = "";
 
     private Mode mode = Mode.Provision;
     private Step step = Step.Target;
@@ -342,6 +439,7 @@
             Step.Baseline => Step.Sizing,
             Step.Review => Step.Baseline,
             Step.RegisterExisting => Step.Target,
+            Step.OwnMachines => Step.Target,
             _ => Step.Target
         };
         if (step == Step.Target) mode = Mode.Provision;
@@ -434,6 +532,47 @@
             GoToCluster(cluster.Id, $"Registered {cluster.Name}.");
         }
         catch (Exception ex) { error = $"Could not register cluster: {ex.Message}"; busy = false; }
+    }
+
+    /// <summary>
+    /// Build a cluster from the first machine the operator has booted. This configures
+    /// hardware and creates a cluster, so it takes the same top level as provisioning one.
+    /// </summary>
+    private async Task BuildOnOwnMachinesAsync()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        error = null;
+
+        if (environmentId == Guid.Empty)
+        {
+            error = "Select an environment.";
+            return;
+        }
+
+        busy = true;
+
+        EntKube.Web.Services.BareMetal.NewTalosCluster request = new EntKube.Web.Services.BareMetal.NewTalosCluster(
+            environmentId, ownName.Trim(), ownEndpoint.Trim(), ownKubernetesVersion.Trim(), ownControlPlanes,
+            NullIfBlank(ownInstallDisk), ownFirstAddress.Trim(), NullIfBlank(ownFingerprint),
+            RegistryMirrors: ownRegistryMirrors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+        EntKube.Web.Services.BareMetal.BareMetalOutcome outcome = await TalosClusters.CreateAsync(TenantId, request);
+
+        if (!outcome.Succeeded)
+        {
+            // A cluster that got as far as being written down is kept, marked failed, so the
+            // operator can see what happened on its page. Here we only say why.
+            error = outcome.Message;
+            busy = false;
+            return;
+        }
+
+        Toasts.Success(outcome.Message);
+        GoToCluster(outcome.ClusterId!.Value, outcome.Message, tab: "nodes");
     }
 
     private void GoToCluster(Guid clusterId, string message, string? tab = null)

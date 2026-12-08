@@ -13,6 +13,9 @@ public class FleetDbContext(DbContextOptions<FleetDbContext> options) : ModuleDb
 {
     public DbSet<KubernetesCluster> KubernetesClusters => Set<KubernetesCluster>();
     public DbSet<ClusterServer> ClusterServers => Set<ClusterServer>();
+    public DbSet<BareMetalCluster> BareMetalClusters => Set<BareMetalCluster>();
+    public DbSet<BareMetalMachine> BareMetalMachines => Set<BareMetalMachine>();
+    public DbSet<EtcdSnapshot> EtcdSnapshots => Set<EtcdSnapshot>();
     public DbSet<OpenStackConnection> OpenStackConnections => Set<OpenStackConnection>();
     public DbSet<EgressAgent> EgressAgents => Set<EgressAgent>();
     public DbSet<MaintenanceWindow> MaintenanceWindows => Set<MaintenanceWindow>();

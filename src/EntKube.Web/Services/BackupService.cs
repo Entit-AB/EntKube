@@ -301,6 +301,9 @@ public class BackupService(
             NotificationProviderConfigs = await db.NotificationProviderConfigs.AsNoTracking().ToListAsync(),
             SecretExpiryNotificationConfigs = await db.SecretExpiryNotificationConfigs.AsNoTracking().ToListAsync(),
             ClusterServers = await db.ClusterServers.AsNoTracking().ToListAsync(),
+            BareMetalClusters = await db.BareMetalClusters.AsNoTracking().ToListAsync(),
+            BareMetalMachines = await db.BareMetalMachines.AsNoTracking().ToListAsync(),
+            EtcdSnapshots = await db.EtcdSnapshots.AsNoTracking().ToListAsync(),
             IdentityBindings = await db.IdentityBindings.AsNoTracking().ToListAsync(),
             ClusterBlueprints = await db.ClusterBlueprints.AsNoTracking().ToListAsync(),
             BlueprintSteps = await db.BlueprintSteps.AsNoTracking().ToListAsync(),
@@ -490,6 +493,9 @@ public class BackupService(
             // Cluster-scoped config — servers, CA trust, Kafka topology, RUM sites & telemetry
             // alert rules. Kafka bindings/identity bindings that also need AppDeployments come later.
             await InsertEntities(db, db.ClusterServers, bundle.ClusterServers);
+            await InsertEntities(db, db.BareMetalClusters, bundle.BareMetalClusters);
+            await InsertEntities(db, db.BareMetalMachines, bundle.BareMetalMachines);
+            await InsertEntities(db, db.EtcdSnapshots, bundle.EtcdSnapshots);
             await InsertEntities(db, db.CaTrustBundles, bundle.CaTrustBundles);
             await InsertEntities(db, db.CaTrustBundleSources, bundle.CaTrustBundleSources);
             await InsertEntities(db, db.KafkaClusters, bundle.KafkaClusters);

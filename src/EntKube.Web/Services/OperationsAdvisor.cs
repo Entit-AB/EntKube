@@ -682,6 +682,42 @@ public class OperationsAdvisorService(
             }
         }
 
+        // etcd of clusters EntKube built on bare metal. Every such cluster with somewhere to
+        // keep snapshots gets one an hour, so "scheduled" is true exactly when a destination is
+        // chosen. One with no destination cannot be restored if it loses its control plane,
+        // which is worth more than a note.
+
+        foreach (BareMetalCluster b in await db.BareMetalClusters
+            .Where(b => b.TenantId == tenantId)
+            .Include(b => b.Cluster)
+            .Include(b => b.Snapshots).ToListAsync(ct))
+        {
+            if (b.SnapshotStorageLinkId is null)
+            {
+                result.Add(new OperationsFinding
+                {
+                    Id = $"backup-unconfigured:etcd:{b.Id}",
+                    Category = AdvisorCategory.DataProtection,
+                    Severity = AdvisorSeverity.Warning,
+                    Horizon = AdvisorHorizon.ThisWeek,
+                    Title = $"Cluster “{b.Cluster.Name}” has nowhere to keep snapshots of etcd",
+                    Detail = "If this cluster loses a majority of its control planes, it cannot be restored.",
+                    ScopeLabel = $"etcd: {b.Cluster.Name}",
+                    TimingText = "no deadline",
+                    Remediation = "On the cluster's Nodes tab, choose a storage link for snapshots. It must be storage the cluster does not serve itself.",
+                    LinkSection = "nodes",
+                    ClusterId = b.ClusterId,
+                    Source = "backup",
+                });
+
+                continue;
+            }
+
+            EvaluateScheduledBackup(result, now, "etcd", "etcd", b.Id, b.Cluster.Name, b.ClusterId, "nodes",
+                scheduleConfigured: true, hasDestination: true,
+                b.Snapshots.Count > 0 ? b.Snapshots.Max(x => x.TakenAt) : null, null, null);
+        }
+
         return result;
     }
 

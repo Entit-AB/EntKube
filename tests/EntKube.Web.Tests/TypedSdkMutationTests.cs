@@ -92,6 +92,10 @@ public class TypedSdkMutationTests
         ["NodeManagementService.SetNodeSchedulableAsync"] = 1,
         ["NodeManagementService.SetNodeLabelAsync"] = 1,
         ["NodeManagementService.SetNodeTaintsAsync"] = 1,
+
+        // Deletes the Node of a machine that was taken out of a bare-metal cluster. Kubernetes
+        // does not notice a wiped machine by itself, so the node would stay listed for good.
+        ["NodeManagementService.ForgetNodeAtAsync"] = 1,
     };
 
     /// <summary>

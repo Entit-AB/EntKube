@@ -82,6 +82,52 @@ public class NodeManagementService(
             Patch = patch,
         }, ct);
 
+    // ── Forgetting a node whose machine is gone ──────────────────────────────
+
+    /// <summary>
+    /// A machine was taken out of a cluster EntKube built. Kubernetes does not notice by
+    /// itself: the node stays listed as NotReady for good. This finds the node that has the
+    /// machine's address and deletes it. Returns null when the node is gone or was never
+    /// there, and otherwise why it is still listed.
+    /// </summary>
+    public async Task<string?> ForgetNodeAtAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct)
+    {
+        (EntKube.Web.Services.Clusters.IClusterClient? cluster, KubernetesOperationResult? err) =
+            await LoadClusterAsync(tenantId, clusterId, ct);
+
+        if (err is not null)
+        {
+            return err.Error;
+        }
+
+        try
+        {
+            // Not disposed: pooled per credential and shared across callers.
+            Kubernetes client = cluster!.GetPooledSdkClient();
+
+            V1NodeList nodes = await client.CoreV1.ListNodeAsync(cancellationToken: ct);
+            V1Node? node = nodes.Items.FirstOrDefault(n => n.Status?.Addresses?.Any(a => a.Address == address) == true);
+
+            if (node is null)
+            {
+                return null;
+            }
+
+            await RequireNodeAckAsync(EntKube.Web.Services.ClusterChanges.ChangeVerb.Delete,
+                cluster,
+                $"Delete Node/{node.Metadata.Name}",
+                $"the machine at {address} was removed from the cluster", ct);
+
+            await client.CoreV1.DeleteNodeAsync(node.Metadata.Name, cancellationToken: ct);
+            logger.LogInformation("Node {Node} deleted after its machine {Address} was removed", node.Metadata.Name, address);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ex.Message;
+        }
+    }
+
     // ── Cluster lookup helper ─────────────────────────────────────────────────
 
     /// <summary>

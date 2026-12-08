@@ -95,6 +95,16 @@ RUN ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
     chmod +x /usr/local/bin/clusterctl && \
     clusterctl version
 
+# talosctl: builds and operates clusters on bare-metal machines that run Talos Linux
+# (TalosClusterService). Pinned, not "latest": it produces the machine configuration, whose
+# format moves between Talos releases, so the version here is the Talos version EntKube supports.
+ARG TALOSCTL_VERSION=v1.14.7
+RUN ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
+    curl -fsSL "https://github.com/siderolabs/talos/releases/download/${TALOSCTL_VERSION}/talosctl-linux-${ARCH}" \
+         -o /usr/local/bin/talosctl && \
+    chmod +x /usr/local/bin/talosctl && \
+    talosctl version --client
+
 # Run as non-root
 RUN groupadd --system appgroup && useradd --system --gid appgroup --no-create-home appuser
 RUN mkdir -p /app/Data && chown appuser:appgroup /app/Data

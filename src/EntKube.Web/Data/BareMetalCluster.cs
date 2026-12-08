@@ -1,0 +1,173 @@
+namespace EntKube.Web.Data;
+
+/// <summary>What a bare-metal cluster's machines run, and therefore how EntKube reaches them.</summary>
+public enum BareMetalBase
+{
+    /// <summary>Talos Linux: no SSH, one machine configuration, driven through the Talos API.</summary>
+    Talos,
+
+    /// <summary>A general-purpose Linux the customer keeps, with kubeadm driven over SSH.</summary>
+    Kubeadm
+}
+
+/// <summary>The part a machine plays in its cluster.</summary>
+public enum BareMetalMachineRole
+{
+    ControlPlane,
+    Worker
+}
+
+/// <summary>Where a machine is on its way into, or out of, a cluster.</summary>
+public enum BareMetalMachineState
+{
+    /// <summary>EntKube has handed it a configuration and is waiting for it to come up.</summary>
+    Joining,
+
+    /// <summary>It is part of the cluster.</summary>
+    Member,
+
+    /// <summary>It is being drained and wiped.</summary>
+    Leaving,
+
+    /// <summary>The last thing EntKube tried with it did not work; <see cref="BareMetalMachine.LastError"/> says what.</summary>
+    Failed
+}
+
+/// <summary>
+/// A cluster EntKube built on machines the customer owns, as opposed to one it was handed a
+/// kubeconfig for. It sits beside the <see cref="KubernetesCluster"/> row every cluster has
+/// and remembers what only a cluster we built needs: which machines it is made of, what it
+/// is meant to look like, and whether somebody is changing its control plane right now.
+///
+/// The cluster's secrets are not here. They are in the vault, under the cluster.
+/// </summary>
+public class BareMetalCluster
+{
+    public Guid Id { get; set; }
+
+    public Guid TenantId { get; set; }
+
+    /// <summary>The cluster row this belongs to. One bare-metal record per cluster.</summary>
+    public Guid ClusterId { get; set; }
+
+    public BareMetalBase Base { get; set; } = BareMetalBase.Talos;
+
+    /// <summary>
+    /// The address the Kubernetes API is reached on, e.g. <c>https://10.0.0.10:6443</c>.
+    /// It must outlive any single machine: a shared address, a DNS name or a load balancer.
+    /// </summary>
+    public required string Endpoint { get; set; }
+
+    public required string KubernetesVersion { get; set; }
+
+    /// <summary>How many control planes this cluster is meant to have: one, three or five.</summary>
+    public int IntendedControlPlanes { get; set; } = 3;
+
+    /// <summary>The disk Talos installs itself to on each machine, e.g. <c>/dev/sda</c>.</summary>
+    public string? InstallDisk { get; set; }
+
+    /// <summary>
+    /// Where the machines pull images from instead of the public registries, one per line as
+    /// <c>docker.io=https://cache.example.com/docker.io</c>. Kept with the cluster because every
+    /// machine added later must get the same answer as the first.
+    /// </summary>
+    public string? RegistryMirrors { get; set; }
+
+    /// <summary>
+    /// The storage link this cluster's etcd snapshots are kept on. It must be storage the
+    /// cluster does not serve itself: a snapshot kept on the cluster is gone in exactly the
+    /// case it is needed. Null until an operator has chosen one.
+    /// </summary>
+    public Guid? SnapshotStorageLinkId { get; set; }
+
+    /// <summary>
+    /// What is being done to the control plane right now, in a few words, or null when
+    /// nothing is. Control-plane changes run one at a time; this is the marker that says so.
+    /// </summary>
+    public string? ChangeInProgress { get; set; }
+
+    /// <summary>When that change began, so a marker left behind by a crash can be recognised.</summary>
+    public DateTime? ChangeStartedAt { get; set; }
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public KubernetesCluster Cluster { get; set; } = null!;
+
+    public ICollection<BareMetalMachine> Machines { get; set; } = [];
+
+    public ICollection<EtcdSnapshot> Snapshots { get; set; } = [];
+
+    /// <summary>A marker older than this was left by a run that died; a new change may take over.</summary>
+    public static readonly TimeSpan AbandonedAfter = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// Is somebody changing the control plane at this moment? A marker that has stood for
+    /// longer than any change takes no longer counts, or one crash would lock the cluster for good.
+    /// </summary>
+    public bool HasChangeRunning(DateTime now) =>
+        ChangeInProgress is not null && ChangeStartedAt is not null && now - ChangeStartedAt.Value < AbandonedAfter;
+
+    /// <summary>Mark that the change is over, however it ended.</summary>
+    public void EndChange()
+    {
+        ChangeInProgress = null;
+        ChangeStartedAt = null;
+    }
+}
+
+/// <summary>
+/// A copy of a cluster's etcd that EntKube took and stored outside the cluster. The row says
+/// when and why it was taken and where it is; the copy itself is sealed with the cluster's
+/// snapshot key, which is in the vault.
+/// </summary>
+public class EtcdSnapshot
+{
+    public Guid Id { get; set; }
+
+    public Guid BareMetalClusterId { get; set; }
+
+    public DateTime TakenAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>Why it was taken, e.g. "before adding control plane 10.0.0.22".</summary>
+    public required string Reason { get; set; }
+
+    public Guid StorageLinkId { get; set; }
+
+    /// <summary>The object's key in the storage link's bucket.</summary>
+    public required string ObjectKey { get; set; }
+
+    /// <summary>The size of the sealed file.</summary>
+    public long SizeBytes { get; set; }
+
+    public BareMetalCluster BareMetalCluster { get; set; } = null!;
+}
+
+/// <summary>One machine of a bare-metal cluster.</summary>
+public class BareMetalMachine
+{
+    public Guid Id { get; set; }
+
+    public Guid BareMetalClusterId { get; set; }
+
+    /// <summary>The address EntKube reaches the machine on.</summary>
+    public required string Address { get; set; }
+
+    public BareMetalMachineRole Role { get; set; }
+
+    public BareMetalMachineState State { get; set; } = BareMetalMachineState.Joining;
+
+    /// <summary>The name the machine has as a Kubernetes node, once it has one.</summary>
+    public string? NodeName { get; set; }
+
+    /// <summary>
+    /// The fingerprint the machine showed on its console while it waited for a configuration.
+    /// When the operator gave it, EntKube refused to configure any machine that did not present it.
+    /// </summary>
+    public string? Fingerprint { get; set; }
+
+    public string? LastError { get; set; }
+
+    public DateTime AddedAt { get; set; } = DateTime.UtcNow;
+
+    public BareMetalCluster BareMetalCluster { get; set; } = null!;
+}

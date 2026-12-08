@@ -25,6 +25,9 @@ internal static class FleetModel
         // different table — and a query crossing a module boundary would hit a table that is
         // not there. Naming them here makes the schema a property of the model instead of a
         // property of C# property naming.
+        builder.Entity<BareMetalCluster>().ToTable("BareMetalClusters");
+        builder.Entity<BareMetalMachine>().ToTable("BareMetalMachines");
+        builder.Entity<EtcdSnapshot>().ToTable("EtcdSnapshots");
         builder.Entity<BlueprintRollout>().ToTable("BlueprintRollouts");
         builder.Entity<BlueprintRolloutTarget>().ToTable("BlueprintRolloutTargets");
         builder.Entity<BlueprintStep>().ToTable("BlueprintSteps");
@@ -101,6 +104,62 @@ internal static class FleetModel
             entity.HasOne(s => s.Cluster)
                 .WithMany(c => c.Servers)
                 .HasForeignKey(s => s.ClusterId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // BareMetalCluster — what EntKube remembers about a cluster it built on the customer's
+        // own machines. One per cluster row, and it goes when the cluster row goes.
+
+        builder.Entity<BareMetalCluster>(entity =>
+        {
+            entity.HasKey(b => b.Id);
+            entity.HasIndex(b => b.ClusterId).IsUnique();
+            entity.HasIndex(b => b.TenantId);
+            entity.Property(b => b.Base).HasConversion<string>().HasMaxLength(20);
+            entity.Property(b => b.Endpoint).HasMaxLength(500).IsRequired();
+            entity.Property(b => b.KubernetesVersion).HasMaxLength(50).IsRequired();
+            entity.Property(b => b.InstallDisk).HasMaxLength(200);
+            entity.Property(b => b.ChangeInProgress).HasMaxLength(200);
+            entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
+
+            entity.HasOne(b => b.Cluster)
+                .WithMany()
+                .HasForeignKey(b => b.ClusterId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // EtcdSnapshot — where a stored copy of a cluster's etcd is, newest first per cluster.
+
+        builder.Entity<EtcdSnapshot>(entity =>
+        {
+            entity.HasKey(s => s.Id);
+            entity.HasIndex(s => new { s.BareMetalClusterId, s.TakenAt });
+            entity.Property(s => s.Reason).HasMaxLength(200).IsRequired();
+            entity.Property(s => s.ObjectKey).HasMaxLength(500).IsRequired();
+
+            entity.HasOne(s => s.BareMetalCluster)
+                .WithMany(b => b.Snapshots)
+                .HasForeignKey(s => s.BareMetalClusterId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // BareMetalMachine — one machine of such a cluster. An address belongs to one
+        // machine per cluster.
+
+        builder.Entity<BareMetalMachine>(entity =>
+        {
+            entity.HasKey(m => m.Id);
+            entity.HasIndex(m => new { m.BareMetalClusterId, m.Address }).IsUnique();
+            entity.Property(m => m.Address).HasMaxLength(253).IsRequired();
+            entity.Property(m => m.Role).HasConversion<string>().HasMaxLength(20);
+            entity.Property(m => m.State).HasConversion<string>().HasMaxLength(20);
+            entity.Property(m => m.NodeName).HasMaxLength(253);
+            entity.Property(m => m.Fingerprint).HasMaxLength(100);
+            entity.Property(m => m.LastError).HasMaxLength(2000);
+
+            entity.HasOne(m => m.BareMetalCluster)
+                .WithMany(b => b.Machines)
+                .HasForeignKey(m => m.BareMetalClusterId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

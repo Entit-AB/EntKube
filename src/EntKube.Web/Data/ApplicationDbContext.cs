@@ -194,6 +194,9 @@ public class ApplicationDbContext(DbContextOptions options) : IdentityDbContext<
     public DbSet<SecretExpiryNotificationConfig> SecretExpiryNotificationConfigs => Set<SecretExpiryNotificationConfig>();
     public DbSet<SecretExpiryNotification> SecretExpiryNotifications => Set<SecretExpiryNotification>();
     public DbSet<ClusterServer> ClusterServers => Set<ClusterServer>();
+    public DbSet<BareMetalCluster> BareMetalClusters => Set<BareMetalCluster>();
+    public DbSet<BareMetalMachine> BareMetalMachines => Set<BareMetalMachine>();
+    public DbSet<EtcdSnapshot> EtcdSnapshots => Set<EtcdSnapshot>();
     public DbSet<IdentityBinding> IdentityBindings => Set<IdentityBinding>();
     public DbSet<ClusterBlueprint> ClusterBlueprints => Set<ClusterBlueprint>();
     public DbSet<BlueprintStep> BlueprintSteps => Set<BlueprintStep>();

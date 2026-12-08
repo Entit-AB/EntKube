@@ -182,6 +182,9 @@ else if (section == "monitoring")
 }
 else if (section == "nodes")
 {
+    @* For a cluster EntKube built on the customer's own machines: the machines themselves,
+       above the nodes Kubernetes reports. Shows nothing for any other cluster. *@
+    <BareMetalMachinesPanel TenantId="TenantId" ClusterId="Cluster.Id" />
     <ClusterNodes TenantId="TenantId" ClusterId="Cluster.Id" />
 }
 else if (section == "workloads")
