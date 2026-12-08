@@ -2433,7 +2433,12 @@ public class KeycloakService(
 
     // ── CSS generation from ThemeVariables ───────────────────────────────────
 
-    private static string GenerateThemeCss(ThemeVariables v, string? logoDataUri, string? bgDataUri)
+    /// <summary>
+    /// Turns the choices made in the visual editor into the stylesheet Keycloak serves with its
+    /// login pages. Which of the two it writes depends on the Keycloak base theme the choices
+    /// were made for, because the two bases name everything on the page differently.
+    /// </summary>
+    public static string GenerateThemeCss(ThemeVariables v, string? logoDataUri, string? bgDataUri)
         => v.BaseTheme == "keycloak"
             ? GenerateV1ThemeCss(v, logoDataUri, bgDataUri)
             : GenerateV2ThemeCss(v, logoDataUri, bgDataUri);
@@ -2491,12 +2496,50 @@ public class KeycloakService(
         sb.AppendLine($"  background-color: {v.InputBackground} !important;");
         sb.AppendLine($"  color-scheme: {scheme};");
         sb.AppendLine("}");
-        sb.AppendLine($"input::placeholder, textarea::placeholder {{ color: {v.MutedTextColor} !important; opacity: 1; }}");
+        // A placeholder is a hint inside the box, so it is the box's own text stepping back
+        // towards the box's own background. The page's muted colour is chosen against the card
+        // and can vanish here: light grey meant for a dark card, on a white box.
+        sb.AppendLine($"input::placeholder, textarea::placeholder {{ color: color-mix(in srgb, {v.InputTextColor} 60%, {v.InputBackground}) !important; opacity: 1; }}");
         // Browser autofill paints its own background/text — override both to keep contrast.
         sb.AppendLine("input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus {");
         sb.AppendLine($"  -webkit-text-fill-color: {v.InputTextColor} !important;");
         sb.AppendLine($"  -webkit-box-shadow: 0 0 0 1000px {v.InputBackground} inset !important;");
         sb.AppendLine("}");
+    }
+
+    /// <summary>
+    /// Hides the "you are signing in as …" row that Keycloak adds to every step after the first,
+    /// unless the theme asks to keep it.
+    /// </summary>
+    private static void AppendAttemptedUsername(StringBuilder sb, ThemeVariables v, string rowSelector)
+    {
+        if (v.ShowAttemptedUsername)
+        {
+            // Keycloak draws the row by itself; there is nothing to add.
+            return;
+        }
+
+        sb.AppendLine($"\n{rowSelector} {{ display: none !important; }}");
+    }
+
+    /// <summary>
+    /// The few lines that tell Keycloak what a deployed theme is built on and which stylesheets
+    /// its login pages load.
+    ///
+    /// <para>Keycloak tells every browser it may keep a theme's stylesheet for thirty days, and a
+    /// browser keeps it by address. A theme whose colours were corrected would therefore go on
+    /// looking wrong for a month to exactly the visitors who had seen it wrong. So the address
+    /// carries a short fingerprint of the stylesheet's contents: change the theme and browsers
+    /// are asked for something they have never fetched; leave it alone and they keep what they
+    /// have. Keycloak ignores the part after the question mark and serves the same file.</para>
+    /// </summary>
+    public static string LoginThemeProperties(string loginCss)
+    {
+        byte[] digest = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(loginCss));
+        string fingerprint = Convert.ToHexString(digest)[..12].ToLowerInvariant();
+
+        return "parent=keycloak.v2\n" +
+               $"styles=css/styles.css css/login.css?v={fingerprint}";
     }
 
     private static void AppendLogoAndFooter(StringBuilder sb, ThemeVariables v,
@@ -2641,13 +2684,21 @@ public class KeycloakService(
         sb.AppendLine($"  background-color: {v.InputBackground};");
         sb.AppendLine($"  border-radius: {v.InputRadiusPx}px;");
         sb.AppendLine("}");
-        // Password show/hide toggle — keep neutral, do not inherit primary button styles
+        // The small icon buttons joined to a box (show password, start over) — keep neutral, do
+        // not inherit primary button styles. They are painted on the box's background, so the
+        // icon takes the box's text colour: the page's text colour is light on a dark page and
+        // would be a pale icon on a white box.
         sb.AppendLine($"\n.pf-v5-c-button.pf-m-control {{");
         sb.AppendLine($"  --pf-v5-c-button--m-control--BackgroundColor: {v.InputBackground};");
-        sb.AppendLine($"  --pf-v5-c-button--m-control--Color: {v.TextColor};");
+        sb.AppendLine($"  --pf-v5-c-button--m-control--Color: {v.InputTextColor};");
         sb.AppendLine($"  --pf-v5-c-button--m-control--BorderColor: {v.InputBorderColor};");
         sb.AppendLine("}");
         AppendInputColorScheme(sb, v, ", .pf-v5-c-form-control, .pf-v5-c-form-control > input");
+
+        // After the first step Keycloak repeats who is signing in: a labelled, read-only box
+        // holding their address, with a start-over button beside it. The row has no name of its
+        // own, only the box inside it does, so the row is found by what it contains.
+        AppendAttemptedUsername(sb, v, ".pf-v5-c-form__group:has(#kc-attempted-username)");
 
         // Links
         sb.AppendLine($"\na, a:visited, .pf-v5-c-button.pf-m-link {{ color: {v.LinkColor}; }}");
@@ -2802,6 +2853,9 @@ public class KeycloakService(
         sb.AppendLine($"  border-radius: {v.InputRadiusPx}px;");
         sb.AppendLine("}");
         AppendInputColorScheme(sb, v, ", .form-control, .pf-c-form-control");
+
+        // The classic base repeats who is signing in too, in a row it does give a name.
+        AppendAttemptedUsername(sb, v, "#kc-username");
 
         // Links
         sb.AppendLine($"\na, a:visited {{ color: {v.LinkColor}; }}");
@@ -3065,6 +3119,7 @@ public class KeycloakService(
         // The only reliable approach: an init container copies the ConfigMap files into an
         // emptyDir volume as real files before the Keycloak process starts.
         string loginCssYaml = IndentForYaml(loginCss, 4);
+        string themePropertiesYaml = IndentForYaml(LoginThemeProperties(loginCss), 4);
 
         // binaryData section for image resources (Kubernetes decodes base64 → raw bytes).
         string binaryDataSection = resources.Count > 0
@@ -3082,8 +3137,7 @@ public class KeycloakService(
                 entkube.io/theme-id: "{theme.Id:N}"
             data:
               login-theme.properties: |
-                parent=keycloak.v2
-                styles=css/styles.css css/login.css
+            {themePropertiesYaml}
               login.css: |
             {loginCssYaml}{binaryDataSection}
             """;

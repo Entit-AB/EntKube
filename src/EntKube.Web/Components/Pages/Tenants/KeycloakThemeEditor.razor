@@ -172,12 +172,12 @@ else
                         <div class="te-row">
                             <label>Presets</label>
                             <div class="d-flex flex-wrap gap-1">
-                                @foreach (var p in _presets)
+                                @foreach (ThemePreset p in ThemePreset.All)
                                 {
                                     <button class="te-preset-btn" title="@p.Name" @onclick="() => ApplyPreset(p)">
-                                        <span style="background:@p.HeaderBg" class="te-preset-swatch"></span>
+                                        <span style="background:@p.HeaderBackground" class="te-preset-swatch"></span>
                                         <span style="background:@p.Primary" class="te-preset-swatch"></span>
-                                        <span style="background:@p.PageBg;border:1px solid hsl(var(--border))" class="te-preset-swatch"></span>
+                                        <span style="background:@p.PageBackground;border:1px solid hsl(var(--border))" class="te-preset-swatch"></span>
                                         <span class="te-preset-label">@p.Name</span>
                                     </button>
                                 }
@@ -506,6 +506,21 @@ else
                                        @bind:after="SyncFooter" />
                             </div>
                         }
+                        <hr class="my-1">
+                        @* After the first step Keycloak repeats the visitor's address above the form
+                           (password step, one-time code step). Off by default: most sign-ins do not want it. *@
+                        <div class="te-row d-flex align-items-center gap-2">
+                            <label class="mb-0">
+                                Show who is signing in
+                                <i class="bi bi-info-circle ms-1"
+                                   title="On the steps after the first (password, one-time code) Keycloak shows the address the visitor entered, with a button to start over as someone else. Hidden unless switched on. See it on the 2FA / OTP preview page."></i>
+                            </label>
+                            <div class="form-check form-switch ms-auto mb-0">
+                                <input class="form-check-input" type="checkbox"
+                                       checked="@_vars.ShowAttemptedUsername"
+                                       @onchange="e => { _vars.ShowAttemptedUsername = (bool)(e.Value ?? false); _ = PushFullPreviewUpdate(); }" />
+                            </div>
+                        </div>
                     </div>
                         </div>
                     </div>
@@ -951,17 +966,6 @@ else
         ("'Source Sans 3', sans-serif", "Source Sans 3"),
         ("Georgia, 'Times New Roman', serif", "Georgia (serif)"),
         ("ui-monospace, monospace", "Monospace"),
-    ];
-
-    // Name, Primary, PrimaryDark, HeaderBg, PageBg, CardBg, TextColor, InputBorder
-    private static readonly (string Name, string Primary, string PrimaryDark, string HeaderBg, string PageBg, string CardBg, string Text, string InputBorder)[] _presets =
-    [
-        ("Keycloak (default)", "#0066CC", "#004E99", "#151515", "#f4f4f4", "#ffffff", "#151515", "#8a8d90"),
-        ("Dark",               "#3d8bcd", "#2d6fa3", "#212121", "#1a1a1a", "#2d2d2d", "#e0e0e0", "#555555"),
-        ("Forest green",       "#2d7a2d", "#1f5a1f", "#1a3a1a", "#f5f9f5", "#ffffff", "#1a1a1a", "#7aab7a"),
-        ("Royal purple",       "#6b3db3", "#4e2c8a", "#2a1a4a", "#f8f5ff", "#ffffff", "#1a1a1a", "#b39ddb"),
-        ("Warm orange",        "#d95b00", "#b34a00", "#2a1800", "#fff8f0", "#ffffff", "#1a1a1a", "#ffb87a"),
-        ("Minimal light",      "#0066CC", "#004E99", "#f0f0f0", "#ffffff", "#ffffff", "#1a1a1a", "#d0d0d0"),
     ];
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -1460,26 +1464,18 @@ else
             useBackgroundImage = _vars.UseBackgroundImage,
             showFooter = _vars.ShowFooter,
             footerText = _vars.FooterText,
+            showAttemptedUsername = _vars.ShowAttemptedUsername,
             extraCss = _vars.ExtraCss,
         }, logoDataUri, bgDataUri);
     }
 
     // ── Presets ───────────────────────────────────────────────────────────────
 
-    private async Task ApplyPreset((string Name, string Primary, string PrimaryDark, string HeaderBg, string PageBg, string CardBg, string Text, string InputBorder) p)
+    private async Task ApplyPreset(ThemePreset preset)
     {
-        _vars.PrimaryColor    = p.Primary;
-        _vars.PrimaryColorDark = p.PrimaryDark;
-        _vars.HeaderBackground = p.HeaderBg;
-        _vars.PageBackground  = p.PageBg;
-        _vars.CardBackground  = p.CardBg;
-        _vars.TextColor       = p.Text;
-        _vars.InputTextColor  = p.Text;
-        _vars.MutedTextColor  = AdjustAlpha(p.Text, 0.55);
-        _vars.InputBorderColor = p.InputBorder;
-        _vars.LinkColor       = p.Primary;
-        _vars.ButtonTextColor = IsLight(p.Primary) ? "#000000" : "#ffffff";
-        _vars.HeaderTextColor = IsLight(p.HeaderBg) ? "#151515" : "#ffffff";
+        // The theme works out every colour the palette implies — including a box to type in
+        // that suits the text typed into it — and the preview is redrawn from the result.
+        _vars.Apply(preset);
         await PushFullPreviewUpdate();
     }
 
@@ -1561,35 +1557,6 @@ else
                 </span>
             </div>
         };
-
-    // rough luminance check — "is this hex colour light?"
-    private static bool IsLight(string hex)
-    {
-        try
-        {
-            string h = hex.TrimStart('#');
-            if (h.Length < 6) return true;
-            int r = Convert.ToInt32(h[0..2], 16);
-            int g = Convert.ToInt32(h[2..4], 16);
-            int b = Convert.ToInt32(h[4..6], 16);
-            return (r * 299 + g * 587 + b * 114) / 1000 > 128;
-        }
-        catch { return true; }
-    }
-
-    private static string AdjustAlpha(string hex, double opacity)
-    {
-        try
-        {
-            string h = hex.TrimStart('#');
-            if (h.Length < 6) return hex;
-            int r = (int)(Convert.ToInt32(h[0..2], 16) * opacity + 255 * (1 - opacity));
-            int g = (int)(Convert.ToInt32(h[2..4], 16) * opacity + 255 * (1 - opacity));
-            int b = (int)(Convert.ToInt32(h[4..6], 16) * opacity + 255 * (1 - opacity));
-            return $"#{r:X2}{g:X2}{b:X2}";
-        }
-        catch { return hex; }
-    }
 
     // ── Section dialogs ───────────────────────────────────────────────────────
 

@@ -80,6 +80,11 @@ body{margin:0;padding:0;font-family:var(--ek-font);font-size:var(--ek-font-size)
 .lp-group{margin-bottom:14px}
 label{display:block;font-size:.85rem;font-weight:500;color:var(--ek-text);margin-bottom:5px}
 .lp-input{display:block;width:100%;padding:8px 10px;font-size:var(--ek-font-size);font-family:var(--ek-font);color:var(--ek-input-text);background:var(--ek-input-bg);border:1px solid var(--ek-input-border);border-radius:var(--ek-input-radius);outline:none;}
+.lp-input::placeholder{color:color-mix(in srgb,var(--ek-input-text) 60%,var(--ek-input-bg));opacity:1}
+.lp-attempted{display:var(--ek-attempted-display,none)}
+.lp-attempted-row{display:flex}
+.lp-attempted-row .lp-input{border-top-right-radius:0;border-bottom-right-radius:0}
+.lp-attempted-btn{flex:none;padding:0 12px;font-size:1rem;color:var(--ek-input-text);background:var(--ek-input-bg);border:1px solid var(--ek-input-border);border-left:none;border-radius:0 var(--ek-input-radius) var(--ek-input-radius) 0;cursor:pointer}
 .lp-input:focus{border-color:var(--ek-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--ek-primary) 18%,transparent)}
 .lp-forgot{display:block;font-size:.78rem;color:var(--ek-link);text-decoration:none;margin-top:3px;text-align:right}
 .lp-btn{display:block;width:100%;padding:9px 16px;margin-top:6px;font-size:var(--ek-font-size);font-family:var(--ek-font);font-weight:500;color:var(--ek-btn-text);background:var(--ek-primary);border:none;border-radius:var(--ek-btn-radius);cursor:pointer;transition:background .12s;}
@@ -193,6 +198,8 @@ function _applyUpdate(iframeId, { vars, logoDataUri, bgDataUri }) {
     css += `--ek-card-shadow:${_cardShadowCss(vars.cardShadowLevel)};`;
     css += `--ek-card-max-width:${vars.cardMaxWidthPx ?? 500}px;`;
     css += `--ek-logo-height:${vars.logoHeightPx}px;`;
+    // The "signing in as …" row Keycloak adds to later steps; the theme hides it unless asked.
+    css += `--ek-attempted-display:${vars.showAttemptedUsername ? 'block' : 'none'};`;
     css += `}`;
 
     // Background image
@@ -364,18 +371,24 @@ const PAGE_INNER = {
   <button class="lp-btn" type="submit">Send reset link</button>
 </form>
 <div class="lp-link-row"><a href="#">Back to sign in</a></div>`,
+    // Drawn the way Keycloak draws it: its own heading, no hint text in the box, and — when the
+    // theme keeps it — the address the visitor signed in with, with a start-over button.
     otp: `${_ERR}
-<h1 class="lp-title">Two-step verification</h1>
-<p class="lp-sub">Enter the 6-digit code from your authenticator app.</p>
+<h1 class="lp-title">Sign In</h1>
+<div class="lp-group lp-attempted">
+  <label>Email</label>
+  <div class="lp-attempted-row">
+    <input class="lp-input" value="name@company.com" readonly>
+    <button class="lp-attempted-btn" type="button" title="Start over">&#x21bb;</button>
+  </div>
+</div>
 <form onsubmit="return false">
   <div class="lp-group">
     <label>One-time code</label>
-    <input class="lp-input" type="text" placeholder="000 000"
-      style="letter-spacing:.35em;text-align:center;font-size:1.2rem" autocomplete="one-time-code">
+    <input class="lp-input" type="text" value="123456" inputmode="numeric" autocomplete="one-time-code">
   </div>
-  <button class="lp-btn" type="submit">Verify</button>
-</form>
-<div class="lp-link-row"><a href="#">Try another way to sign in</a></div>`,
+  <button class="lp-btn" type="submit">Sign In</button>
+</form>`,
 };
 
 export function setPreviewPage(iframeId, type, showError, showSocial) {
