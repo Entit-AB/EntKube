@@ -41,12 +41,21 @@ public static class TalosCommands
         ["gen", "secrets", "--output-file", secretsFile, "--force"];
 
     /// <summary>
+    /// Removes the two things that keep ordinary work off a control-plane machine. Written for
+    /// Talos 1.14, where they live in the node's own document; the cluster-wide
+    /// <c>allowSchedulingOnControlPlanes</c> is refused when that document is present.
+    /// </summary>
+    public const string ControlPlanesRunWorkloadsPatch =
+        """{"apiVersion":"v1alpha1","kind":"KubeNodeConfig","taints":{"node-role.kubernetes.io/control-plane":{"$patch":"delete"}},"labels":{"node.kubernetes.io/exclude-from-external-load-balancers":{"$patch":"delete"}}}""";
+
+    /// <summary>
     /// Turn a cluster's secrets into the configuration for its control planes and workers,
     /// plus the credentials EntKube itself uses to talk to the machines afterwards.
     /// </summary>
     public static IReadOnlyList<string> GenerateConfig(
         string clusterName, string endpoint, string secretsFile, string outputDirectory,
-        string? kubernetesVersion, string? installDisk, IReadOnlyList<string> registryMirrors)
+        string? kubernetesVersion, string? installDisk, IReadOnlyList<string> registryMirrors,
+        string? installImage = null, bool workloadsOnControlPlanes = false)
     {
         List<string> arguments =
         [
@@ -73,6 +82,23 @@ public static class TalosCommands
         if (!string.IsNullOrWhiteSpace(installDisk))
         {
             arguments.AddRange(["--install-disk", installDisk]);
+        }
+
+        // An image the operator built with extra system extensions in it. Talos has no package
+        // manager, so anything the operating system must carry is chosen here, at install.
+
+        if (!string.IsNullOrWhiteSpace(installImage))
+        {
+            arguments.AddRange(["--install-image", installImage]);
+        }
+
+        // A small cluster has no machines to spare for a control plane that runs nothing else.
+        // Taking away the taint lets ordinary pods land there; taking away the label lets the
+        // machines answer for load-balancer addresses like any other.
+
+        if (workloadsOnControlPlanes)
+        {
+            arguments.AddRange(["--config-patch-control-plane", ControlPlanesRunWorkloadsPatch]);
         }
 
         // Each mirror sends pulls for one public registry through another address,

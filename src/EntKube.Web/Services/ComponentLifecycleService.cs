@@ -51,6 +51,11 @@ public class HelmCommand
     public bool NoWait { get; set; }
     /// <summary>Helm --wait timeout (Go duration, e.g. "10m0s"). Heavier components can extend it.</summary>
     public string Timeout { get; set; } = "10m0s";
+    /// <summary>
+    /// The pod security level the namespace must enforce for this component's pods to be admitted,
+    /// from <see cref="CatalogEntry.PodSecurity"/>. Null leaves the namespace as the cluster made it.
+    /// </summary>
+    public string? NamespacePodSecurity { get; set; }
 }
 
 /// <summary>
@@ -1067,7 +1072,8 @@ public class ComponentLifecycleService(
             Version = component.HelmChartVersion,
             HasValues = !string.IsNullOrWhiteSpace(valuesYaml),
             ValuesYaml = valuesYaml,
-            Timeout = installTimeout
+            Timeout = installTimeout,
+            NamespacePodSecurity = valuesCatalog?.PodSecurity
         };
     }
 
@@ -1855,6 +1861,51 @@ public class ComponentLifecycleService(
         }
     }
 
+    /// <summary>How many times a manifest is applied while an admission webhook is still starting.</summary>
+    public const int WebhookRetryAttempts = 24;
+
+    /// <summary>How long to wait between those attempts. Two minutes in all; tests set it to zero.</summary>
+    public TimeSpan WebhookRetryPause { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Whether an apply failed only because the admission webhook that must approve it is not
+    /// answering yet: nothing listening, no endpoints, or a serving certificate the API server has
+    /// not been told about. All three pass by themselves seconds after the operator's pod starts.
+    /// A webhook that answered and said no is a different thing, and is never retried.
+    /// </summary>
+    public static bool IsWebhookNotUpYet(string error) =>
+        error.Contains("failed calling webhook", StringComparison.OrdinalIgnoreCase)
+        && (error.Contains("connection refused", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("no endpoints available", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("certificate signed by unknown authority", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Applies a manifest, and applies it again for a while if the only thing in the way is an
+    /// admission webhook that has not started answering.
+    ///
+    /// A blueprint installs an operator in one step and applies a resource it validates in the
+    /// next. The operator's pod reports Ready a few seconds before its webhook listens (seen with
+    /// MetalLB on a Talos cluster), and without this the second step fails on timing alone.
+    /// </summary>
+    private async Task<string> ApplyWaitingForWebhooksAsync(
+        EntKube.Web.Services.Clusters.IClusterClient clusterAccess, string manifest, string ns, string summary,
+        CancellationToken ct)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await clusterAccess.ApplyManifestInNamespaceAsync(manifest, ns, summary, ct);
+            }
+            catch (Exception e) when (e is not OperationCanceledException
+                && attempt < WebhookRetryAttempts && IsWebhookNotUpYet(e.Message))
+            {
+                // Not an answer, just nobody home yet. Give it a moment and ask again.
+                await Task.Delay(WebhookRetryPause, ct);
+            }
+        }
+    }
+
     /// <summary>
     /// Applies or deletes Kubernetes manifests using kubectl.
     /// The manifest YAML is written to a temp file and applied/deleted.
@@ -1884,7 +1935,7 @@ public class ComponentLifecycleService(
                            + (ns.Length > 0 ? $" in {ns}" : "");
 
             string output = apply
-                ? await clusterAccess.ApplyManifestInNamespaceAsync(command.ValuesYaml, ns, summary, ct)
+                ? await ApplyWaitingForWebhooksAsync(clusterAccess, command.ValuesYaml, ns, summary, ct)
                 : await clusterAccess.DeleteManifestSetAsync(command.ValuesYaml, ns, summary, ct);
 
             return new HelmExecutionResult { Success = true, Output = output };
@@ -2389,6 +2440,16 @@ public class ComponentLifecycleService(
             if (command.Operation != "uninstall" && !string.IsNullOrWhiteSpace(command.Namespace))
             {
                 await EnsureNamespaceDefaultsAsync(command.Namespace, clusterAccess, ct);
+
+                // A component that works on the host itself (a speaker on the host network, a
+                // storage engine mounting host paths) is refused by a cluster that enforces the
+                // baseline level everywhere, which Talos does. Its namespace has to say it admits
+                // such pods before the chart creates the first one.
+                if (command.NamespacePodSecurity is not null)
+                {
+                    await clusterAccess.ApplyManifestAsync(
+                        NamespaceAdmitting(command.Namespace, command.NamespacePodSecurity), ct);
+                }
             }
 
             // Through the seam: the credential is supplied there and the acknowledgment is raised
@@ -2668,6 +2729,20 @@ public class ComponentLifecycleService(
     /// exposure actually changes. A second install of the same component re-applies an identical
     /// LimitRange, and the gate's clean-dry-run path means nobody is asked about a no-op.</para>
     /// </summary>
+    /// <summary>
+    /// The namespace as a manifest that enforces the given pod security level, for the components
+    /// whose pods a stricter namespace would refuse. Applied on top of a namespace that already
+    /// exists, it only adds the label.
+    /// </summary>
+    public static string NamespaceAdmitting(string ns, string podSecurity) => $$"""
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: {{ns}}
+          labels:
+            pod-security.kubernetes.io/enforce: {{podSecurity}}
+        """;
+
     private static async Task EnsureNamespaceDefaultsAsync(
         string ns, EntKube.Web.Services.Clusters.IClusterClient clusterAccess, CancellationToken ct)
     {

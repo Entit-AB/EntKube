@@ -1,0 +1,103 @@
+using EntKube.Web.Data;
+
+namespace EntKube.Web.Services.BareMetal;
+
+/// <summary>
+/// One door to a cluster on the customer's own machines, whatever those machines run.
+///
+/// The page that shows a cluster's machines, and the schedule that takes its snapshots, ask
+/// for the same things of every such cluster: add a machine, remove one, take a snapshot,
+/// rebuild. How that is done differs completely between Talos (its own API, through
+/// <c>talosctl</c>) and a general-purpose Linux (kubeadm, over SSH). This class looks at what
+/// the cluster runs and hands the request to the service that knows how.
+/// </summary>
+public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService kubeadm)
+{
+    /// <summary>
+    /// What EntKube remembers about a cluster it built: its shape and its machines. Null for a
+    /// cluster that was registered from a kubeconfig, or that belongs to another tenant.
+    /// </summary>
+    public Task<BareMetalCluster?> FindAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        talos.FindAsync(tenantId, clusterId, ct);
+
+    /// <summary>The snapshots EntKube has stored for this cluster, newest first.</summary>
+    public Task<IReadOnlyList<EtcdSnapshot>> ListSnapshotsAsync(Guid tenantId, Guid clusterId, int take = 10, CancellationToken ct = default) =>
+        talos.ListSnapshotsAsync(tenantId, clusterId, take, ct);
+
+    /// <summary>Choose the storage link this cluster's snapshots are kept on, or none.</summary>
+    public Task<BareMetalOutcome> SetSnapshotDestinationAsync(Guid tenantId, Guid clusterId, Guid? storageLinkId, CancellationToken ct = default) =>
+        talos.SetSnapshotDestinationAsync(tenantId, clusterId, storageLinkId, ct);
+
+    public async Task<BareMetalOutcome> AddMachineAsync(
+        Guid tenantId, Guid clusterId, string address, BareMetalMachineRole role, string? fingerprint,
+        bool withoutSnapshot = false, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.AddMachineAsync(tenantId, clusterId, address, role, fingerprint, withoutSnapshot, ct)
+            : await talos.AddMachineAsync(tenantId, clusterId, address, role, fingerprint, withoutSnapshot, ct);
+
+    public async Task<BareMetalOutcome> RemoveMachineAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, bool withoutSnapshot = false, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.RemoveMachineAsync(tenantId, clusterId, machineId, withoutSnapshot, ct)
+            : await talos.RemoveMachineAsync(tenantId, clusterId, machineId, withoutSnapshot, ct);
+
+    public async Task<BareMetalOutcome> DecommissionAsync(
+        Guid tenantId, Guid clusterId, bool withoutSnapshot = false, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.DecommissionAsync(tenantId, clusterId, withoutSnapshot, ct)
+            : await talos.DecommissionAsync(tenantId, clusterId, withoutSnapshot, ct);
+
+    public async Task<BareMetalOutcome> TakeSnapshotAsync(
+        Guid tenantId, Guid clusterId, string reason = "asked for by an operator", CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.TakeSnapshotAsync(tenantId, clusterId, reason, ct)
+            : await talos.TakeSnapshotAsync(tenantId, clusterId, reason, ct);
+
+    public async Task<BareMetalOutcome> RestoreAsync(
+        Guid tenantId, Guid clusterId, Guid snapshotId, string address, string? fingerprint, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.RestoreAsync(tenantId, clusterId, snapshotId, address, fingerprint, ct)
+            : await talos.RestoreAsync(tenantId, clusterId, snapshotId, address, fingerprint, ct);
+
+    public async Task<ControlPlaneView> ObserveControlPlaneAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.ObserveControlPlaneAsync(tenantId, clusterId, ct)
+            : await talos.ObserveControlPlaneAsync(tenantId, clusterId, ct);
+
+    /// <summary>
+    /// Does this cluster run kubeadm? A cluster that is not found is sent the Talos way, which
+    /// answers "not found" like every other request for a cluster that is not this tenant's.
+    /// </summary>
+    private async Task<bool> RunsKubeadmAsync(Guid tenantId, Guid clusterId, CancellationToken ct)
+    {
+        BareMetalCluster? cluster = await talos.FindAsync(tenantId, clusterId, ct);
+        return cluster?.Base == BareMetalBase.Kubeadm;
+    }
+}
+
+/// <summary>
+/// Gives a new kubeadm cluster its pod network by installing Cilium from the catalog, the same
+/// way a blueprint step installs any component. So the network shows up among the cluster's
+/// components and is upgraded like the rest.
+/// </summary>
+public class CatalogPodNetwork(CatalogComponentRegistrar registrar, ComponentInstallOrchestrator orchestrator)
+{
+    /// <summary>The catalog component that is the pod network.</summary>
+    public const string ComponentKey = "cilium";
+
+    /// <summary>Returns null when the network is installed, and otherwise why it is not.</summary>
+    public async Task<string?> InstallAsync(Guid tenantId, Guid clusterId, CancellationToken ct)
+    {
+        CatalogEntry? entry = ComponentCatalog.GetByKey(ComponentKey);
+
+        if (entry is null)
+        {
+            return "the catalog has no Cilium entry";
+        }
+
+        ClusterComponent component = await registrar.ApplyAsync(clusterId, tenantId, entry, new Dictionary<string, string>(), ct: ct);
+        HelmExecutionResult result = await orchestrator.InstallAsync(tenantId, component.Id, ct);
+
+        return result.Success ? null : result.Output;
+    }
+}

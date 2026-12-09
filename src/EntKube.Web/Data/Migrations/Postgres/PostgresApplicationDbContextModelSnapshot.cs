@@ -1345,6 +1345,10 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<string>("InstallImage")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<int>("IntendedControlPlanes")
                         .HasColumnType("integer");
 
@@ -1360,8 +1364,18 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("SshPort")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SshUser")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("WorkloadsOnControlPlanes")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 

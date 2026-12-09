@@ -1,0 +1,800 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace EntKube.Web.Services.BareMetal;
+
+/// <summary>
+/// What every machine of a kubeadm cluster has to agree on: the cluster's name, the address
+/// its API is reached on (host and port, without the https), its Kubernetes version, and
+/// whether control planes also run ordinary workloads.
+/// </summary>
+public sealed record KubeadmShape(string ClusterName, string ApiHostAndPort, string KubernetesVersion, bool WorkloadsOnControlPlanes);
+
+/// <summary>What a machine said about itself when EntKube first looked at it.</summary>
+public sealed record KubeadmMachineFacts(
+    string Os, string OsVersion, string Hostname, int Cpus, int MemoryMb, string Cgroup, bool OwnsAddress, bool InACluster);
+
+/// <summary>
+/// What a machine needs in order to join: a token that lasts half an hour, the hash of the
+/// cluster's certificate authority so it joins the right cluster, and, for a control plane
+/// only, the key that opens the control plane's shared certificates.
+/// </summary>
+public sealed record KubeadmJoinMaterial(string Token, string CaHash, string? CertificateKey);
+
+/// <summary>
+/// The scripts EntKube runs on a machine to make it part of a kubeadm cluster, and the reading
+/// of what they print. Nothing here talks to a machine: each method returns the text of a
+/// script, so every one of them can be read and tested as text.
+///
+/// Each script was first run by hand on Ubuntu 24.04 machines with Kubernetes 1.37.3.
+///
+/// Every value that is written into a script is checked first, and anything that could be read
+/// as a second command is refused. The files are written with quoted here-documents, so the
+/// shell does not expand what is inside them either.
+/// </summary>
+public static partial class KubeadmScripts
+{
+    /// <summary>Where a snapshot waits on a machine between etcd and EntKube. Only the SSH user can read it.</summary>
+    public const string TransferDirectory = "/var/lib/entkube-transfer";
+
+    /// <summary>The snapshot's name in <see cref="TransferDirectory"/>.</summary>
+    public const string TransferredSnapshot = TransferDirectory + "/etcd.snapshot";
+
+    /// <summary>The addresses pods get. The pod network EntKube installs is told the same.</summary>
+    public const string PodSubnet = "10.244.0.0/16";
+
+    private const string ServiceSubnet = "10.96.0.0/12";
+
+    // ──────── Every script ────────
+
+    /// <summary>
+    /// A script reaches the machine on the shell's input. So it is wrapped in one function and
+    /// run with its own input closed: the shell has then read all of it before it runs any of
+    /// it, and no command inside can swallow the rest. It stops at the first thing that fails.
+    /// The first line names the step, for whoever reads the machine's logs.
+    /// </summary>
+    private static string Wrap(string step, string body) =>
+        ($"# entkube: {step}\n"
+        + "entkube_step() {\n"
+        + "set -euo pipefail\n"
+        + "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a KUBECONFIG=/etc/kubernetes/admin.conf\n"
+        + body.Trim() + "\n"
+        + "}\n"
+        + "entkube_step < /dev/null\n").ReplaceLineEndings("\n");
+
+    // The container runtime can be restarting when a script begins (it was, right after a
+    // reset on the real machines). kubeadm gives up at once if it is; we give it a minute.
+    private const string WaitForTheRuntime = """
+        for attempt in $(seq 1 30); do
+          crictl info > /dev/null 2>&1 && break
+          sleep 2
+        done
+        """;
+
+    // etcd runs as a container kubeadm started, and its own tools are inside that container.
+    private const string EtcdTool = """
+        etcd_do() {
+          crictl exec "$(crictl ps --name '^etcd$' -q | head -n 1)" etcdctl \
+            --cacert /etc/kubernetes/pki/etcd/ca.crt \
+            --cert /etc/kubernetes/pki/etcd/healthcheck-client.crt \
+            --key /etc/kubernetes/pki/etcd/healthcheck-client.key \
+            --endpoints https://127.0.0.1:2379 "$@"
+        }
+        """;
+
+    // ──────── Looking at a machine before using it ────────
+
+    /// <summary>
+    /// Ask a machine what it is, without changing anything on it. Being able to run this at
+    /// all also shows that EntKube can sign in and become root.
+    /// </summary>
+    public static string Probe(string address) => Wrap("probe", $$"""
+        . /etc/os-release
+        echo "os=${ID:-unknown}"
+        echo "version=${VERSION_ID:-unknown}"
+        echo "hostname=$(hostname | tr '[:upper:]' '[:lower:]')"
+        echo "cpus=$(nproc)"
+        echo "memory=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)"
+        echo "cgroup=$(stat -fc %T /sys/fs/cgroup)"
+
+        if ip -o addr show | grep -qF " {{Address(address)}}/"; then
+          echo "owns-address=yes"
+        else
+          echo "owns-address=no"
+        fi
+
+        if [ -e /etc/kubernetes/kubelet.conf ] || [ -e /etc/kubernetes/admin.conf ] || [ -d /var/lib/etcd/member ]; then
+          echo "in-a-cluster=yes"
+        else
+          echo "in-a-cluster=no"
+        fi
+        """);
+
+    /// <summary>Read what <see cref="Probe"/> printed. Anything missing reads as unknown, which no rule accepts.</summary>
+    public static KubeadmMachineFacts ReadProbe(string output)
+    {
+        Dictionary<string, string> said = ReadPairs(output);
+
+        string Text(string key) => said.TryGetValue(key, out string? value) ? value : "";
+
+        int Number(string key) => int.TryParse(Text(key), out int value) ? value : 0;
+
+        return new KubeadmMachineFacts(
+            Text("os"), Text("version"), Text("hostname"), Number("cpus"), Number("memory"), Text("cgroup"),
+            OwnsAddress: Text("owns-address") == "yes",
+            InACluster: Text("in-a-cluster") != "no");
+    }
+
+    /// <summary>
+    /// Can this machine become part of a cluster? Returns null when it can, and otherwise the
+    /// reason, in words for the operator. Asked before anything is installed on the machine.
+    /// </summary>
+    public static string? WhyUnusable(KubeadmMachineFacts facts, string address, bool controlPlane)
+    {
+        bool supported = (facts.Os, facts.OsVersion) is ("ubuntu", "22.04") or ("ubuntu", "24.04") or ("debian", "12") or ("debian", "13");
+
+        if (!supported)
+        {
+            string found = facts.Os.Length == 0 ? "something EntKube could not identify" : $"{facts.Os} {facts.OsVersion}";
+            return $"The machine at {address} runs {found}. EntKube sets up kubeadm on Ubuntu 22.04 or 24.04, or Debian 12 or 13.";
+        }
+
+        if (facts.InACluster)
+        {
+            return $"The machine at {address} already belongs to a Kubernetes cluster. Take it out of that cluster first, or reinstall it.";
+        }
+
+        // The address is what the machine's kubelet and etcd will announce. If the machine is
+        // reached through an address that is not its own, the others could not reach it there.
+
+        if (!facts.OwnsAddress)
+        {
+            return $"{address} is not one of the machine's own addresses. Give the address the machine itself has on the network the cluster uses.";
+        }
+
+        if (facts.Cgroup != "cgroup2fs")
+        {
+            return $"The machine at {address} does not use cgroup v2, which this Kubernetes version needs.";
+        }
+
+        if (!HostnameIsUsable().IsMatch(facts.Hostname))
+        {
+            return $"The machine at {address} is called “{facts.Hostname}”, which cannot be the name of a Kubernetes node. Give it a hostname of lower-case letters, digits and dashes.";
+        }
+
+        if (controlPlane && (facts.Cpus < 2 || facts.MemoryMb < 1700))
+        {
+            return $"The machine at {address} has {facts.Cpus} processor(s) and {facts.MemoryMb} MB of memory. A control plane needs at least two processors and 1700 MB.";
+        }
+
+        return null;
+    }
+
+    // ──────── Preparing a machine ────────
+
+    /// <summary>
+    /// Make a plain Linux machine ready for kubeadm: swap off, the kernel settings Kubernetes
+    /// needs, containerd, and the kubelet, kubeadm and kubectl of exactly the cluster's version,
+    /// held so that an ordinary system update does not move them. Safe to run again.
+    /// </summary>
+    /// <param name="mirrors">Where images are pulled from instead, each as <c>registry=address</c>.</param>
+    public static string Prepare(string kubernetesVersion, IReadOnlyList<string> mirrors)
+    {
+        string version = Version(kubernetesVersion);
+        string minor = version[..version.LastIndexOf('.')];
+
+        StringBuilder mirrorFiles = new StringBuilder();
+
+        foreach (string mirror in mirrors)
+        {
+            (string registry, string through) = Mirror(mirror);
+
+            // Docker Hub is the one registry whose real address is not its name.
+
+            string upstream = registry == "docker.io" ? "https://registry-1.docker.io" : $"https://{registry}";
+            string underAPath = new Uri(through).AbsolutePath.Trim('/').Length > 0 ? "\n  override_path = true" : "";
+
+            mirrorFiles.Append($$"""
+                install -d -m 0755 /etc/containerd/certs.d/{{registry}}
+                cat > /etc/containerd/certs.d/{{registry}}/hosts.toml <<'ENTKUBE_EOF'
+                server = "{{upstream}}"
+
+                [host."{{through}}"]
+                  capabilities = ["pull", "resolve"]{{underAPath}}
+                ENTKUBE_EOF
+
+                """);
+        }
+
+        return Wrap("prepare", $$"""
+            . /etc/os-release
+            APT="apt-get -y -qq -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 -o Acquire::http::Timeout=30"
+
+            # Kubernetes does not run with swap on, now or after a restart.
+            swapoff -a
+            sed -ri '/^[^#].*\sswap\s/s/^/#/' /etc/fstab
+
+            printf 'overlay\nbr_netfilter\n' > /etc/modules-load.d/entkube-kubernetes.conf
+            modprobe overlay
+            modprobe br_netfilter
+
+            # The first three let pods reach each other. The rest are what the kubelet insists
+            # on when it is told not to change kernel settings by itself.
+            cat > /etc/sysctl.d/90-entkube-kubernetes.conf <<'ENTKUBE_EOF'
+            net.bridge.bridge-nf-call-iptables = 1
+            net.bridge.bridge-nf-call-ip6tables = 1
+            net.ipv4.ip_forward = 1
+            vm.overcommit_memory = 1
+            vm.panic_on_oom = 0
+            kernel.panic = 10
+            kernel.panic_on_oops = 1
+            kernel.keys.root_maxkeys = 1000000
+            kernel.keys.root_maxbytes = 25000000
+            ENTKUBE_EOF
+            sysctl --system > /dev/null
+
+            $APT update
+            $APT install ca-certificates curl gpg open-iscsi nfs-common conntrack socat > /dev/null
+            install -m 0755 -d /etc/apt/keyrings
+            curl -fsSL --retry 3 "https://download.docker.com/linux/$ID/gpg" | gpg --dearmor --yes -o /etc/apt/keyrings/entkube-docker.gpg
+            echo "deb [signed-by=/etc/apt/keyrings/entkube-docker.gpg] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" > /etc/apt/sources.list.d/entkube-docker.list
+            curl -fsSL --retry 3 "https://pkgs.k8s.io/core:/stable:/v{{minor}}/deb/Release.key" | gpg --dearmor --yes -o /etc/apt/keyrings/entkube-kubernetes.gpg
+            echo "deb [signed-by=/etc/apt/keyrings/entkube-kubernetes.gpg] https://pkgs.k8s.io/core:/stable:/v{{minor}}/deb/ /" > /etc/apt/sources.list.d/entkube-kubernetes.list
+            $APT update
+
+            $APT install containerd.io cri-tools > /dev/null
+            apt-mark unhold kubelet kubeadm kubectl > /dev/null 2>&1 || true
+            $APT install "kubelet={{version}}-*" "kubeadm={{version}}-*" "kubectl={{version}}-*" > /dev/null
+            apt-mark hold kubelet kubeadm kubectl > /dev/null
+
+            # containerd as the kubelet expects it: cgroups through systemd, and registry
+            # mirrors read from one folder.
+            install -d -m 0755 /etc/containerd/certs.d
+            containerd config default > /etc/containerd/config.toml
+            sed -ri 's#^(\s*SystemdCgroup\s*=\s*).*#\1true#' /etc/containerd/config.toml
+            sed -ri "s#^(\s*config_path\s*=\s*).*#\1'/etc/containerd/certs.d'#" /etc/containerd/config.toml
+            printf 'runtime-endpoint: unix:///run/containerd/containerd.sock\n' > /etc/crictl.yaml
+            {{mirrorFiles.ToString().TrimEnd()}}
+            systemctl restart containerd
+            systemctl enable --now kubelet iscsid > /dev/null 2>&1 || true
+
+            echo "prepared=$(kubeadm version -o short)"
+            """);
+    }
+
+    // ──────── The first control plane ────────
+
+    /// <summary>
+    /// Start the cluster on its first machine. The API server keeps Secrets encrypted with the
+    /// cluster's own key, writes an audit log, and answers a stranger only what a health check
+    /// or a joining machine needs.
+    /// </summary>
+    public static string Init(KubeadmShape shape, string address, string encryptionKey) => Wrap("init", $$"""
+        {{WaitForTheRuntime}}
+        {{ControlPlaneFiles(encryptionKey)}}
+        {{ClusterConfiguration(shape, address)}}
+        kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml > /var/log/entkube-kubeadm-init.log 2>&1 || { tail -n 25 /var/log/entkube-kubeadm-init.log >&2; exit 1; }
+        echo "initialised=$(hostname | tr '[:upper:]' '[:lower:]')"
+        """);
+
+    /// <summary>The administrator's kubeconfig, from a control plane.</summary>
+    public static string ReadKubeconfig() => Wrap("read-kubeconfig", "cat /etc/kubernetes/admin.conf");
+
+    /// <summary>
+    /// The cluster's identity, from a control plane: its certificate authorities and the key
+    /// that signs service-account tokens, packed as one line. With these in the vault the
+    /// control plane can be rebuilt as the same cluster; without them it would be a new one
+    /// that no worker and no kubeconfig knows.
+    /// </summary>
+    public static string ReadIdentity() => Wrap("read-identity", """
+        tar -C /etc/kubernetes -cz pki/ca.crt pki/ca.key pki/sa.key pki/sa.pub pki/front-proxy-ca.crt pki/front-proxy-ca.key pki/etcd/ca.crt pki/etcd/ca.key | base64 -w0
+        """);
+
+    /// <summary>
+    /// The three files every control plane's API server is told to read. They must be the same
+    /// on each of them, above all the encryption key: a control plane with another key could
+    /// not read what the others wrote.
+    /// </summary>
+    private static string ControlPlaneFiles(string encryptionKey) => $$"""
+        install -d -m 0700 /etc/kubernetes/entkube /var/log/kubernetes/audit
+        umask 077
+
+        cat > /etc/kubernetes/entkube/encryption.yaml <<'ENTKUBE_EOF'
+        apiVersion: apiserver.config.k8s.io/v1
+        kind: EncryptionConfiguration
+        resources:
+          - resources: ["secrets"]
+            providers:
+              - secretbox:
+                  keys:
+                    - name: entkube-1
+                      secret: {{Base64(encryptionKey, "encryption key")}}
+              - identity: {}
+        ENTKUBE_EOF
+
+        cat > /etc/kubernetes/entkube/audit-policy.yaml <<'ENTKUBE_EOF'
+        apiVersion: audit.k8s.io/v1
+        kind: Policy
+        omitStages: ["RequestReceived"]
+        rules:
+          - level: None
+            nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/metrics", "/version"]
+          - level: None
+            verbs: ["get", "list", "watch"]
+            users: ["system:kube-proxy", "system:kube-scheduler", "system:kube-controller-manager", "system:apiserver"]
+          - level: None
+            verbs: ["get", "list", "watch"]
+            userGroups: ["system:nodes"]
+          - level: Metadata
+        ENTKUBE_EOF
+
+        cat > /etc/kubernetes/entkube/authentication.yaml <<'ENTKUBE_EOF'
+        apiVersion: apiserver.config.k8s.io/v1
+        kind: AuthenticationConfiguration
+        anonymous:
+          enabled: true
+          conditions:
+            - path: /livez
+            - path: /readyz
+            - path: /healthz
+            - path: /api/v1/namespaces/kube-public/configmaps/cluster-info
+        ENTKUBE_EOF
+        """;
+
+    /// <summary>What kubeadm is told about the cluster and about this machine's place in it.</summary>
+    private static string ClusterConfiguration(KubeadmShape shape, string address)
+    {
+        // Without a word about taints kubeadm keeps ordinary workloads off a control plane.
+        // An empty list is how it is told not to.
+
+        string taints = shape.WorkloadsOnControlPlanes ? "\n  taints: []" : "";
+
+        return $$"""
+            cat > /etc/kubernetes/entkube/kubeadm.yaml <<'ENTKUBE_EOF'
+            apiVersion: kubeadm.k8s.io/v1beta4
+            kind: InitConfiguration
+            localAPIEndpoint:
+              advertiseAddress: "{{Address(address)}}"
+              bindPort: 6443
+            nodeRegistration:
+              kubeletExtraArgs:
+                - name: node-ip
+                  value: "{{Address(address)}}"{{taints}}
+            ---
+            apiVersion: kubeadm.k8s.io/v1beta4
+            kind: ClusterConfiguration
+            clusterName: "{{ClusterName(shape.ClusterName)}}"
+            kubernetesVersion: "v{{Version(shape.KubernetesVersion)}}"
+            controlPlaneEndpoint: "{{ApiAddress(shape.ApiHostAndPort)}}"
+            networking:
+              podSubnet: "{{PodSubnet}}"
+              serviceSubnet: "{{ServiceSubnet}}"
+            apiServer:
+              extraArgs:
+                - name: encryption-provider-config
+                  value: /etc/kubernetes/entkube/encryption.yaml
+                - name: authentication-config
+                  value: /etc/kubernetes/entkube/authentication.yaml
+                - name: audit-policy-file
+                  value: /etc/kubernetes/entkube/audit-policy.yaml
+                - name: audit-log-path
+                  value: /var/log/kubernetes/audit/audit.log
+                - name: audit-log-maxage
+                  value: "30"
+                - name: audit-log-maxbackup
+                  value: "10"
+                - name: audit-log-maxsize
+                  value: "100"
+                - name: profiling
+                  value: "false"
+              extraVolumes:
+                - name: entkube
+                  hostPath: /etc/kubernetes/entkube
+                  mountPath: /etc/kubernetes/entkube
+                  readOnly: true
+                  pathType: Directory
+                - name: audit
+                  hostPath: /var/log/kubernetes/audit
+                  mountPath: /var/log/kubernetes/audit
+                  readOnly: false
+                  pathType: DirectoryOrCreate
+            controllerManager:
+              extraArgs:
+                - name: profiling
+                  value: "false"
+            scheduler:
+              extraArgs:
+                - name: profiling
+                  value: "false"
+            ---
+            apiVersion: kubelet.config.k8s.io/v1beta1
+            kind: KubeletConfiguration
+            cgroupDriver: systemd
+            readOnlyPort: 0
+            protectKernelDefaults: true
+            ENTKUBE_EOF
+            """;
+    }
+
+    // ──────── Joining ────────
+
+    /// <summary>
+    /// Run on a control plane that is up: make what one machine needs to join. For a control
+    /// plane the shared certificates are put where the joiner can fetch them, locked with a key
+    /// made for this one join.
+    /// </summary>
+    public static string JoinMaterial(bool forControlPlane)
+    {
+        string certificates = forControlPlane
+            ? """
+              CERTKEY=$(kubeadm certs certificate-key)
+              kubeadm init phase upload-certs --upload-certs --certificate-key "$CERTKEY" > /dev/null 2>&1
+              echo "certkey=$CERTKEY"
+              """
+            : "";
+
+        return Wrap("join-material", $$"""
+            {{certificates}}
+            echo "token=$(kubeadm token create --ttl 30m)"
+            echo "hash=sha256:$(openssl x509 -pubkey -noout -in /etc/kubernetes/pki/ca.crt | openssl pkey -pubin -outform der | openssl dgst -sha256 -hex | awk '{print $NF}')"
+            """);
+    }
+
+    /// <summary>Read what <see cref="JoinMaterial"/> printed, or null when it is not all there.</summary>
+    public static KubeadmJoinMaterial? ReadJoinMaterial(string output)
+    {
+        Dictionary<string, string> said = ReadPairs(output);
+
+        bool complete = said.TryGetValue("token", out string? token) && TokenShape().IsMatch(token)
+            && said.TryGetValue("hash", out string? hash) && HashShape().IsMatch(hash);
+
+        if (!complete)
+        {
+            return null;
+        }
+
+        string? certificateKey = said.TryGetValue("certkey", out string? key) && CertificateKeyShape().IsMatch(key) ? key : null;
+
+        return new KubeadmJoinMaterial(said["token"], said["hash"], certificateKey);
+    }
+
+    /// <summary>
+    /// Make a prepared machine join. With an encryption key it joins as a control plane, and
+    /// first gets the files its API server reads; without one it joins as a worker. The file
+    /// that holds the token is removed again as soon as the machine is in.
+    /// </summary>
+    public static string Join(KubeadmShape shape, string address, KubeadmJoinMaterial material, string? encryptionKey)
+    {
+        bool asControlPlane = material.CertificateKey is not null;
+
+        if (asControlPlane && encryptionKey is null)
+        {
+            throw new ArgumentException("A control plane cannot join without the cluster's encryption key.", nameof(encryptionKey));
+        }
+
+        if (!TokenShape().IsMatch(material.Token) || !HashShape().IsMatch(material.CaHash)
+            || (material.CertificateKey is not null && !CertificateKeyShape().IsMatch(material.CertificateKey)))
+        {
+            throw new ArgumentException("The join material is not what kubeadm produces.", nameof(material));
+        }
+
+        string taints = asControlPlane && shape.WorkloadsOnControlPlanes ? "\n  taints: []" : "";
+
+        string controlPlane = asControlPlane
+            ? $$"""
+
+              controlPlane:
+                localAPIEndpoint:
+                  advertiseAddress: "{{Address(address)}}"
+                  bindPort: 6443
+                certificateKey: "{{material.CertificateKey}}"
+              """
+            : "";
+
+        return Wrap("join", $$"""
+            {{WaitForTheRuntime}}
+            {{(asControlPlane ? ControlPlaneFiles(encryptionKey!) : "install -d -m 0700 /etc/kubernetes/entkube\numask 077")}}
+
+            cat > /etc/kubernetes/entkube/join.yaml <<'ENTKUBE_EOF'
+            apiVersion: kubeadm.k8s.io/v1beta4
+            kind: JoinConfiguration
+            discovery:
+              bootstrapToken:
+                apiServerEndpoint: "{{ApiAddress(shape.ApiHostAndPort)}}"
+                token: "{{material.Token}}"
+                caCertHashes: ["{{material.CaHash}}"]
+            nodeRegistration:
+              kubeletExtraArgs:
+                - name: node-ip
+                  value: "{{Address(address)}}"{{taints}}{{controlPlane}}
+            ENTKUBE_EOF
+
+            joined=yes
+            kubeadm join --config /etc/kubernetes/entkube/join.yaml > /var/log/entkube-kubeadm-join.log 2>&1 || joined=no
+            rm -f /etc/kubernetes/entkube/join.yaml
+
+            if [ "$joined" = no ]; then
+              tail -n 25 /var/log/entkube-kubeadm-join.log >&2
+              exit 1
+            fi
+
+            echo "joined=$(hostname | tr '[:upper:]' '[:lower:]')"
+            """);
+    }
+
+    // ──────── etcd ────────
+
+    /// <summary>
+    /// Run on a control plane: who holds a seat in etcd, and which of them answer. One machine
+    /// can say both, because etcd asks the others for it.
+    /// </summary>
+    public static string EtcdView() => Wrap("etcd-view", $$"""
+        {{EtcdTool}}
+        etcd_do member list -w simple
+        echo ---
+        etcd_do endpoint health --cluster -w json --command-timeout=5s 2> /dev/null || true
+        """);
+
+    /// <summary>
+    /// Read what <see cref="EtcdView"/> printed into the members EntKube's rules work with.
+    /// A member is healthy only when etcd said so in so many words: a member that is missing
+    /// from the health answer, or an answer that cannot be read, counts as not answering.
+    /// </summary>
+    public static IReadOnlyList<EtcdMember> ReadEtcd(string output)
+    {
+        string[] lines = output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.TrimEntries);
+        HashSet<string> healthy = [];
+
+        string? health = lines.SkipWhile(line => line != "---").FirstOrDefault(line => line.StartsWith('['));
+
+        if (health is not null)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(health);
+
+                foreach (JsonElement endpoint in document.RootElement.EnumerateArray())
+                {
+                    bool well = endpoint.TryGetProperty("health", out JsonElement flag) && flag.ValueKind == JsonValueKind.True;
+                    string? host = endpoint.TryGetProperty("endpoint", out JsonElement url) ? HostOf(url.GetString()) : null;
+
+                    if (well && host is not null)
+                    {
+                        healthy.Add(host);
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Nobody is healthy that etcd did not vouch for.
+            }
+        }
+
+        List<EtcdMember> members = [];
+
+        foreach (string line in lines.TakeWhile(line => line != "---"))
+        {
+            // id, status, name, peer address, client address, learner
+
+            string[] fields = line.Split(',', StringSplitOptions.TrimEntries);
+
+            if (fields.Length < 6 || !MemberIdShape().IsMatch(fields[0]))
+            {
+                continue;
+            }
+
+            string? address = HostOf(fields[3]);
+
+            if (address is null)
+            {
+                continue;
+            }
+
+            string name = fields[2].Length > 0 ? fields[2] : address;
+            bool learner = fields[^1] == "true";
+
+            members.Add(new EtcdMember(fields[0], name, address, learner, healthy.Contains(address)));
+        }
+
+        return members;
+    }
+
+    /// <summary>Run on a living control plane: take a seat away from etcd.</summary>
+    public static string EtcdRemoveMember(string memberId)
+    {
+        if (!MemberIdShape().IsMatch(memberId))
+        {
+            throw new ArgumentException($"“{memberId}” is not an etcd member id.", nameof(memberId));
+        }
+
+        return Wrap("etcd-remove-member", $$"""
+            {{EtcdTool}}
+            etcd_do member remove {{memberId}}
+            """);
+    }
+
+    /// <summary>
+    /// Run on a healthy control plane: have etcd write a copy of itself, and leave it where
+    /// the SSH user, and nobody else, can fetch it.
+    /// </summary>
+    public static string Snapshot() => Wrap("snapshot", $$"""
+        {{EtcdTool}}
+        rm -f /var/lib/etcd/entkube-snapshot.db
+        etcd_do snapshot save /var/lib/etcd/entkube-snapshot.db > /dev/null 2>&1
+        install -d -m 0700 -o "${SUDO_USER:-root}" {{TransferDirectory}}
+        mv -f /var/lib/etcd/entkube-snapshot.db {{TransferredSnapshot}}
+        chown "${SUDO_USER:-root}" {{TransferredSnapshot}}
+        chmod 0600 {{TransferredSnapshot}}
+        echo "bytes=$(stat -c %s {{TransferredSnapshot}})"
+        """);
+
+    /// <summary>Make the folder a snapshot is uploaded into, before a rebuild.</summary>
+    public static string OpenTransfer() => Wrap("open-transfer", $$"""
+        rm -rf {{TransferDirectory}}
+        install -d -m 0700 -o "${SUDO_USER:-root}" {{TransferDirectory}}
+        """);
+
+    /// <summary>Remove the snapshot from the machine once EntKube has it.</summary>
+    public static string CloseTransfer() => Wrap("close-transfer", $"rm -rf {TransferDirectory}");
+
+    /// <summary>
+    /// Rebuild the control plane on one machine from a snapshot that was uploaded to it. The
+    /// machine gets the cluster's identity back, etcd's data is restored from the snapshot as
+    /// a cluster of one, and kubeadm starts a control plane on top of that data.
+    /// </summary>
+    /// <param name="identity">What <see cref="ReadIdentity"/> printed when the cluster was made.</param>
+    public static string Rebuild(KubeadmShape shape, string address, string encryptionKey, string identity) => Wrap("rebuild", $$"""
+        {{WaitForTheRuntime}}
+        {{ControlPlaneFiles(encryptionKey)}}
+        {{ClusterConfiguration(shape, address)}}
+
+        base64 -d <<'ENTKUBE_EOF' | tar -C /etc/kubernetes -xz
+        {{Base64(identity, "identity")}}
+        ENTKUBE_EOF
+
+        # etcd's own restore tool is in etcd's image, so that is where it is run.
+        NODE=$(hostname | tr '[:upper:]' '[:lower:]')
+        IMAGE=$(kubeadm config images list --config /etc/kubernetes/entkube/kubeadm.yaml 2> /dev/null | grep '/etcd:')
+        ctr -n k8s.io images pull "$IMAGE" > /dev/null
+        rm -rf /var/lib/etcd {{TransferDirectory}}/etcd
+        ctr -n k8s.io run --rm --mount type=bind,src={{TransferDirectory}},dst=/work,options=rbind:rw "$IMAGE" entkube-etcd-restore \
+          etcdutl snapshot restore /work/etcd.snapshot --data-dir /work/etcd --name "$NODE" \
+          --initial-cluster "$NODE=https://{{Address(address)}}:2380" --initial-advertise-peer-urls "https://{{Address(address)}}:2380" \
+          > /var/log/entkube-etcd-restore.log 2>&1 || { tail -n 15 /var/log/entkube-etcd-restore.log >&2; exit 1; }
+        mv {{TransferDirectory}}/etcd /var/lib/etcd
+        chmod 0700 /var/lib/etcd
+
+        kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml --ignore-preflight-errors=DirAvailable--var-lib-etcd > /var/log/entkube-kubeadm-init.log 2>&1 || { tail -n 25 /var/log/entkube-kubeadm-init.log >&2; exit 1; }
+        rm -rf {{TransferDirectory}}
+        echo "rebuilt=$NODE"
+        """);
+
+    // ──────── Nodes ────────
+
+    /// <summary>Run on a control plane: move a node's workloads elsewhere before the machine leaves.</summary>
+    public static string Drain(string nodeName) => Wrap("drain", $"""
+        kubectl drain {NodeName(nodeName)} --ignore-daemonsets --delete-emptydir-data --force --timeout=180s > /dev/null 2>&1
+        """);
+
+    /// <summary>Run on a control plane: take a machine that has left out of the list of nodes.</summary>
+    public static string DeleteNode(string nodeName) => Wrap("delete-node", $"""
+        kubectl delete node {NodeName(nodeName)} --ignore-not-found --timeout=60s > /dev/null
+        """);
+
+    /// <summary>
+    /// Take the cluster off a machine: what kubeadm set up, the cluster's keys, etcd's data and
+    /// the pod network's leftovers. The packages stay; the machine is the customer's. The
+    /// firewall is left alone too: on a machine that drops by default, emptying it would cut
+    /// EntKube off in the middle of the script.
+    /// </summary>
+    public static string Reset() => Wrap("reset", $$"""
+        kubeadm reset -f > /var/log/entkube-kubeadm-reset.log 2>&1 || true
+        rm -rf /etc/cni/net.d /etc/kubernetes/entkube /var/lib/etcd {{TransferDirectory}} /root/.kube
+
+        for link in cilium_host cilium_net cilium_vxlan flannel.1 cni0 kube-ipvs0; do
+          ip link delete "$link" 2> /dev/null || true
+        done
+
+        echo "reset=yes"
+        """);
+
+    // ──────── Checking what goes into a script ────────
+
+    private static Dictionary<string, string> ReadPairs(string output)
+    {
+        Dictionary<string, string> said = [];
+
+        foreach (string line in output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            int at = line.IndexOf('=');
+
+            if (at > 0)
+            {
+                said[line[..at]] = line[(at + 1)..];
+            }
+        }
+
+        return said;
+    }
+
+    private static string? HostOf(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) ? parsed.Host.Trim('[', ']') : null;
+
+    /// <summary>Is this an address a machine can have? Names are not accepted: see <see cref="WhyUnusable"/>.</summary>
+    public static bool IsAddress(string text) => IPAddress.TryParse(text, out IPAddress? parsed) && parsed.ToString() == text;
+
+    /// <summary>Is this a Kubernetes version written as 1.37.3?</summary>
+    public static bool IsVersion(string text) => VersionShape().IsMatch(text);
+
+    /// <summary>Is this a name kubeadm accepts for a cluster?</summary>
+    public static bool IsClusterName(string text) => HostnameIsUsable().IsMatch(text);
+
+    /// <summary>Is this an API address written as host:port?</summary>
+    public static bool IsApiAddress(string text) => ApiAddressShape().IsMatch(text);
+
+    /// <summary>Is this a registry mirror written as registry=https://address, with nothing a script could trip on?</summary>
+    public static bool IsMirror(string text)
+    {
+        int at = text.IndexOf('=');
+
+        return at > 0
+            && RegistryShape().IsMatch(text[..at])
+            && MirrorAddressShape().IsMatch(text[(at + 1)..])
+            && Uri.TryCreate(text[(at + 1)..], UriKind.Absolute, out _);
+    }
+
+    private static string Address(string text) =>
+        IsAddress(text) ? text : throw new ArgumentException($"“{text}” is not an IP address.");
+
+    private static string Version(string text) =>
+        IsVersion(text) ? text : throw new ArgumentException($"“{text}” is not a Kubernetes version like 1.37.3.");
+
+    private static string ClusterName(string text) =>
+        IsClusterName(text) ? text : throw new ArgumentException($"“{text}” cannot be a cluster's name.");
+
+    private static string NodeName(string text) =>
+        HostnameIsUsable().IsMatch(text) ? text : throw new ArgumentException($"“{text}” cannot be a node's name.");
+
+    private static string ApiAddress(string text) =>
+        IsApiAddress(text) ? text : throw new ArgumentException($"“{text}” is not an API address like 10.0.0.10:6443.");
+
+    private static string Base64(string text, string what) =>
+        Base64Shape().IsMatch(text) ? text : throw new ArgumentException($"The {what} is not base64.");
+
+    private static (string Registry, string Through) Mirror(string text) =>
+        IsMirror(text)
+            ? (text[..text.IndexOf('=')], text[(text.IndexOf('=') + 1)..])
+            : throw new ArgumentException($"“{text}” is not a registry mirror like docker.io=https://cache.example.com/docker.io.");
+
+    [GeneratedRegex(@"^[0-9]+\.[0-9]+\.[0-9]+\z")]
+    private static partial Regex VersionShape();
+
+    [GeneratedRegex(@"^[a-z0-9]([-a-z0-9.]{0,61}[a-z0-9])?\z")]
+    private static partial Regex HostnameIsUsable();
+
+    [GeneratedRegex(@"^[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?:[0-9]{1,5}\z")]
+    private static partial Regex ApiAddressShape();
+
+    [GeneratedRegex(@"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(:[0-9]{1,5})?\z")]
+    private static partial Regex RegistryShape();
+
+    [GeneratedRegex(@"^https?://[A-Za-z0-9][-A-Za-z0-9.:/_~%]*\z")]
+    private static partial Regex MirrorAddressShape();
+
+    [GeneratedRegex(@"^[a-z0-9]{6}\.[a-z0-9]{16}\z")]
+    private static partial Regex TokenShape();
+
+    [GeneratedRegex(@"^sha256:[a-f0-9]{64}\z")]
+    private static partial Regex HashShape();
+
+    [GeneratedRegex(@"^[a-f0-9]{64}\z")]
+    private static partial Regex CertificateKeyShape();
+
+    [GeneratedRegex(@"^[a-f0-9]{1,16}\z")]
+    private static partial Regex MemberIdShape();
+
+    [GeneratedRegex(@"^[A-Za-z0-9+/]+={0,2}\z")]
+    private static partial Regex Base64Shape();
+}

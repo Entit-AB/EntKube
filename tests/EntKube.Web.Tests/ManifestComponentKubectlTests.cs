@@ -168,4 +168,90 @@ public class ManifestComponentKubectlTests : IDisposable
         result.Success.Should().BeFalse();
         result.Output.Should().Contain("no matches for kind");
     }
+
+    // What kubectl said on a Talos cluster when MetalLB's address pool was applied the moment its
+    // chart finished installing: the pod was Ready, its admission webhook was not yet listening.
+    private const string WebhookNotListening =
+        "kubectl failed (exit 1): Error from server (InternalError): error when creating \"/tmp/x.tmp\": "
+        + "Internal error occurred: failed calling webhook \"ipaddresspoolvalidationwebhook.metallb.io\": "
+        + "failed to call webhook: Post \"https://metallb-webhook-service.metallb-system.svc:443/validate\": "
+        + "dial tcp 10.109.28.149:443: connect: connection refused";
+
+    [Fact]
+    public async Task Applying_a_manifest_waits_for_an_admission_webhook_that_is_not_listening_yet()
+    {
+        // A blueprint applies a resource in the step after the operator that validates it. Failing
+        // the run over the few seconds in between would make every such pair a coin toss.
+        await SeedAsync();
+        sut.WebhookRetryPause = TimeSpan.Zero;
+
+        int calls = 0;
+        k8s.Setup(x => x.ApplyManifestInNamespaceAsync(It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Returns(() => ++calls < 3
+                ? Task.FromException<string>(new InvalidOperationException(WebhookNotListening))
+                : Task.FromResult("ipaddresspool.metallb.io/entkube-default created"));
+
+        HelmExecutionResult result = await sut.ExecuteHelmAsync(tenantId, componentId, Command("kubectl-apply"));
+
+        result.Success.Should().BeTrue(result.Output);
+        result.Output.Should().Contain("created");
+        calls.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task A_webhook_that_never_starts_listening_fails_the_apply_with_what_kubectl_said()
+    {
+        await SeedAsync();
+        sut.WebhookRetryPause = TimeSpan.Zero;
+
+        int calls = 0;
+        k8s.Setup(x => x.ApplyManifestInNamespaceAsync(It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                calls++;
+                return Task.FromException<string>(new InvalidOperationException(WebhookNotListening));
+            });
+
+        HelmExecutionResult result = await sut.ExecuteHelmAsync(tenantId, componentId, Command("kubectl-apply"));
+
+        result.Success.Should().BeFalse();
+        result.Output.Should().Contain("connection refused");
+        calls.Should().Be(ComponentLifecycleService.WebhookRetryAttempts);
+    }
+
+    [Fact]
+    public async Task A_manifest_the_cluster_refuses_for_its_content_is_not_tried_again()
+    {
+        await SeedAsync();
+        sut.WebhookRetryPause = TimeSpan.Zero;
+
+        int calls = 0;
+        k8s.Setup(x => x.ApplyManifestInNamespaceAsync(It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                calls++;
+                return Task.FromException<string>(new InvalidOperationException(
+                    "admission webhook \"ipaddresspoolvalidationwebhook.metallb.io\" denied the request: "
+                    + "CIDR \"10.0.0.0/33\" is invalid"));
+            });
+
+        HelmExecutionResult result = await sut.ExecuteHelmAsync(tenantId, componentId, Command("kubectl-apply"));
+
+        result.Success.Should().BeFalse();
+        calls.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("failed calling webhook \"x\": dial tcp 10.0.0.1:443: connect: connection refused", true)]
+    [InlineData("failed calling webhook \"x\": no endpoints available for service \"metallb-webhook-service\"", true)]
+    [InlineData("failed calling webhook \"x\": x509: certificate signed by unknown authority", true)]
+    [InlineData("admission webhook \"x\" denied the request: bad range", false)]
+    [InlineData("dial tcp 10.0.0.1:6443: connect: connection refused", false)]
+    public void Only_a_webhook_that_is_not_up_yet_counts_as_worth_waiting_for(string error, bool expected)
+    {
+        ComponentLifecycleService.IsWebhookNotUpYet(error).Should().Be(expected);
+    }
 }

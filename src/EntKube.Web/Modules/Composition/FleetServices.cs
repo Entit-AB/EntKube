@@ -60,6 +60,14 @@ internal static class FleetServices
         services.AddScoped<EntKube.Web.Services.BareMetal.ISnapshotStore, EntKube.Web.Services.BareMetal.S3SnapshotStore>();
         services.AddScoped<EntKube.Web.Services.BareMetal.NodeForgetter>(sp => sp.GetRequiredService<NodeManagementService>().ForgetNodeAtAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosClusterService>();
+        services.AddSingleton<EntKube.Web.Services.BareMetal.IMachineShell, EntKube.Web.Services.BareMetal.SshMachineShell>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.PodNetworkInstaller>(sp =>
+            new EntKube.Web.Services.BareMetal.CatalogPodNetwork(
+                sp.GetRequiredService<CatalogComponentRegistrar>(),
+                sp.GetRequiredService<ComponentInstallOrchestrator>()).InstallAsync);
+        services.AddScoped<EntKube.Web.Services.BareMetal.KubeadmClusterService>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalClusters>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalEssentialsInstaller>();
         services.AddScoped<EntKube.Web.Services.BareMetal.EtcdSnapshotSchedule>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.EtcdSnapshotScheduleHost>();
         services.AddScoped<RemediationService>();

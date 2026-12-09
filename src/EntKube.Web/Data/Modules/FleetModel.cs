@@ -119,6 +119,8 @@ internal static class FleetModel
             entity.Property(b => b.Endpoint).HasMaxLength(500).IsRequired();
             entity.Property(b => b.KubernetesVersion).HasMaxLength(50).IsRequired();
             entity.Property(b => b.InstallDisk).HasMaxLength(200);
+            entity.Property(b => b.InstallImage).HasMaxLength(500);
+            entity.Property(b => b.SshUser).HasMaxLength(100);
             entity.Property(b => b.ChangeInProgress).HasMaxLength(200);
             entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
 
