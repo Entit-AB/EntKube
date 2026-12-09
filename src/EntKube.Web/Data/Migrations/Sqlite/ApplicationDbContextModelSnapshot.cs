@@ -1340,6 +1340,10 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("InstallImage")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("IntendedControlPlanes")
                         .HasColumnType("INTEGER");
 
@@ -1355,8 +1359,18 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("SshPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SshUser")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("WorkloadsOnControlPlanes")
+                        .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
 

@@ -412,4 +412,68 @@ public class YamlFormMergerTests
         YamlFormMerger.ExtractValue(merged, "volume.dataDirs.1.size").Should().Be("99Gi");
         YamlFormMerger.ExtractValue(merged, "volume.dataDirs.0.size").Should().Be("50Gi");
     }
+
+    /// <summary>
+    /// A list of plain values, such as the address ranges of a load-balancer pool. A path that ends
+    /// in an index used to write a key named "0" under the list's name, which no chart reads.
+    /// </summary>
+    [Fact]
+    public void A_path_ending_in_an_index_writes_an_item_of_a_plain_list_and_reads_it_back()
+    {
+        string baseYaml = """
+            spec:
+              addresses: []
+              autoAssign: true
+            """;
+
+        string merged = YamlFormMerger.MergeFormValues(
+            baseYaml, new Dictionary<string, string> { ["spec.addresses.0"] = "192.168.1.240-192.168.1.250" });
+
+        merged.Should().Contain("- 192.168.1.240-192.168.1.250");
+        merged.Should().NotContain("0:");
+        YamlFormMerger.ExtractValue(merged, "spec.addresses.0").Should().Be("192.168.1.240-192.168.1.250");
+        YamlFormMerger.ExtractValue(merged, "spec.autoAssign").Should().Be("true");
+    }
+
+    [Fact]
+    public void Writing_a_list_item_again_replaces_it_and_keeps_its_neighbours()
+    {
+        string baseYaml = """
+            spec:
+              addresses:
+                - 10.0.0.1/32
+                - 10.0.0.2/32
+            """;
+
+        string merged = YamlFormMerger.MergeFormValues(
+            baseYaml, new Dictionary<string, string> { ["spec.addresses.0"] = "10.9.9.0/24" });
+
+        YamlFormMerger.ExtractValue(merged, "spec.addresses.0").Should().Be("10.9.9.0/24");
+        YamlFormMerger.ExtractValue(merged, "spec.addresses.1").Should().Be("10.0.0.2/32");
+    }
+
+    [Fact]
+    public void Reading_a_list_item_that_is_not_there_gives_nothing()
+    {
+        YamlFormMerger.ExtractValue("spec:\n  addresses: []\n", "spec.addresses.0").Should().BeNull();
+    }
+
+    [Fact]
+    public void A_list_item_inside_a_list_of_objects_is_reached_too()
+    {
+        // The shape of a `kind: List` manifest: objects in a list, one of them holding a plain list.
+        string baseYaml = """
+            items:
+              - kind: IPAddressPool
+                spec:
+                  addresses: []
+              - kind: L2Advertisement
+            """;
+
+        string merged = YamlFormMerger.MergeFormValues(
+            baseYaml, new Dictionary<string, string> { ["items.0.spec.addresses.0"] = "10.0.0.0/28" });
+
+        YamlFormMerger.ExtractValue(merged, "items.0.spec.addresses.0").Should().Be("10.0.0.0/28");
+        merged.Should().Contain("kind: L2Advertisement");
+    }
 }

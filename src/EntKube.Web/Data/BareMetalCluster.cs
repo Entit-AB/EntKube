@@ -67,6 +67,25 @@ public class BareMetalCluster
     public string? InstallDisk { get; set; }
 
     /// <summary>
+    /// Talos only: the installer image the machines are installed from, when the operator built
+    /// one with system extensions in it. Null uses the image that ships with the Talos release.
+    /// </summary>
+    public string? InstallImage { get; set; }
+
+    /// <summary>
+    /// True when the control-plane machines also run ordinary workloads and answer for
+    /// load-balancer addresses. A small cluster has no machines to spare for a control plane
+    /// that does nothing else; a large one keeps them apart.
+    /// </summary>
+    public bool WorkloadsOnControlPlanes { get; set; }
+
+    /// <summary>kubeadm only: the account EntKube signs in to the machines with over SSH.</summary>
+    public string? SshUser { get; set; }
+
+    /// <summary>kubeadm only: the port the machines accept SSH on.</summary>
+    public int SshPort { get; set; } = 22;
+
+    /// <summary>
     /// Where the machines pull images from instead of the public registries, one per line as
     /// <c>docker.io=https://cache.example.com/docker.io</c>. Kept with the cluster because every
     /// machine added later must get the same answer as the first.

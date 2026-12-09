@@ -94,6 +94,50 @@ public class ComponentInstallHelmTests : IDisposable
     // ════════════════════════════════════════════════════════════════
 
     [Fact]
+    public async Task Installing_a_host_level_component_labels_its_namespace_before_helm_runs()
+    {
+        // A speaker on the host network is refused by a namespace at the baseline level. The label
+        // has to be there before helm creates the first pod, or the release waits for pods that
+        // are never admitted.
+        await SeedAsync();
+
+        List<string> order = [];
+        k8s.Setup(x => x.ApplyManifestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((string manifest, string _, CancellationToken _) => order.Add(manifest))
+            .ReturnsAsync("");
+        k8s.Setup(x => x.RunHelmAsync(It.IsAny<HelmInvocation>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((HelmInvocation _, string _, CancellationToken _) => order.Add("helm"))
+            .ReturnsAsync(new HelmExecutionResult { Success = true, Output = "release deployed" });
+
+        HelmCommand command = Install();
+        command.NamespacePodSecurity = "privileged";
+
+        HelmExecutionResult result = await sut.ExecuteHelmAsync(tenantId, componentId, command);
+
+        result.Success.Should().BeTrue(result.Output);
+
+        int label = order.FindIndex(m =>
+            m.Contains("kind: Namespace") && m.Contains("pod-security.kubernetes.io/enforce: privileged"));
+        label.Should().BeGreaterThanOrEqualTo(0, "the namespace is labelled");
+        label.Should().BeLessThan(order.IndexOf("helm"), "and labelled before helm runs");
+    }
+
+    [Fact]
+    public async Task Installing_an_ordinary_component_leaves_its_namespace_as_the_cluster_made_it()
+    {
+        await SeedAsync();
+
+        List<string> applied = [];
+        k8s.Setup(x => x.ApplyManifestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((string manifest, string _, CancellationToken _) => applied.Add(manifest))
+            .ReturnsAsync("");
+
+        await sut.ExecuteHelmAsync(tenantId, componentId, Install());
+
+        applied.Should().NotContain(m => m.Contains("pod-security.kubernetes.io"));
+    }
+
+    [Fact]
     public async Task Installing_a_component_goes_through_the_seam()
     {
         await SeedAsync();

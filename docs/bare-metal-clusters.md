@@ -1,13 +1,15 @@
 # Clusters on bare metal
 
-**Status: phase 1 is being built; phases 2 to 5 are design.** The section "What is built" says
-what exists. The section "What a test cluster showed" records what was run.
+**Status: Talos clusters, kubeadm clusters and the basics that make either usable are built;
+enrolment at boot, autoscaling and upgrades are design.** The section "What is built" says what
+exists. The sections "What a test cluster showed" and "What the kubeadm machines showed" record
+what was run.
 
 EntKube can register a cluster somebody else built, and it has a path that builds one on OpenStack.
 This document is about the third case: machines the customer owns, in a rack or a server room, with
 no cloud API in front of them.
 
-Two bases are proposed, under one model:
+There are two bases, under one model:
 
 | Base | For | How EntKube reaches a machine |
 | --- | --- | --- |
@@ -59,8 +61,87 @@ Phase 1, for Talos:
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`), `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
+For Talos, two choices in the wizard decide what the cluster can be used for later:
+
+- **Control planes also run workloads.** For a cluster with no machines to spare. Talos keeps the
+  control-plane taint and the "not behind a load balancer" label in a `KubeNodeConfig` document, so
+  the patch removes them there; the older `cluster.allowSchedulingOnControlPlanes` setting is
+  refused by Talos 1.14 when given as a patch.
+- **An installer image of the operator's own**, for machines that need Talos system extensions
+  (replicated volumes need `iscsi-tools` and `util-linux-tools`).
+
+### What makes a cluster usable
+
+A cluster on its own machines has no cloud to hand it a load-balancer address or a volume. Three
+catalog components fill that in, and **Cluster › Nodes › Machines › Load balancer, volumes and the
+basics** installs them in one go as a blueprint (`BareMetalEssentialsInstaller`, `BareMetalBaseline`):
+
+- **MetalLB** in layer-2 mode, and **an address pool**: a range on the machines' own network,
+  given as `first-last` or as a CIDR. The range is refused when it contains one of the cluster's
+  machines or its API address. On a cluster whose control planes run workloads, the speakers are
+  told to announce from control planes too.
+- **Volumes**: either the local-path provisioner (a volume lives on the disk of the machine its pod
+  runs on; simple, and lost with that machine) or Longhorn (copies on several machines; needs iSCSI
+  on the hosts). The one chosen becomes the default storage class. Replicated volumes are refused
+  on a Talos cluster installed from the stock image, with the reason.
+- Optionally cert-manager and Traefik, the monitoring stack, and self-healing.
+
+It is refused when nothing in the cluster can run workloads: no worker has joined and the control
+planes are kept for the control plane.
+
+Two things the first live run found, both fixed in the install path for every component:
+
+- Talos enforces the *baseline* pod security level outside `kube-system`. A component that needs
+  the host's network or disks declares `PodSecurity = "privileged"` in the catalog, and its
+  namespace is labelled before the chart is installed.
+- A chart's admission webhook is not listening for a few seconds after its pod reports ready. An
+  apply that fails with "failed calling webhook … connection refused" is retried for up to two minutes.
+
+### kubeadm over SSH
+
+For machines that keep their operating system: Ubuntu 22.04 or 24.04, Debian 12 or 13.
+
+- **New cluster › Build on your own machines › Ubuntu or Debian, with kubeadm** takes what the
+  Talos path takes, and instead of a disk an SSH user, a port and a private key. The key is kept in
+  the vault under the cluster and is used only to sign in; it is never written into a script.
+- **The machine is looked at before anything is written down or installed**: can EntKube sign in
+  and become root, is the distribution one of the four, is the address the machine's own, does it
+  already belong to a cluster, does it use cgroup v2, and for a control plane does it have two
+  processors and 1700 MB.
+- **The host key a machine shows the first time is pinned** and must be shown every time after. An
+  operator who knows the fingerprint can give it, and then the first time is checked too.
+- **Preparing a machine** turns swap off, sets the kernel settings, installs containerd from
+  Docker's repository and the kubelet, kubeadm and kubectl of exactly the cluster's version from
+  `pkgs.k8s.io`, held so that a system update does not move them, and writes the registry mirrors.
+- **The control plane is hardened the way the plan said**: Secrets encrypted at rest with a key of
+  the cluster's own (secretbox), an audit log, anonymous requests answered only on the health
+  endpoints and on the one document a joining machine reads, profiling off, the kubelet's read-only
+  port closed and its kernel settings protected.
+- **Every control plane gets the same three files** before it joins (the encryption key, the audit
+  policy, the rule for anonymous requests). Without them its API server does not start.
+- **Cilium is installed as the pod network** from the catalog, as a component of the cluster. If
+  that fails the cluster is still created and the outcome says what to install.
+- **Adding, removing, snapshots, restore and taking a cluster down** follow the same six rules,
+  through the same `ControlPlaneRules`, with the same sealed snapshots on the same schedule. The
+  Machines panel and the schedule go through one class (`BareMetalClusters`) that hands each
+  request to the Talos or the kubeadm service.
+- **A control plane's seat is always taken away by another control plane**, then waited for, and
+  only then is the machine wiped (`kubeadm reset`). The packages stay; the machine is the customer's.
+- **A control plane whose own address is the cluster's API address cannot be removed.**
+- **Restore rebuilds the same cluster**: the certificate authorities and the encryption key come
+  back from the vault, etcd's data is restored from the snapshot with `etcdutl` run from etcd's own
+  image, and kubeadm starts a control plane on that data. Workers and kubeconfigs keep working.
+- **Scripts travel on the SSH connection's input**, never on a command line, wrapped in one shell
+  function whose own input is closed. Every value written into one is checked first.
+
+Code: `KubeadmScripts` (the scripts, as text, and the reading of their answers),
+`KubeadmClusterService`, `MachineShell` (SSH), `BareMetalClusters`.
+
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
-one week), Talos and Kubernetes upgrades, enrolment at boot, autoscaling, and kubeadm over SSH.
+one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
+renewing certificates (kubeadm's last a year and are renewed by an upgrade, which EntKube does not
+do yet), a shared API address (kube-vip or similar; today the operator provides the address), SSH
+keys with a passphrase, and reporting operating-system patches and drift.
 
 ## Why Talos first
 
@@ -138,6 +219,40 @@ discovery service (`https://discovery.talos.dev/`). The data is encrypted, but a
 reach it and others will not want it. EntKube switches it off in every configuration; the second
 run above confirmed that machines still join without it.
 
+## What the kubeadm machines showed
+
+Run on 2026-12-08 and 2026-12-09 on four Ubuntu 24.04 virtual machines (KVM, two processors and
+3 GB each) on the build box, reached over SSH as a user with passwordless sudo: Kubernetes 1.37.3
+from `pkgs.k8s.io`, containerd 2.4.2, etcd 3.7.0, Cilium from the catalog. First by hand, to learn
+what the scripts must do; then through EntKube's own service (`KubeadmLiveTests`). Ubuntu 22.04
+and Debian were **not** run.
+
+By hand:
+
+| Question | What happened |
+| --- | --- |
+| A machine prepared from the packages alone | `crictl` is not installed with the kubelet; without `cri-tools` and `/etc/crictl.yaml` nothing can look at etcd. Both are part of preparing a machine. |
+| `kubeadm init` with encrypted Secrets, the audit log, the anonymous-request rule and the protected kubelet settings | A control plane after 33 seconds. The kernel settings the kubelet protects must be set before, or the kubelet does not start. |
+| A second control plane joined with the usual join command | **Failed**: its API server restarted in a loop. It reads the same three files as the first (encryption key, audit policy, anonymous-request rule) and they were not there. Written first, the join worked. |
+| A script sent on the SSH connection's input that runs `ctr run` | The script **ended silently** halfway: the command read the rest of the script as its own input. Hence the function whose input is closed. |
+| `kubeadm reset`, then straight on | containerd restarted itself and refused connections for some seconds. The scripts wait for it. |
+| Every control plane wiped; one rebuilt from a snapshot with the certificate authorities and the encryption key put back | The API answered with the state of the snapshot, the encrypted Secret could be read, and the worker, never touched, became Ready again by itself. |
+| Control planes built by kubeadm 1.37 | They no longer carry the label that keeps them out of external load balancers. |
+
+Through EntKube's service, on machines that belonged to no cluster:
+
+| Question | What happened |
+| --- | --- |
+| Create on one machine, then two more control planes and a worker | All joined; four Ready nodes, so the pod network works on each. The host key each machine showed was pinned. |
+| A machine added at an address nothing answers on | Refused, and nothing was written down about it. |
+| A healthy control plane removed | Its seat was taken away by another control plane first, then the machine was wiped. Two members remained. |
+| One of the two control planes lost by `kubeadm reset` | **Not a loss**: the reset gives up the etcd seat first and leaves a healthy etcd of one. EntKube refused to restore, correctly. |
+| The same, lost as a power cut would lose it (containers stopped, nothing told) | etcd could no longer agree. Restore rebuilt the control plane on the first machine: what was written before the snapshot was there, what was written after was not, the Secret read, the worker was Ready again. |
+| The cluster taken down | Off every machine; each was left as it was found. |
+
+The whole second run took under five minutes with the packages already installed, and about
+twelve the first time.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -192,7 +307,11 @@ A control plane needs one address that outlives any single machine. Three ways, 
 Inside the cluster, Talos nodes do not depend on that address: each runs a local balancer over the
 control planes (KubePrism).
 
-This is separate from handing out load-balancer addresses to Services, which EntKube does not do.
+A kubeadm cluster has neither built in: the operator provides the address, and a cluster whose API
+address is its first machine's own cannot lose that machine.
+
+This is separate from handing out load-balancer addresses to Services, which MetalLB does (see
+"What makes a cluster usable").
 
 ## Adding machines
 
@@ -224,18 +343,10 @@ interface must be read from the autoscaler's current `externalgrpc.proto` before
 
 ## kubeadm over SSH
 
-For machines that keep their operating system. Planned second, because everything Talos does by
-construction has to be done and kept true here:
-
-- Supported distributions named explicitly, checked before anything is changed.
-- containerd, kubeadm and the kubelet installed from pinned packages or from the image cache.
-- Stacked etcd, joined as learners, under the same six rules as above.
-- Secrets encrypted at rest, audit logging on, anonymous access off, the kubelet's read-only port
-  closed, certificates renewed before they expire.
-- Operating-system patching and drift become findings EntKube reports. Whether EntKube also applies
-  patches is an open question.
-
-The installer's `SshExecutor` is the starting point for the transport.
+For machines that keep their operating system. Built; see "What is built › kubeadm over SSH".
+What Talos does by construction has to be done and kept true here, and two parts of that are still
+open: certificates are not yet renewed before they expire, and operating-system patching and drift
+are not yet reported. Whether EntKube should also apply patches is an open question.
 
 ## Phases
 
@@ -245,7 +356,8 @@ The installer's `SshExecutor` is the starting point for the transport.
    and Kubernetes upgrades one machine at a time, advisor findings.
 3. **Enrolment at boot** and the pool of waiting machines.
 4. **Autoscaling**: the provider service, then the standby pool, then virtual machines.
-5. **kubeadm over SSH.**
+5. **kubeadm over SSH.** Built ahead of phases 3 and 4, together with the load balancer and
+   volumes, because a cluster nobody can expose a Service on or claim a volume in is not usable.
 
 ## Not verified
 
@@ -254,6 +366,9 @@ The installer's `SshExecutor` is the starting point for the transport.
   in the `kvm` group) or real hardware.
 - The pages themselves: the wizard path and the Machines panel compile and their permission checks
   are covered, but nobody has clicked through them.
+- kubeadm on Ubuntu 22.04 and on Debian 12 and 13: only Ubuntu 24.04 was run. Also not run on
+  kubeadm machines: registry mirrors, a host key given beforehand, a machine reached as root, the
+  hourly schedule (a snapshot asked for by hand was), and MetalLB and the storage drivers.
 - The built-in shared API address.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.

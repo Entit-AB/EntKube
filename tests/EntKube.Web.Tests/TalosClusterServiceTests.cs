@@ -135,6 +135,32 @@ public class TalosClusterServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Create_ForASmallCluster_LetsControlPlanesRunWorkloadsAndInstallsFromTheOperatorsImage()
+    {
+        // Arrange
+        machines.Waiting("10.0.0.21");
+        NewTalosCluster request = Request() with
+        {
+            WorkloadsOnControlPlanes = true,
+            InstallImage = "factory.talos.dev/metal-installer/abc123:v1.14.7"
+        };
+
+        // Act
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, request);
+
+        // Assert — both choices are remembered, because every machine added later gets a
+        // configuration generated again from what is stored.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        BareMetalCluster stored = await Stored(outcome.ClusterId!.Value);
+        stored.WorkloadsOnControlPlanes.Should().BeTrue();
+        stored.InstallImage.Should().Be("factory.talos.dev/metal-installer/abc123:v1.14.7");
+
+        IReadOnlyList<string> generated = machines.Asked.First(a => a.Contains("gen") && a.Contains("config"));
+        generated.Should().ContainInOrder("--install-image", "factory.talos.dev/metal-installer/abc123:v1.14.7");
+        generated.Should().ContainInOrder("--config-patch-control-plane", TalosCommands.ControlPlanesRunWorkloadsPatch);
+    }
+
+    [Fact]
     public async Task Create_OnAMachineThatIsNotWaitingForAConfiguration_IsRefusedAndLeavesNothingBehind()
     {
         // Arrange — the address answers, but it already belongs to something.
@@ -463,7 +489,12 @@ public class TalosClusterServiceTests : IDisposable
     // ──────── Snapshots on a schedule, and how long they are kept ────────
 
     private EtcdSnapshotSchedule Schedule() =>
-        new EtcdSnapshotSchedule(testDb.Factory, Build(), store, NullLogger<EtcdSnapshotSchedule>.Instance);
+        new EtcdSnapshotSchedule(testDb.Factory, new BareMetalClusters(Build(), NoKubeadm()), store, NullLogger<EtcdSnapshotSchedule>.Instance);
+
+    /// <summary>The kubeadm side of the shared door. These tests are about Talos clusters, so it is never asked.</summary>
+    private KubeadmClusterService NoKubeadm() =>
+        new KubeadmClusterService(testDb.Factory, testDb.CreateVaultService(), new SilentMachines(), store,
+            (_, _, _) => Task.FromResult<string?>(null), NullLogger<KubeadmClusterService>.Instance, TalosPacing.Immediate);
 
     /// <summary>Write down a snapshot taken some time ago, with its object in the store.</summary>
     private async Task ASnapshotFrom(Guid clusterId, TimeSpan ago)
@@ -1183,4 +1214,17 @@ internal sealed class InMemorySnapshotStore : ISnapshotStore
 
         Objects.Add((storageLinkId, key, await File.ReadAllBytesAsync(filePath, ct)));
     }
+}
+
+/// <summary>Linux machines that never answer, for tests that are not about them.</summary>
+internal sealed class SilentMachines : IMachineShell
+{
+    public Task<ShellAnswer> RunAsync(SshMachine machine, string script, TimeSpan timeout, CancellationToken ct) =>
+        Task.FromResult(ShellAnswer.Unreachable("no such machine"));
+
+    public Task<ShellAnswer> DownloadAsync(SshMachine machine, string remotePath, string localFile, CancellationToken ct) =>
+        Task.FromResult(ShellAnswer.Unreachable("no such machine"));
+
+    public Task<ShellAnswer> UploadAsync(SshMachine machine, string localFile, string remotePath, CancellationToken ct) =>
+        Task.FromResult(ShellAnswer.Unreachable("no such machine"));
 }

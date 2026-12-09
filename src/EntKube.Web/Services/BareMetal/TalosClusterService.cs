@@ -47,7 +47,9 @@ public sealed record NewTalosCluster(
     string? InstallDisk,
     string FirstMachineAddress,
     string? FirstMachineFingerprint,
-    IReadOnlyList<string> RegistryMirrors);
+    IReadOnlyList<string> RegistryMirrors,
+    string? InstallImage = null,
+    bool WorkloadsOnControlPlanes = false);
 
 /// <summary>How a request ended, in words for the operator. A refusal changes nothing.</summary>
 public sealed record BareMetalOutcome(bool Succeeded, string Message, Guid? ClusterId = null)
@@ -91,6 +93,11 @@ public class TalosClusterService(
     private static readonly TimeSpan Slow = TimeSpan.FromMinutes(5);
 
     private readonly TalosPacing pace = pacing ?? TalosPacing.Patient;
+
+    // What EntKube remembers about the cluster, and the keeping of its sealed snapshots. Both
+    // are the same whichever operating system the machines run.
+    private readonly BareMetalRecords records = new BareMetalRecords(dbFactory);
+    private readonly EtcdSnapshotKeeper keeper = new EtcdSnapshotKeeper(dbFactory, vault, snapshots, SnapshotKeyName, logger);
 
     // ──────── Creating a cluster ────────
 
@@ -154,6 +161,8 @@ public class TalosClusterService(
                 KubernetesVersion = request.KubernetesVersion,
                 IntendedControlPlanes = request.ControlPlanes,
                 InstallDisk = request.InstallDisk,
+                InstallImage = string.IsNullOrWhiteSpace(request.InstallImage) ? null : request.InstallImage.Trim(),
+                WorkloadsOnControlPlanes = request.WorkloadsOnControlPlanes,
                 RegistryMirrors = request.RegistryMirrors.Count == 0 ? null : string.Join("\n", request.RegistryMirrors),
                 ChangeInProgress = "creating the cluster",
                 ChangeStartedAt = DateTime.UtcNow,
@@ -712,47 +721,10 @@ public class TalosClusterService(
                 return $"The snapshot could not be taken from {healthy.Address}: {taken.Said}";
             }
 
-            // Seal it. The key is the cluster's own, made the first time it is needed and
-            // kept in the vault. What is stored outside is useless without it.
+            // Seal it with the cluster's own key, store it outside the cluster, and only
+            // then write down that it exists.
 
-            string? keyText = await vault.GetClusterSecretValueAsync(tenantId, cluster.ClusterId, SnapshotKeyName, ct);
-
-            if (keyText is null)
-            {
-                keyText = Convert.ToBase64String(SnapshotSeal.NewKey());
-                await vault.SetClusterSecretAsync(tenantId, cluster.ClusterId, SnapshotKeyName, keyText, ct);
-            }
-
-            string sealedFile = Path.Combine(directory, "etcd.snapshot.sealed");
-
-            await using (FileStream plain = File.OpenRead(plainFile))
-            await using (FileStream sealedOut = new FileStream(sealedFile, FileMode.CreateNew, FileAccess.Write))
-            {
-                await SnapshotSeal.SealAsync(plain, sealedOut, Convert.FromBase64String(keyText), ct: ct);
-            }
-
-            // Store it, and only then write down that it exists.
-
-            DateTime takenAt = DateTime.UtcNow;
-            string objectKey = $"etcd-snapshots/{cluster.ClusterId:N}/{takenAt:yyyyMMdd'T'HHmmss'Z'}-{Guid.NewGuid():N}.sealed";
-
-            await snapshots.PutAsync(tenantId, cluster.SnapshotStorageLinkId.Value, objectKey, sealedFile, ct);
-
-            using FleetDbContext db = dbFactory.CreateDbContext();
-
-            db.EtcdSnapshots.Add(new EtcdSnapshot
-            {
-                Id = Guid.NewGuid(),
-                BareMetalClusterId = cluster.Id,
-                TakenAt = takenAt,
-                Reason = reason,
-                StorageLinkId = cluster.SnapshotStorageLinkId.Value,
-                ObjectKey = objectKey,
-                SizeBytes = new FileInfo(sealedFile).Length,
-            });
-
-            await db.SaveChangesAsync(ct);
-            return null;
+            return await keeper.StoreAsync(tenantId, cluster, plainFile, directory, reason, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -922,35 +894,9 @@ public class TalosClusterService(
     /// Fetch a stored snapshot and open it into a plain file. Returns null when the file is
     /// ready, and otherwise why it is not.
     /// </summary>
-    private async Task<string?> OpenStoredSnapshotAsync(
-        Guid tenantId, BareMetalCluster cluster, EtcdSnapshot snapshot, string directory, string plainFile, CancellationToken ct)
-    {
-        try
-        {
-            string? keyText = await vault.GetClusterSecretValueAsync(tenantId, cluster.ClusterId, SnapshotKeyName, ct);
-
-            if (keyText is null)
-            {
-                return "This cluster's snapshot key is not in the vault, so its snapshots cannot be opened.";
-            }
-
-            string sealedFile = Path.Combine(directory, "etcd.snapshot.sealed");
-
-            if (!await snapshots.GetAsync(tenantId, snapshot.StorageLinkId, snapshot.ObjectKey, sealedFile, ct))
-            {
-                return "The snapshot could not be opened: it is no longer on the storage it was kept on.";
-            }
-
-            await using FileStream sealedIn = File.OpenRead(sealedFile);
-            await using FileStream plainOut = new FileStream(plainFile, FileMode.CreateNew, FileAccess.Write);
-            await SnapshotSeal.OpenAsync(sealedIn, plainOut, Convert.FromBase64String(keyText), ct);
-            return null;
-        }
-        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or IOException or Amazon.S3.AmazonS3Exception)
-        {
-            return $"The snapshot could not be opened: {ex.Message}";
-        }
-    }
+    private Task<string?> OpenStoredSnapshotAsync(
+        Guid tenantId, BareMetalCluster cluster, EtcdSnapshot snapshot, string directory, string plainFile, CancellationToken ct) =>
+        keeper.OpenAsync(tenantId, cluster, snapshot, directory, plainFile, ct);
 
     // ──────── Looking at the control plane ────────
 
@@ -1203,7 +1149,9 @@ public class TalosClusterService(
             string[] mirrors = (cluster.RegistryMirrors ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
             await MustAsync(
-                TalosCommands.GenerateConfig(name, cluster.Endpoint, secretsFile, directory, cluster.KubernetesVersion, cluster.InstallDisk, mirrors),
+                TalosCommands.GenerateConfig(
+                    name, cluster.Endpoint, secretsFile, directory, cluster.KubernetesVersion, cluster.InstallDisk, mirrors,
+                    cluster.InstallImage, cluster.WorkloadsOnControlPlanes),
                 Quick, "produce the cluster's configuration", ct);
 
             ConfigurationFiles files = new ConfigurationFiles(
@@ -1237,94 +1185,29 @@ public class TalosClusterService(
 
     // ──────── What EntKube remembers ────────
 
-    private async Task<BareMetalCluster?> LoadAsync(Guid tenantId, Guid clusterId, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
+    // Kept by BareMetalRecords, which the kubeadm side shares. These names stay so that the
+    // stories above read as they did.
 
-        return await db.BareMetalClusters
-            .AsNoTracking()
-            .Include(b => b.Machines)
-            .FirstOrDefaultAsync(b => b.ClusterId == clusterId && b.TenantId == tenantId, ct);
-    }
+    private Task<BareMetalCluster?> LoadAsync(Guid tenantId, Guid clusterId, CancellationToken ct) =>
+        records.LoadAsync(tenantId, clusterId, ct);
 
-    /// <summary>
-    /// Take the "changing" mark, in one statement so that two requests arriving together
-    /// cannot both get it. A mark left behind by a run that died stops counting after a while.
-    /// </summary>
-    private async Task<bool> TryClaimChangeAsync(Guid bareMetalClusterId, string what, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
+    private Task<bool> TryClaimChangeAsync(Guid bareMetalClusterId, string what, CancellationToken ct) =>
+        records.TryClaimChangeAsync(bareMetalClusterId, what, ct);
 
-        DateTime now = DateTime.UtcNow;
-        DateTime abandonedBefore = now - BareMetalCluster.AbandonedAfter;
+    private Task ReleaseChangeAsync(Guid bareMetalClusterId, CancellationToken ct) =>
+        records.ReleaseChangeAsync(bareMetalClusterId, ct);
 
-        int claimed = await db.BareMetalClusters
-            .Where(b => b.Id == bareMetalClusterId && (b.ChangeInProgress == null || b.ChangeStartedAt == null || b.ChangeStartedAt < abandonedBefore))
-            .ExecuteUpdateAsync(set => set.SetProperty(b => b.ChangeInProgress, what).SetProperty(b => b.ChangeStartedAt, now), ct);
+    private Task<Guid> RememberMachineAsync(Guid bareMetalClusterId, string address, BareMetalMachineRole role, string? fingerprint, CancellationToken ct) =>
+        records.RememberMachineAsync(bareMetalClusterId, address, role, fingerprint, ct);
 
-        return claimed == 1;
-    }
+    private Task SetMachineAsync(Guid machineId, BareMetalMachineState state, string? error, CancellationToken ct) =>
+        records.SetMachineAsync(machineId, state, error, ct);
 
-    private async Task ReleaseChangeAsync(Guid bareMetalClusterId, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
+    private Task ForgetMachineAsync(Guid machineId, CancellationToken ct) =>
+        records.ForgetMachineAsync(machineId, ct);
 
-        BareMetalCluster cluster = await db.BareMetalClusters.FirstAsync(b => b.Id == bareMetalClusterId, ct);
-        cluster.EndChange();
-        await db.SaveChangesAsync(ct);
-    }
-
-    private async Task<Guid> RememberMachineAsync(Guid bareMetalClusterId, string address, BareMetalMachineRole role, string? fingerprint, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
-
-        BareMetalMachine machine = new BareMetalMachine
-        {
-            Id = Guid.NewGuid(),
-            BareMetalClusterId = bareMetalClusterId,
-            Address = address,
-            Role = role,
-            Fingerprint = fingerprint,
-        };
-
-        db.BareMetalMachines.Add(machine);
-        await db.SaveChangesAsync(ct);
-        return machine.Id;
-    }
-
-    private async Task SetMachineAsync(Guid machineId, BareMetalMachineState state, string? error, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
-
-        BareMetalMachine machine = await db.BareMetalMachines.FirstAsync(m => m.Id == machineId, ct);
-        machine.State = state;
-        machine.LastError = error is { Length: > 2000 } ? error[..2000] : error;
-        await db.SaveChangesAsync(ct);
-    }
-
-    private async Task ForgetMachineAsync(Guid machineId, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
-
-        await db.BareMetalMachines.Where(m => m.Id == machineId).ExecuteDeleteAsync(ct);
-    }
-
-    private async Task FinishAsync(Guid clusterId, Guid machineId, ClusterProvisioningStatus status, string? error, CancellationToken ct)
-    {
-        using FleetDbContext db = dbFactory.CreateDbContext();
-
-        KubernetesCluster cluster = await db.KubernetesClusters.FirstAsync(c => c.Id == clusterId, ct);
-        cluster.ProvisioningStatus = status;
-
-        BareMetalCluster bareMetal = await db.BareMetalClusters.Include(b => b.Machines).FirstAsync(b => b.ClusterId == clusterId, ct);
-        bareMetal.EndChange();
-
-        BareMetalMachine machine = bareMetal.Machines.First(m => m.Id == machineId);
-        machine.State = error is null ? BareMetalMachineState.Member : BareMetalMachineState.Failed;
-        machine.LastError = error is { Length: > 2000 } ? error[..2000] : error;
-
-        await db.SaveChangesAsync(ct);
-    }
+    private Task FinishAsync(Guid clusterId, Guid machineId, ClusterProvisioningStatus status, string? error, CancellationToken ct) =>
+        records.FinishAsync(clusterId, machineId, status, error, ct);
 }
 
 /// <summary>

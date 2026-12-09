@@ -551,6 +551,20 @@ public class ComponentLifecycleServiceTests : IDisposable
             .Which.Name.Should().Be("virt-operator");
     }
 
+    [Fact]
+    public async Task GetInstallCommandAsync_HostLevelComponent_AsksForANamespaceThatAdmitsIt()
+    {
+        // MetalLB's speaker runs on the host network. On a cluster that enforces the baseline pod
+        // security level, the install has to label the namespace first or no speaker ever starts.
+        ClusterComponent metallb = await sut.RegisterComponentAsync(
+            tenantId, clusterId, ComponentCatalog.ToRegistration(ComponentCatalog.GetByKey("metallb")!));
+        ClusterComponent certManager = await sut.RegisterComponentAsync(
+            tenantId, clusterId, ComponentCatalog.ToRegistration(ComponentCatalog.GetByKey("cert-manager")!));
+
+        (await sut.GetInstallCommandAsync(tenantId, metallb.Id)).NamespacePodSecurity.Should().Be("privileged");
+        (await sut.GetInstallCommandAsync(tenantId, certManager.Id)).NamespacePodSecurity.Should().BeNull();
+    }
+
     // ──────── UpdateConfigurationAsync — Helm identity fields ────────
 
     private async Task<ClusterComponent> RegisterAsync(string name = "prom", string ns = "monitoring") =>

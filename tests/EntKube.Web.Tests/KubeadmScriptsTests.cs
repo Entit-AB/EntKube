@@ -1,0 +1,475 @@
+using EntKube.Web.Services.BareMetal;
+using FluentAssertions;
+
+namespace EntKube.Web.Tests;
+
+/// <summary>
+/// EntKube drives kubeadm by running scripts on the machines over SSH. These tests pin what
+/// those scripts contain and how their answers are read. The sample outputs were captured from
+/// Ubuntu 24.04 machines running Kubernetes 1.37.3 with etcd 3.7.0.
+/// </summary>
+public class KubeadmScriptsTests
+{
+    private static readonly KubeadmShape Shape = new KubeadmShape("rack-one", "10.8.0.10:6443", "1.37.3", WorkloadsOnControlPlanes: false);
+
+    private const string EncryptionKey = "c2VjcmV0LWtleS1zZWNyZXQta2V5LXNlY3JldC1rZXkh";
+
+    // ──────── Every script ────────
+
+    [Fact]
+    public void EveryScript_RunsAsOneFunctionWithItsInputClosed()
+    {
+        // A script reaches the machine on the shell's input. A command inside it that reads its
+        // own input (the etcd restore container did, on the real machines) would swallow the
+        // rest of the script, and the script would end early without an error.
+
+        // Act
+        string script = KubeadmScripts.Reset();
+
+        // Assert
+        script.Should().StartWith("# entkube: reset\n");
+        script.Should().Contain("entkube_step() {\nset -euo pipefail");
+        script.TrimEnd().Should().EndWith("}\nentkube_step < /dev/null");
+        script.Should().NotContain("\r");
+    }
+
+    // ──────── Looking at a machine before using it ────────
+
+    private const string AGoodMachine = """
+        os=ubuntu
+        version=24.04
+        hostname=ek-k2
+        cpus=2
+        memory=2972
+        cgroup=cgroup2fs
+        owns-address=yes
+        in-a-cluster=no
+        """;
+
+    [Fact]
+    public void ReadProbe_OfAFreshUbuntuMachine_FindsNothingWrong()
+    {
+        // Act
+        KubeadmMachineFacts facts = KubeadmScripts.ReadProbe(AGoodMachine);
+
+        // Assert
+        facts.Hostname.Should().Be("ek-k2");
+        KubeadmScripts.WhyUnusable(facts, "10.8.0.12", controlPlane: true).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("os=ubuntu", "os=fedora", "Ubuntu 22.04 or 24.04, or Debian 12 or 13")]
+    [InlineData("owns-address=yes", "owns-address=no", "is not one of the machine's own addresses")]
+    [InlineData("in-a-cluster=no", "in-a-cluster=yes", "already belongs to a Kubernetes cluster")]
+    [InlineData("cgroup=cgroup2fs", "cgroup=tmpfs", "cgroup v2")]
+    [InlineData("cpus=2", "cpus=1", "two processors")]
+    public void WhyUnusable_NamesWhatIsWrongWithTheMachine(string good, string bad, string expected)
+    {
+        // Arrange
+        KubeadmMachineFacts facts = KubeadmScripts.ReadProbe(AGoodMachine.Replace(good, bad));
+
+        // Act
+        string? why = KubeadmScripts.WhyUnusable(facts, "10.8.0.12", controlPlane: true);
+
+        // Assert
+        why.Should().Contain(expected);
+    }
+
+    [Fact]
+    public void WhyUnusable_LetsAWorkerBeSmallerThanAControlPlane()
+    {
+        // Arrange
+        KubeadmMachineFacts facts = KubeadmScripts.ReadProbe(AGoodMachine.Replace("cpus=2", "cpus=1"));
+
+        // Act + Assert
+        KubeadmScripts.WhyUnusable(facts, "10.8.0.12", controlPlane: false).Should().BeNull();
+    }
+
+    [Fact]
+    public void ReadProbe_OfSomethingThatIsNotAnAnswer_IsUnusableRatherThanAnError()
+    {
+        // Act
+        KubeadmMachineFacts facts = KubeadmScripts.ReadProbe("bash: line 1: syntax error");
+
+        // Assert
+        KubeadmScripts.WhyUnusable(facts, "10.8.0.12", controlPlane: false).Should().NotBeNull();
+    }
+
+    // ──────── Preparing a machine ────────
+
+    [Fact]
+    public void Prepare_InstallsTheAskedKubernetesVersionAndHoldsIt()
+    {
+        // Act
+        string script = KubeadmScripts.Prepare("1.37.3", []);
+
+        // Assert — the package source is per minor version, the packages are pinned to the patch.
+        script.Should().Contain("https://pkgs.k8s.io/core:/stable:/v1.37/deb/");
+        script.Should().Contain("\"kubeadm=1.37.3-*\"");
+        script.Should().Contain("apt-mark hold kubelet kubeadm kubectl");
+        script.Should().Contain("swapoff -a");
+        script.Should().Contain("SystemdCgroup");
+        script.Should().Contain("cri-tools", "the etcd commands run through crictl, which kubeadm no longer brings with it");
+    }
+
+    [Fact]
+    public void Prepare_WithAMirror_TellsContainerdToPullThroughIt()
+    {
+        // Act
+        string script = KubeadmScripts.Prepare("1.37.3", ["docker.io=https://cache.example.com/docker.io", "ghcr.io=https://cache.example.com"]);
+
+        // Assert
+        script.Should().Contain("/etc/containerd/certs.d/docker.io/hosts.toml");
+        script.Should().Contain("server = \"https://registry-1.docker.io\"");
+        script.Should().Contain("[host.\"https://cache.example.com/docker.io\"]");
+        script.Should().Contain("override_path = true", "the mirror serves the registry under a path of its own");
+        script.Should().Contain("server = \"https://ghcr.io\"");
+    }
+
+    [Theory]
+    [InlineData("1.37")]
+    [InlineData("v1.37.3")]
+    [InlineData("1.37.3; reboot")]
+    [InlineData("1.37.3\n")]
+    public void Prepare_RefusesAVersionItCannotPutInAScript(string version)
+    {
+        // Act
+        Action act = () => KubeadmScripts.Prepare(version, []);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("docker.io=https://cache.example.com/\"\nreboot")]
+    [InlineData("docker.io$(reboot)=https://cache.example.com")]
+    [InlineData("docker.io=ftp://cache.example.com")]
+    public void Prepare_RefusesAMirrorItCannotPutInAScript(string mirror)
+    {
+        // Act
+        Action act = () => KubeadmScripts.Prepare("1.37.3", [mirror]);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    // ──────── The first control plane ────────
+
+    [Fact]
+    public void Init_DescribesTheClusterAndHardensItsApiServer()
+    {
+        // Act
+        string script = KubeadmScripts.Init(Shape, "10.8.0.12", EncryptionKey);
+
+        // Assert
+        script.Should().Contain("clusterName: \"rack-one\"");
+        script.Should().Contain("kubernetesVersion: \"v1.37.3\"");
+        script.Should().Contain("controlPlaneEndpoint: \"10.8.0.10:6443\"");
+        script.Should().Contain("advertiseAddress: \"10.8.0.12\"");
+        script.Should().Contain("encryption-provider-config");
+        script.Should().Contain("audit-policy-file");
+        script.Should().Contain("authentication-config");
+        script.Should().Contain("protectKernelDefaults: true");
+        script.Should().Contain("readOnlyPort: 0");
+        script.Should().Contain("kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml");
+    }
+
+    [Fact]
+    public void Init_EncryptsSecretsWithTheClustersKey()
+    {
+        // Act
+        string script = KubeadmScripts.Init(Shape, "10.8.0.12", EncryptionKey);
+
+        // Assert
+        script.Should().Contain("secretbox");
+        script.Should().Contain($"secret: {EncryptionKey}");
+    }
+
+    [Fact]
+    public void Init_LetsStrangersReadOnlyWhatJoiningAndHealthChecksNeed()
+    {
+        // Act
+        string script = KubeadmScripts.Init(Shape, "10.8.0.12", EncryptionKey);
+
+        // Assert — a machine that joins reads cluster-info before it has any credentials.
+        script.Should().Contain("- path: /livez");
+        script.Should().Contain("- path: /api/v1/namespaces/kube-public/configmaps/cluster-info");
+    }
+
+    [Fact]
+    public void Init_KeepsControlPlanesForTheControlPlane_UnlessTheClusterIsSmall()
+    {
+        // Act
+        string apart = KubeadmScripts.Init(Shape, "10.8.0.12", EncryptionKey);
+        string together = KubeadmScripts.Init(Shape with { WorkloadsOnControlPlanes = true }, "10.8.0.12", EncryptionKey);
+
+        // Assert — without the line kubeadm puts its usual taint on a control plane.
+        apart.Should().NotContain("taints: []");
+        together.Should().Contain("taints: []");
+    }
+
+    [Theory]
+    [InlineData("Rack One", "10.8.0.10:6443", "10.8.0.12")]
+    [InlineData("rack-one", "10.8.0.10:6443\"\nfoo: bar", "10.8.0.12")]
+    [InlineData("rack-one", "10.8.0.10:6443", "ek-k2.example.com")]
+    public void Init_RefusesWhatItCannotPutInAScript(string name, string api, string address)
+    {
+        // Act
+        Action act = () => KubeadmScripts.Init(new KubeadmShape(name, api, "1.37.3", false), address, EncryptionKey);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    // ──────── Joining ────────
+
+    private static readonly KubeadmJoinMaterial Material =
+        new KubeadmJoinMaterial("abcdef.0123456789abcdef", "sha256:" + new string('a', 64), new string('b', 64));
+
+    [Fact]
+    public void ReadJoinMaterial_ReadsTheTokenTheHashAndTheCertificateKey()
+    {
+        // Arrange
+        string output = $"certkey={new string('b', 64)}\ntoken=abcdef.0123456789abcdef\nhash=sha256:{new string('a', 64)}\n";
+
+        // Act
+        KubeadmJoinMaterial? material = KubeadmScripts.ReadJoinMaterial(output);
+
+        // Assert
+        material.Should().Be(Material);
+    }
+
+    [Fact]
+    public void ReadJoinMaterial_WithoutAToken_IsNothing()
+    {
+        // Act + Assert
+        KubeadmScripts.ReadJoinMaterial("error: something").Should().BeNull();
+    }
+
+    [Fact]
+    public void JoinMaterial_ForAWorker_DoesNotShareTheControlPlanesCertificates()
+    {
+        // Act
+        string worker = KubeadmScripts.JoinMaterial(forControlPlane: false);
+        string controlPlane = KubeadmScripts.JoinMaterial(forControlPlane: true);
+
+        // Assert
+        worker.Should().NotContain("upload-certs");
+        controlPlane.Should().Contain("upload-certs");
+        worker.Should().Contain("kubeadm token create --ttl 30m");
+    }
+
+    [Fact]
+    public void Join_AsAWorker_NeedsOnlyTheTokenAndTheClustersHash()
+    {
+        // Act
+        string script = KubeadmScripts.Join(Shape, "10.8.0.14", Material with { CertificateKey = null }, encryptionKey: null);
+
+        // Assert
+        script.Should().Contain("apiServerEndpoint: \"10.8.0.10:6443\"");
+        script.Should().Contain("token: \"abcdef.0123456789abcdef\"");
+        script.Should().Contain($"caCertHashes: [\"sha256:{new string('a', 64)}\"]");
+        script.Should().NotContain("controlPlane:");
+        script.Should().NotContain("encryption.yaml");
+    }
+
+    [Fact]
+    public void Join_AsAControlPlane_BringsTheFilesItsApiServerNeeds()
+    {
+        // On the real machines a second control plane's API server would not start: it is told
+        // to read the encryption key and the audit policy, and only the first machine had them.
+
+        // Act
+        string script = KubeadmScripts.Join(Shape, "10.8.0.13", Material, EncryptionKey);
+
+        // Assert
+        script.Should().Contain("/etc/kubernetes/entkube/encryption.yaml");
+        script.Should().Contain($"secret: {EncryptionKey}");
+        script.Should().Contain("/etc/kubernetes/entkube/audit-policy.yaml");
+        script.Should().Contain("/etc/kubernetes/entkube/authentication.yaml");
+        script.Should().Contain("controlPlane:");
+        script.Should().Contain($"certificateKey: \"{new string('b', 64)}\"");
+        script.Should().Contain("advertiseAddress: \"10.8.0.13\"");
+    }
+
+    [Fact]
+    public void Join_DoesNotLeaveTheTokenOnTheMachine()
+    {
+        // Act
+        string script = KubeadmScripts.Join(Shape, "10.8.0.13", Material, EncryptionKey);
+
+        // Assert
+        script.Should().Contain("rm -f /etc/kubernetes/entkube/join.yaml");
+    }
+
+    [Fact]
+    public void Join_RefusesAControlPlaneWithoutTheClustersKey()
+    {
+        // Act
+        Action act = () => KubeadmScripts.Join(Shape, "10.8.0.13", Material, encryptionKey: null);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    // ──────── Reading etcd ────────
+
+    private const string TwoMembers = """
+        558560ebb469896b, started, ek-k3, https://10.8.0.13:2380, https://10.8.0.13:2379, false
+        bb805b7838be541b, started, ek-k2, https://10.8.0.12:2380, https://10.8.0.12:2379, false
+        ---
+        [{"endpoint":"https://10.8.0.13:2379","health":true,"took":"17.702928ms"},{"endpoint":"https://10.8.0.12:2379","health":true,"took":"19.554103ms"}]
+        """;
+
+    [Fact]
+    public void ReadEtcd_ReadsEveryMemberWithTheAddressOfItsOwnMachine()
+    {
+        // Act
+        IReadOnlyList<EtcdMember> members = KubeadmScripts.ReadEtcd(TwoMembers);
+
+        // Assert
+        members.Should().BeEquivalentTo(
+        [
+            new EtcdMember("558560ebb469896b", "ek-k3", "10.8.0.13", IsLearner: false, IsHealthy: true),
+            new EtcdMember("bb805b7838be541b", "ek-k2", "10.8.0.12", IsLearner: false, IsHealthy: true),
+        ]);
+    }
+
+    [Fact]
+    public void ReadEtcd_AMemberThatDoesNotAnswer_IsNotHealthy()
+    {
+        // Arrange
+        string output = """
+            558560ebb469896b, started, ek-k3, https://10.8.0.13:2380, https://10.8.0.13:2379, false
+            bb805b7838be541b, started, ek-k2, https://10.8.0.12:2380, https://10.8.0.12:2379, false
+            ---
+            [{"endpoint":"https://10.8.0.12:2379","health":true,"took":"9.9ms"},{"endpoint":"https://10.8.0.13:2379","health":false,"took":"5.0s","error":"context deadline exceeded"}]
+            """;
+
+        // Act
+        IReadOnlyList<EtcdMember> members = KubeadmScripts.ReadEtcd(output);
+
+        // Assert
+        members.Single(m => m.Address == "10.8.0.13").IsHealthy.Should().BeFalse();
+        members.Single(m => m.Address == "10.8.0.12").IsHealthy.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ReadEtcd_AMemberStillJoining_IsALearnerWithoutAName()
+    {
+        // Arrange — a member that was added a moment ago and has not started yet.
+        string output = """
+            290e1b5b15cb379, unstarted, , https://10.8.0.13:2380, , true
+            bb805b7838be541b, started, ek-k2, https://10.8.0.12:2380, https://10.8.0.12:2379, false
+            ---
+            [{"endpoint":"https://10.8.0.12:2379","health":true,"took":"9.9ms"}]
+            """;
+
+        // Act
+        IReadOnlyList<EtcdMember> members = KubeadmScripts.ReadEtcd(output);
+
+        // Assert
+        EtcdMember joining = members.Single(m => m.Address == "10.8.0.13");
+        joining.IsLearner.Should().BeTrue();
+        joining.IsHealthy.Should().BeFalse();
+        joining.Hostname.Should().Be("10.8.0.13", "a member without a name is called by its address");
+    }
+
+    [Fact]
+    public void ReadEtcd_WhenTheHealthAnswerIsNotReadable_StillListsTheMembers()
+    {
+        // Arrange
+        string output = "bb805b7838be541b, started, ek-k2, https://10.8.0.12:2380, https://10.8.0.12:2379, false\n---\nError: unhealthy cluster\n";
+
+        // Act
+        IReadOnlyList<EtcdMember> members = KubeadmScripts.ReadEtcd(output);
+
+        // Assert
+        members.Should().ContainSingle().Which.IsHealthy.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ReadEtcd_OfAnAnswerWithoutMembers_IsEmpty()
+    {
+        // Act + Assert
+        KubeadmScripts.ReadEtcd("time=\"…\" level=error msg=\"execing command in container\"").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("bb805b7838be541b; reboot")]
+    [InlineData("")]
+    public void EtcdRemoveMember_RefusesAnythingThatIsNotAMemberId(string id)
+    {
+        // Act
+        Action act = () => KubeadmScripts.EtcdRemoveMember(id);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    // ──────── Snapshots and rebuilding ────────
+
+    [Fact]
+    public void Snapshot_LeavesTheCopyWhereOnlyTheSshUserCanFetchIt()
+    {
+        // Act
+        string script = KubeadmScripts.Snapshot();
+
+        // Assert
+        script.Should().Contain("snapshot save");
+        script.Should().Contain("install -d -m 0700 -o \"${SUDO_USER:-root}\" /var/lib/entkube-transfer");
+        script.Should().Contain("chmod 0600 /var/lib/entkube-transfer/etcd.snapshot");
+    }
+
+    [Fact]
+    public void Rebuild_RestoresEtcdFromTheSnapshotAndStartsTheControlPlaneOnIt()
+    {
+        // Act
+        string script = KubeadmScripts.Rebuild(Shape, "10.8.0.12", EncryptionKey, identity: "aWRlbnRpdHk=");
+
+        // Assert — the cluster keeps its certificate authorities and its encryption key, or the
+        // workers would not know it and the restored Secrets could not be read.
+        script.Should().Contain("aWRlbnRpdHk=");
+        script.Should().Contain($"secret: {EncryptionKey}");
+        script.Should().Contain("etcdutl snapshot restore /work/etcd.snapshot");
+        script.Should().Contain("--initial-cluster \"$NODE=https://10.8.0.12:2380\"");
+        script.Should().Contain("kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml --ignore-preflight-errors=DirAvailable--var-lib-etcd");
+        script.Should().Contain("rm -rf /var/lib/entkube-transfer");
+    }
+
+    [Fact]
+    public void Rebuild_RefusesAnIdentityThatIsNotBase64()
+    {
+        // Act
+        Action act = () => KubeadmScripts.Rebuild(Shape, "10.8.0.12", EncryptionKey, identity: "$(reboot)");
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    // ──────── Nodes ────────
+
+    [Theory]
+    [InlineData("ek-k2; reboot")]
+    [InlineData("EK_K2")]
+    public void Drain_RefusesANodeNameItCannotPutInAScript(string node)
+    {
+        // Act
+        Action act = () => KubeadmScripts.Drain(node);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Reset_WipesTheClusterFromTheMachineButLeavesTheFirewallAlone()
+    {
+        // Act
+        string script = KubeadmScripts.Reset();
+
+        // Assert — flushing the firewall on a machine that drops by default cuts EntKube off from it.
+        script.Should().Contain("kubeadm reset -f");
+        script.Should().Contain("/etc/kubernetes/entkube");
+        script.Should().NotContain("iptables -F");
+    }
+}

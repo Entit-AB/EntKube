@@ -120,6 +120,17 @@ public class CatalogEntry
     /// </summary>
     public bool ManifestFollowsCatalog { get; init; }
 
+    /// <summary>
+    /// The pod security level this component's namespace must enforce for its pods to be admitted:
+    /// "privileged" for the few that work on the host itself. Null for everything else.
+    ///
+    /// <para>Talos, and any cluster hardened the same way, enforces "baseline" on every namespace
+    /// but kube-system. A pod on the host network or with a host path is refused there, and the
+    /// refusal is an event on a ReplicaSet, not a failed install. The namespace is labelled before
+    /// the chart is installed; see <c>ComponentLifecycleService.NamespaceAdmitting</c>.</para>
+    /// </summary>
+    public string? PodSecurity { get; init; }
+
     /// <summary>Default release name for Helm.</summary>
     public string? DefaultReleaseName { get; init; }
 
@@ -6458,6 +6469,247 @@ public static class ComponentCatalog
                     Options = ["libreswan", "wireguard"]
                 }
             ]
+        },
+
+        // ── Own machines ──
+        // What a cloud hands a cluster and a rack of machines does not: addresses for
+        // LoadBalancer Services, and somewhere to put volumes. Without the first, an ingress
+        // gateway's Service stays "pending" for ever; without the second, nothing that claims a
+        // volume starts. The bare-metal baseline installs MetalLB with a pool and one of the two
+        // volume providers (see BareMetalBaseline).
+
+        new CatalogEntry
+        {
+            Key = "metallb",
+            DisplayName = "MetalLB",
+            Description = "Gives LoadBalancer Services an address on clusters that run on your own machines, where no cloud hands one out. Announces each address on the local network (layer 2): one machine answers for it and another takes over if that machine goes away. Does nothing until it has an address pool; install \"MetalLB address pool\" next. Not for clusters on a cloud, which bring their own load balancers.",
+            Icon = "bi-signpost-split",
+            Category = "Networking",
+            HelmRepoUrl = "https://metallb.github.io/metallb",
+            HelmChartName = "metallb",
+            HelmChartVersion = "0.16.2",
+            DefaultNamespace = "metallb-system",
+            DefaultReleaseName = "metallb",
+            // The speaker runs on the host network of every machine, with NET_RAW to answer ARP.
+            PodSecurity = "privileged",
+            DetectionCrds = ["ipaddresspools.metallb.io"],
+            FormFields =
+            [
+                new ComponentFormField
+                {
+                    Key = "announce-from-control-planes", Label = "Announce from control-plane machines",
+                    YamlPath = "speaker.ignoreExcludeLB", Type = FormFieldType.Toggle,
+                    DefaultValue = "false",
+                    HelpText = "Control-plane machines are normally kept out of load balancing. Turn this on for a cluster with no worker machines, or no machine will answer for the addresses."
+                },
+                new ComponentFormField
+                {
+                    Key = "speaker-memory-limit", Label = "Speaker Memory Limit",
+                    YamlPath = "speaker.resources.limits.memory", Type = FormFieldType.Text,
+                    DefaultValue = "256Mi", Placeholder = "e.g. 256Mi"
+                },
+                new ComponentFormField
+                {
+                    Key = "controller-memory-limit", Label = "Controller Memory Limit",
+                    YamlPath = "controller.resources.limits.memory", Type = FormFieldType.Text,
+                    DefaultValue = "256Mi", Placeholder = "e.g. 256Mi"
+                }
+            ],
+            DefaultValues = """
+                # Layer 2 only. The chart's default also deploys a routing daemon (frr-k8s) on
+                # every machine for BGP; nothing here configures one, so it is left out.
+                frrk8s:
+                  enabled: false
+
+                controller:
+                  resources:
+                    requests:
+                      cpu: 25m
+                      memory: 64Mi
+                    limits:
+                      memory: 256Mi
+
+                speaker:
+                  frr:
+                    enabled: false
+                  # false: machines labelled node.kubernetes.io/exclude-from-external-load-balancers
+                  # (control planes) do not answer for addresses.
+                  ignoreExcludeLB: false
+                  resources:
+                    requests:
+                      cpu: 25m
+                      memory: 64Mi
+                    limits:
+                      memory: 256Mi
+                """
+        },
+
+        new CatalogEntry
+        {
+            Key = "metallb-address-pool",
+            DisplayName = "MetalLB address pool",
+            Description = "The addresses MetalLB may hand to LoadBalancer Services, and the instruction to announce them on the local network. Give it a range that is on the machines' own network, outside the DHCP range, and used by nothing else. Until a range is entered, no Service gets an address.",
+            Icon = "bi-list-ol",
+            Category = "Networking",
+            HelmRepoUrl = "https://metallb.github.io/metallb",
+            HelmChartName = "metallb-address-pool",
+            DefaultNamespace = "metallb-system",
+            DefaultReleaseName = "metallb-address-pool",
+            Dependencies = ["metallb"],
+            ComponentType = "Manifest",
+            // The CRD arrives with MetalLB. Only a pool that exists means this was applied.
+            DetectionResource = new DetectionResource("metallb.io", "v1beta1", "ipaddresspools"),
+            FormFields =
+            [
+                new ComponentFormField
+                {
+                    Key = "addresses", Label = "Address range",
+                    YamlPath = "items.0.spec.addresses.0", Type = FormFieldType.Text,
+                    Placeholder = "192.168.10.240-192.168.10.250 or 192.168.10.240/28",
+                    HelpText = "A range (first-last) or a CIDR block. More ranges can be added under Advanced."
+                },
+                new ComponentFormField
+                {
+                    Key = "auto-assign", Label = "Hand out addresses automatically",
+                    YamlPath = "items.0.spec.autoAssign", Type = FormFieldType.Toggle,
+                    DefaultValue = "true",
+                    HelpText = "Off: only a Service that asks for this pool by name gets an address from it."
+                }
+            ],
+            // One document holding both objects: a pool nothing announces hands out addresses
+            // nobody can reach. MetalLB reads these only from its own namespace.
+            DefaultValues = """
+                apiVersion: v1
+                kind: List
+                items:
+                  - apiVersion: metallb.io/v1beta1
+                    kind: IPAddressPool
+                    metadata:
+                      name: entkube-default
+                      namespace: metallb-system
+                    spec:
+                      addresses: []
+                      autoAssign: true
+                      # Never hand out .0 or .255; some home and office equipment drops them.
+                      avoidBuggyIPs: true
+                  - apiVersion: metallb.io/v1beta1
+                    kind: L2Advertisement
+                    metadata:
+                      name: entkube-default
+                      namespace: metallb-system
+                    spec:
+                      ipAddressPools:
+                        - entkube-default
+                """
+        },
+
+        new CatalogEntry
+        {
+            Key = "local-path-provisioner",
+            DisplayName = "Local volumes (local-path)",
+            Description = "Volumes kept in a directory on the machine a pod runs on, created on demand, and made the cluster's default storage class. Needs nothing from the machines. A volume lives on one machine only: the pod can never move to another, and the data is gone if that machine's disk is. Right for a first cluster, for caches, and for databases that replicate themselves across machines (CloudNativePG, Redis); use Longhorn where a volume must survive a machine.",
+            Icon = "bi-hdd",
+            Category = "Storage",
+            ComponentType = "ManifestUrl",
+            HelmRepoUrl = "https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.38/deploy/local-path-storage.yaml",
+            HelmChartName = "",
+            DefaultNamespace = "local-path-storage",
+            DefaultReleaseName = "local-path-provisioner",
+            // Detected by its storage class rather than a CRD, of which it has none. k3s ships this
+            // same provisioner, and is rightly reported as already having it.
+            DetectionResource = new DetectionResource(
+                "storage.k8s.io", "v1", "storageclasses", Matches: "rancher.io/local-path"),
+            ManifestPatches =
+            [
+                new ManifestPatch("", "v1", "Namespace", "local-path-storage",
+                    """
+                    - op: add
+                      path: /metadata/labels
+                      value:
+                        pod-security.kubernetes.io/enforce: privileged
+                    """,
+                    "its helper pods mount a host directory, which a baseline namespace refuses"),
+                new ManifestPatch("", "v1", "ConfigMap", "local-path-config",
+                    """
+                    - op: replace
+                      path: /data/config.json
+                      value: |-
+                        {
+                                "nodePathMap":[
+                                {
+                                        "node":"DEFAULT_PATH_FOR_NON_LISTED_NODES",
+                                        "paths":["/var/local-path-provisioner"]
+                                }
+                                ]
+                        }
+                    """,
+                    "volumes go under /var; the released /opt is read-only on Talos"),
+                new ManifestPatch("storage.k8s.io", "v1", "StorageClass", "local-path",
+                    """
+                    - op: add
+                      path: /metadata/annotations
+                      value:
+                        storageclass.kubernetes.io/is-default-class: "true"
+                    """,
+                    "a claim that names no class needs a default one")
+            ],
+            FormFields = [],
+            DefaultValues = ""
+        },
+
+        new CatalogEntry
+        {
+            Key = "longhorn",
+            DisplayName = "Longhorn",
+            Description = "Replicated block volumes on the machines' own disks: each volume is kept on several machines, so a pod can move and a machine can be lost. Every machine must have iSCSI before this is installed: the open-iscsi package on a general-purpose Linux, the iscsi-tools and util-linux-tools system extensions in the Talos image. Without it the install succeeds and every volume fails to attach. Becomes the default storage class; do not install next to another default.",
+            Icon = "bi-hdd-rack",
+            Category = "Storage",
+            HelmRepoUrl = "https://charts.longhorn.io",
+            HelmChartName = "longhorn",
+            HelmChartVersion = "1.12.2",
+            DefaultNamespace = "longhorn-system",
+            DefaultReleaseName = "longhorn",
+            InstallTimeout = "20m0s",
+            // Its manager and engines mount host paths and devices.
+            PodSecurity = "privileged",
+            DetectionCrds = ["volumes.longhorn.io"],
+            FormFields =
+            [
+                new ComponentFormField
+                {
+                    Key = "replica-count", Label = "Copies of each volume",
+                    YamlPath = "persistence.defaultClassReplicaCount", Type = FormFieldType.Select,
+                    DefaultValue = "3", Options = ["1", "2", "3"],
+                    HelpText = "Each copy is kept on a different machine. With fewer machines than copies, volumes work but report as degraded."
+                },
+                new ComponentFormField
+                {
+                    Key = "default-class", Label = "Default storage class",
+                    YamlPath = "persistence.defaultClass", Type = FormFieldType.Toggle,
+                    DefaultValue = "true",
+                    HelpText = "Turn off when another storage class is already the default."
+                },
+                new ComponentFormField
+                {
+                    Key = "data-path", Label = "Data directory on each machine",
+                    YamlPath = "defaultSettings.defaultDataPath", Type = FormFieldType.Text,
+                    DefaultValue = "/var/lib/longhorn",
+                    HelpText = "Where replicas are stored. On Talos this directory must also be mounted into the kubelet."
+                }
+            ],
+            DefaultValues = """
+                persistence:
+                  defaultClass: true
+                  defaultClassReplicaCount: 3
+                  reclaimPolicy: Delete
+
+                defaultSettings:
+                  defaultDataPath: /var/lib/longhorn
+
+                # The management page. One copy is enough; it is not in the data path.
+                longhornUI:
+                  replicas: 1
+                """
         },
 
         // ── OpenStack platform (for EntKube-provisioned clusters) ──

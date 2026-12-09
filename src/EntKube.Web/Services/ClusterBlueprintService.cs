@@ -105,6 +105,62 @@ public class ClusterBlueprintService(IDbContextFactory<FleetDbContext> dbFactory
         return blueprint;
     }
 
+    /// <summary>
+    /// Writes a baseline down as a blueprint for a cluster that already exists: the blueprint is
+    /// created if the tenant has none by that name, and otherwise its steps are replaced. Either
+    /// way it ends up holding exactly the given steps, in the given order.
+    ///
+    /// Replacing rather than refusing is what lets an operator change their mind: installing the
+    /// essentials again with another choice edits the same blueprint instead of leaving a trail
+    /// of near-copies. A run already under way is not disturbed; it works from its own snapshot
+    /// of the steps.
+    /// </summary>
+    /// <param name="tenantId">Whose blueprint.</param>
+    public async Task<ClusterBlueprint> SaveBaselineBlueprintAsync(
+        Guid tenantId, string name, string? description, IEnumerable<BaselineStep> baseline,
+        CancellationToken ct = default)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        string tidyName = name.Trim();
+
+        ClusterBlueprint? blueprint = await db.ClusterBlueprints
+            .Include(b => b.Steps)
+            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.Name == tidyName, ct);
+
+        if (blueprint is null)
+        {
+            blueprint = new ClusterBlueprint { Id = Guid.NewGuid(), TenantId = tenantId, Name = tidyName };
+            db.ClusterBlueprints.Add(blueprint);
+        }
+        else
+        {
+            db.BlueprintSteps.RemoveRange(blueprint.Steps);
+        }
+
+        blueprint.Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+
+        int order = 0;
+
+        foreach (BaselineStep step in baseline)
+        {
+            db.BlueprintSteps.Add(new BlueprintStep
+            {
+                Id = Guid.NewGuid(),
+                BlueprintId = blueprint.Id,
+                Order = order++,
+                StepType = BlueprintStepType.Component,
+                Key = step.CatalogKey,
+                Name = step.ResolvedReleaseName,
+                Namespace = step.ResolvedNamespace,
+                ParametersJson = SerializeParams(step.Parameters)
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+        return blueprint;
+    }
+
     /// <param name="tenantId">Whose blueprint.</param>
     public async Task UpdateBlueprintAsync(
         Guid tenantId, Guid blueprintId, string name, string? description, CancellationToken ct = default)

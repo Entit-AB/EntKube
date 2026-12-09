@@ -146,6 +146,48 @@ public class TalosCommandsTests
     }
 
     [Fact]
+    public void GenerateConfig_UsesTheInstallImageTheOperatorBuilt()
+    {
+        // A machine that needs something extra in its operating system (a storage driver's
+        // kernel tools, say) is installed from an image built with it. Talos has no package
+        // manager to add it afterwards.
+        IReadOnlyList<string> with = TalosCommands.GenerateConfig(
+            "prod", "https://10.0.0.10:6443", "/w/secrets.yaml", "/w/out", "1.37.1", null, [],
+            installImage: "factory.talos.dev/metal-installer/abc123:v1.14.7");
+        IReadOnlyList<string> without = TalosCommands.GenerateConfig(
+            "prod", "https://10.0.0.10:6443", "/w/secrets.yaml", "/w/out", "1.37.1", null, []);
+
+        with.Should().ContainInOrder("--install-image", "factory.talos.dev/metal-installer/abc123:v1.14.7");
+        without.Should().NotContain("--install-image");
+    }
+
+    [Fact]
+    public void GenerateConfig_LetsControlPlanesRunWorkloadsByTakingTheirTaintAndLabelAway()
+    {
+        // Talos 1.14 keeps the taint and the "keep me out of load balancing" label in the node's
+        // own configuration document. The older cluster-wide switch is refused next to it
+        // ("already set in v1alpha1 config"), so the two entries are removed by a patch instead.
+        IReadOnlyList<string> shared = TalosCommands.GenerateConfig(
+            "prod", "https://10.0.0.10:6443", "/w/secrets.yaml", "/w/out", "1.37.1", null, [],
+            workloadsOnControlPlanes: true);
+        IReadOnlyList<string> dedicated = TalosCommands.GenerateConfig(
+            "prod", "https://10.0.0.10:6443", "/w/secrets.yaml", "/w/out", "1.37.1", null, []);
+
+        int flag = shared.ToList().IndexOf("--config-patch-control-plane");
+        flag.Should().BeGreaterThan(0);
+
+        using System.Text.Json.JsonDocument patch = System.Text.Json.JsonDocument.Parse(shared[flag + 1]);
+        patch.RootElement.GetProperty("kind").GetString().Should().Be("KubeNodeConfig");
+        patch.RootElement.GetProperty("taints").GetProperty("node-role.kubernetes.io/control-plane")
+            .GetProperty("$patch").GetString().Should().Be("delete");
+        patch.RootElement.GetProperty("labels").GetProperty("node.kubernetes.io/exclude-from-external-load-balancers")
+            .GetProperty("$patch").GetString().Should().Be("delete");
+
+        dedicated.Should().NotContain("--config-patch-control-plane");
+        shared.Should().NotContain(a => a.Contains("allowSchedulingOnControlPlanes"));
+    }
+
+    [Fact]
     public void ApplyToWaitingMachine_PinsTheMachineWhenAFingerprintIsKnown()
     {
         // Act

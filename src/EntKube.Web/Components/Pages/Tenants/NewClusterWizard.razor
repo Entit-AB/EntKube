@@ -3,6 +3,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ClusterBlueprintService BlueprintService
 @inject EntKube.Web.Services.BareMetal.TalosClusterService TalosClusters
+@inject EntKube.Web.Services.BareMetal.KubeadmClusterService KubeadmClusters
 @inject StorageService StorageService
 @inject TenantService TenantService
 @inject ToastService Toasts
@@ -59,7 +60,7 @@
                     <button class="btn btn-outline-primary w-100 h-100 text-start p-3" @onclick="() => { mode = Mode.OwnMachines; step = Step.OwnMachines; }">
                         <div class="fs-5 mb-1"><i class="bi bi-hdd-rack me-2"></i>Build on your own machines</div>
                         <div class="small text-muted">
-                            Boot a machine from the Talos Linux image and give its address. EntKube turns it
+                            Give the address of a machine running Talos Linux, or Ubuntu or Debian. EntKube turns it
                             into the first control plane; more machines are added from the cluster's page.
                         </div>
                     </button>
@@ -232,9 +233,33 @@
         else if (step == Step.OwnMachines)
         {
             <h6 class="mb-1">Build a cluster on your own machines</h6>
+            <div class="row g-2 mb-2">
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-base">What the machines run</label>
+                    <select id="own-base" class="form-select form-select-sm" value="@ownBase" @onchange="ChooseOwnBase" disabled="@busy">
+                        <option value="@BareMetalBase.Talos">Talos Linux (recommended)</option>
+                        <option value="@BareMetalBase.Kubeadm">Ubuntu or Debian, with kubeadm</option>
+                    </select>
+                </div>
+            </div>
             <p class="small text-muted">
-                The first machine must be booted from the Talos Linux image and waiting for a configuration.
-                EntKube needs to reach port 50000 on every machine and the API address on port 6443.
+                @if (ownBase == BareMetalBase.Kubeadm)
+                {
+                    <span>
+                        The first machine must run Ubuntu 22.04 or 24.04, or Debian 12 or 13, and accept the SSH key below
+                        for a user who can become root without a password. EntKube installs containerd and Kubernetes on it,
+                        starts the control plane with kubeadm and installs Cilium as the pod network. It needs to reach SSH
+                        on every machine and the API address on port 6443; the machines need to reach the package and image
+                        registries, or the mirrors below.
+                    </span>
+                }
+                else
+                {
+                    <span>
+                        The first machine must be booted from the Talos Linux image and waiting for a configuration.
+                        EntKube needs to reach port 50000 on every machine and the API address on port 6443.
+                    </span>
+                }
             </p>
             <div class="row g-2">
                 <div class="col-md-6">
@@ -274,11 +299,52 @@
                 </div>
                 <div class="col-md-4">
                     <label class="form-label small mb-0" for="own-fingerprint">Its fingerprint (optional)</label>
-                    <input id="own-fingerprint" class="form-control form-control-sm" placeholder="from the machine's console" @bind="ownFingerprint" disabled="@busy" />
+                    <input id="own-fingerprint" class="form-control form-control-sm"
+                           placeholder="@(ownBase == BareMetalBase.Kubeadm ? "SHA256:… from ssh-keygen -lf" : "from the machine's console")" @bind="ownFingerprint" disabled="@busy" />
                 </div>
-                <div class="col-md-4">
-                    <label class="form-label small mb-0" for="own-disk">Disk to install to</label>
-                    <input id="own-disk" class="form-control form-control-sm" placeholder="/dev/sda" @bind="ownInstallDisk" disabled="@busy" />
+                @if (ownBase == BareMetalBase.Kubeadm)
+                {
+                    <div class="col-md-3">
+                        <label class="form-label small mb-0" for="own-ssh-user">SSH user</label>
+                        <input id="own-ssh-user" class="form-control form-control-sm" placeholder="ubuntu" @bind="ownSshUser" disabled="@busy" />
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label small mb-0" for="own-ssh-port">Port</label>
+                        <input id="own-ssh-port" type="number" min="1" max="65535" class="form-control form-control-sm" @bind="ownSshPort" disabled="@busy" />
+                    </div>
+                    <div class="col-md-12">
+                        <label class="form-label small mb-0" for="own-ssh-key">SSH private key</label>
+                        <textarea id="own-ssh-key" class="form-control form-control-sm font-monospace" rows="4" @bind="ownSshPrivateKey" disabled="@busy"
+                                  autocomplete="off" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                        <div class="form-text">
+                            A key without a passphrase, made for this cluster. Its public half must be in the user's
+                            authorized_keys on every machine you add. EntKube keeps it in the vault and uses it only to sign in.
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="col-md-4">
+                        <label class="form-label small mb-0" for="own-disk">Disk to install to</label>
+                        <input id="own-disk" class="form-control form-control-sm" placeholder="/dev/sda" @bind="ownInstallDisk" disabled="@busy" />
+                    </div>
+                    <div class="col-md-12">
+                        <label class="form-label small mb-0" for="own-image">Installer image (optional)</label>
+                        <input id="own-image" class="form-control form-control-sm font-monospace" placeholder="factory.talos.dev/metal-installer/&lt;schematic&gt;:v1.14.7" @bind="ownInstallImage" disabled="@busy" />
+                        <div class="form-text">
+                            Only when the machines need Talos system extensions, for example iscsi-tools and util-linux-tools
+                            for replicated volumes (Longhorn). Leave empty for the image that ships with Talos.
+                        </div>
+                    </div>
+                }
+                <div class="col-md-12">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="own-workloads" @bind="ownWorkloadsOnControlPlanes" disabled="@busy" />
+                        <label class="form-check-label small" for="own-workloads">
+                            Control planes also run workloads and answer for load-balancer addresses
+                        </label>
+                        <div class="form-text mt-0">For a small cluster with no machines to spare. A large one keeps them apart.</div>
+                    </div>
                 </div>
                 <div class="col-md-12">
                     <label class="form-label small mb-0" for="own-mirrors">Registry mirrors (optional)</label>
@@ -364,12 +430,36 @@
     // What the operator fills in to build a cluster on their own machines.
     private string ownName = "";
     private string ownEndpoint = "";
-    private string ownKubernetesVersion = "1.37.1";
+    private string ownKubernetesVersion = TalosKubernetesVersion;
     private int ownControlPlanes = 3;
     private string ownFirstAddress = "";
     private string ownFingerprint = "";
     private string ownInstallDisk = "/dev/sda";
     private string ownRegistryMirrors = "";
+    private BareMetalBase ownBase = BareMetalBase.Talos;
+    private string ownInstallImage = "";
+    private bool ownWorkloadsOnControlPlanes;
+    private string ownSshUser = "";
+    private int ownSshPort = 22;
+    private string ownSshPrivateKey = "";
+
+    // The newest Kubernetes each kind of machine was tried with.
+    private const string TalosKubernetesVersion = "1.37.1";
+    private const string KubeadmKubernetesVersion = "1.37.3";
+
+    /// <summary>
+    /// The operator chose what the machines run. The suggested Kubernetes version follows the
+    /// choice, unless they have already typed one of their own.
+    /// </summary>
+    private void ChooseOwnBase(ChangeEventArgs chosen)
+    {
+        ownBase = Enum.Parse<BareMetalBase>(chosen.Value?.ToString() ?? nameof(BareMetalBase.Talos));
+
+        if (ownKubernetesVersion is TalosKubernetesVersion or KubeadmKubernetesVersion)
+        {
+            ownKubernetesVersion = ownBase == BareMetalBase.Kubeadm ? KubeadmKubernetesVersion : TalosKubernetesVersion;
+        }
+    }
 
     private Mode mode = Mode.Provision;
     private Step step = Step.Target;
@@ -555,12 +645,33 @@
 
         busy = true;
 
-        EntKube.Web.Services.BareMetal.NewTalosCluster request = new EntKube.Web.Services.BareMetal.NewTalosCluster(
-            environmentId, ownName.Trim(), ownEndpoint.Trim(), ownKubernetesVersion.Trim(), ownControlPlanes,
-            NullIfBlank(ownInstallDisk), ownFirstAddress.Trim(), NullIfBlank(ownFingerprint),
-            RegistryMirrors: ownRegistryMirrors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        string[] mirrors = ownRegistryMirrors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        EntKube.Web.Services.BareMetal.BareMetalOutcome outcome;
 
-        EntKube.Web.Services.BareMetal.BareMetalOutcome outcome = await TalosClusters.CreateAsync(TenantId, request);
+        if (ownBase == BareMetalBase.Kubeadm)
+        {
+            // Machines that run an ordinary Linux: EntKube signs in over SSH and runs kubeadm.
+            // The key goes to the vault with the cluster and is cleared from this page.
+
+            EntKube.Web.Services.BareMetal.NewKubeadmCluster request = new EntKube.Web.Services.BareMetal.NewKubeadmCluster(
+                environmentId, ownName.Trim(), ownEndpoint.Trim(), ownKubernetesVersion.Trim(), ownControlPlanes,
+                ownFirstAddress.Trim(), NullIfBlank(ownFingerprint), mirrors,
+                SshUser: ownSshUser.Trim(), SshPort: ownSshPort, SshPrivateKey: ownSshPrivateKey.Trim() + "\n",
+                WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes);
+
+            outcome = await KubeadmClusters.CreateAsync(TenantId, request);
+        }
+        else
+        {
+            EntKube.Web.Services.BareMetal.NewTalosCluster request = new EntKube.Web.Services.BareMetal.NewTalosCluster(
+                environmentId, ownName.Trim(), ownEndpoint.Trim(), ownKubernetesVersion.Trim(), ownControlPlanes,
+                NullIfBlank(ownInstallDisk), ownFirstAddress.Trim(), NullIfBlank(ownFingerprint),
+                RegistryMirrors: mirrors,
+                InstallImage: NullIfBlank(ownInstallImage),
+                WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes);
+
+            outcome = await TalosClusters.CreateAsync(TenantId, request);
+        }
 
         if (!outcome.Succeeded)
         {
@@ -571,6 +682,7 @@
             return;
         }
 
+        ownSshPrivateKey = "";
         Toasts.Success(outcome.Message);
         GoToCluster(outcome.ClusterId!.Value, outcome.Message, tab: "nodes");
     }

@@ -320,6 +320,41 @@ public static class YamlFormMerger
                 continue;
             }
 
+            // A path that ends in an index names one item of a list of plain values, such as the
+            // address ranges of a pool ("spec.addresses.0"). The list is kept, or made, here and
+            // the item is written straight into it; there is no mapping to walk into.
+            if (i + 1 == segments.Length - 1 && int.TryParse(segments[i + 1], out int itemIndex) && itemIndex >= 0)
+            {
+                YamlSequenceNode items;
+
+                if (existing is not null && current.Children[existing] is YamlSequenceNode existingItems)
+                {
+                    items = existingItems;
+                }
+                else
+                {
+                    items = new YamlSequenceNode();
+
+                    if (existing is not null)
+                    {
+                        current.Children.Remove(existing);
+                    }
+
+                    current.Children[key] = items;
+                }
+
+                // An empty list is usually written "[]"; items added to it are written one per line.
+                items.Style = YamlDotNet.Core.Events.SequenceStyle.Block;
+
+                while (items.Children.Count <= itemIndex)
+                {
+                    items.Children.Add(new YamlScalarNode(""));
+                }
+
+                items.Children[itemIndex] = CreateScalarNode(value);
+                return;
+            }
+
             if (existing is not null && current.Children[existing] is YamlMappingNode childMapping)
             {
                 current = childMapping;
@@ -462,6 +497,17 @@ public static class YamlFormMerger
                 current = item;
                 i++; // the index segment is consumed
                 continue;
+            }
+
+            // The mirror of the write: a path that ends in an index reads one item of a list of
+            // plain values.
+            if (child is YamlSequenceNode plainItems
+                && i + 1 == segments.Length - 1
+                && int.TryParse(segments[i + 1], out int itemIndex))
+            {
+                bool inRange = itemIndex >= 0 && itemIndex < plainItems.Children.Count;
+
+                return inRange && plainItems.Children[itemIndex] is YamlScalarNode item ? item.Value : null;
             }
 
             if (child is not YamlMappingNode mapping)

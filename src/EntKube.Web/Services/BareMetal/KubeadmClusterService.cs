@@ -1,0 +1,1132 @@
+using System.Security.Cryptography;
+using EntKube.Web.Data;
+using EntKube.Web.Data.Modules;
+using Microsoft.EntityFrameworkCore;
+
+namespace EntKube.Web.Services.BareMetal;
+
+/// <summary>What an operator fills in to create a kubeadm cluster from its first machine.</summary>
+public sealed record NewKubeadmCluster(
+    Guid EnvironmentId,
+    string Name,
+    string Endpoint,
+    string KubernetesVersion,
+    int ControlPlanes,
+    string FirstMachineAddress,
+    string? FirstMachineFingerprint,
+    IReadOnlyList<string> RegistryMirrors,
+    string SshUser,
+    int SshPort,
+    string SshPrivateKey,
+    bool WorkloadsOnControlPlanes = false);
+
+/// <summary>
+/// Gives a new cluster its pod network, once its first control plane is up and its kubeconfig
+/// is in the vault. Returns null when the network is installed, and otherwise why it is not.
+/// A function so that the kubeadm service needs no cluster to be tested.
+/// </summary>
+public delegate Task<string?> PodNetworkInstaller(Guid tenantId, Guid clusterId, CancellationToken ct);
+
+/// <summary>
+/// Builds a Kubernetes cluster out of machines that run a general-purpose Linux the customer
+/// keeps, and changes which machines it is made of afterwards.
+///
+/// The operator gives EntKube a machine's address and an SSH key. EntKube signs in, prepares
+/// the machine and runs kubeadm on it. The SSH key, the cluster's certificate authorities and
+/// the key its Secrets are encrypted with are kept in the vault, under the cluster.
+///
+/// The rules are the ones a Talos cluster follows: every change to the control plane goes
+/// through <see cref="ControlPlaneRules"/> first, a copy of etcd is stored before the
+/// membership changes, and only one such change runs at a time per cluster.
+/// </summary>
+public class KubeadmClusterService(
+    IDbContextFactory<FleetDbContext> dbFactory,
+    VaultService vault,
+    IMachineShell shell,
+    ISnapshotStore snapshots,
+    PodNetworkInstaller installPodNetwork,
+    ILogger<KubeadmClusterService> logger,
+    TalosPacing? pacing = null)
+{
+    /// <summary>The name the SSH key EntKube signs in to the machines with has in the vault.</summary>
+    public const string SshKeyName = "kubeadm-ssh-key";
+
+    /// <summary>The name the cluster's certificate authorities have in the vault.</summary>
+    public const string IdentityName = "kubeadm-identity";
+
+    /// <summary>The name the key the cluster's Secrets are encrypted with has in the vault.</summary>
+    public const string EncryptionKeyName = "kubeadm-encryption-key";
+
+    /// <summary>The name the key that seals the cluster's etcd snapshots has in the vault.</summary>
+    public const string SnapshotKeyName = "kubeadm-snapshot-key";
+
+    private static readonly TimeSpan Quick = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Slow = TimeSpan.FromMinutes(10);
+
+    // Preparing a machine downloads packages; on a slow line that alone can take a while.
+    private static readonly TimeSpan VerySlow = TimeSpan.FromMinutes(20);
+
+    private readonly TalosPacing pace = pacing ?? TalosPacing.Patient;
+    private readonly BareMetalRecords records = new BareMetalRecords(dbFactory);
+    private readonly EtcdSnapshotKeeper keeper = new EtcdSnapshotKeeper(dbFactory, vault, snapshots, SnapshotKeyName, logger);
+
+    // ──────── Creating a cluster ────────
+
+    /// <summary>
+    /// An operator has one Linux machine and wants a cluster. We check what they asked for and
+    /// look at the machine, and only then write anything down. Then the machine is prepared,
+    /// kubeadm starts the control plane on it, and the result is registered like any other cluster.
+    /// </summary>
+    public async Task<BareMetalOutcome> CreateAsync(Guid tenantId, NewKubeadmCluster request, CancellationToken ct = default)
+    {
+        string? flaw = WhatIsWrongWith(request);
+
+        if (flaw is not null)
+        {
+            return BareMetalOutcome.Refused(flaw);
+        }
+
+        // Look at the machine before promising anything. This is also the first time EntKube
+        // signs in to it, so a wrong key or a wrong address is found out here.
+
+        SshMachine first = new SshMachine(request.FirstMachineAddress, request.SshPort, request.SshUser, request.SshPrivateKey, request.FirstMachineFingerprint);
+        (KubeadmMachineFacts? facts, string? fingerprint, string? unusable) = await LookAtAsync(first, controlPlane: true, ct);
+
+        if (unusable is not null)
+        {
+            return BareMetalOutcome.Refused(unusable);
+        }
+
+        // Now we write down what is about to exist. The cluster is marked as changing from the
+        // first moment, so nobody adds a second machine to a control plane that is not up yet.
+
+        Guid clusterId = Guid.NewGuid();
+        Guid machineId = Guid.NewGuid();
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            bool nameTaken = await db.KubernetesClusters.AnyAsync(c => c.TenantId == tenantId && c.Name == request.Name, ct);
+
+            if (nameTaken)
+            {
+                return BareMetalOutcome.Refused($"This tenant already has a cluster called {request.Name}.");
+            }
+
+            db.KubernetesClusters.Add(new KubernetesCluster
+            {
+                Id = clusterId,
+                TenantId = tenantId,
+                EnvironmentId = request.EnvironmentId,
+                Name = request.Name,
+                ApiServerUrl = request.Endpoint,
+                ProvisioningStatus = ClusterProvisioningStatus.Provisioning,
+            });
+
+            db.BareMetalClusters.Add(new BareMetalCluster
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                ClusterId = clusterId,
+                Base = BareMetalBase.Kubeadm,
+                Endpoint = request.Endpoint,
+                KubernetesVersion = request.KubernetesVersion,
+                IntendedControlPlanes = request.ControlPlanes,
+                WorkloadsOnControlPlanes = request.WorkloadsOnControlPlanes,
+                SshUser = request.SshUser,
+                SshPort = request.SshPort,
+                RegistryMirrors = request.RegistryMirrors.Count == 0 ? null : string.Join("\n", request.RegistryMirrors),
+                ChangeInProgress = "creating the cluster",
+                ChangeStartedAt = DateTime.UtcNow,
+                Machines =
+                [
+                    new BareMetalMachine
+                    {
+                        Id = machineId,
+                        Address = request.FirstMachineAddress,
+                        Role = BareMetalMachineRole.ControlPlane,
+                        Fingerprint = fingerprint,
+                        NodeName = facts!.Hostname,
+                    },
+                ],
+            });
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        try
+        {
+            // The SSH key and the key the cluster's Secrets will be encrypted with go into the
+            // vault before the machine is touched. Whatever happens next, they are not lost.
+
+            string encryptionKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            await vault.SetClusterSecretAsync(tenantId, clusterId, SshKeyName, request.SshPrivateKey, ct);
+            await vault.SetClusterSecretAsync(tenantId, clusterId, EncryptionKeyName, encryptionKey, ct);
+
+            // From here on the machine must show the host key it showed when we looked at it.
+
+            SshMachine machine = first with { Fingerprint = fingerprint };
+            KubeadmShape shape = ShapeOf(request.Name, request.Endpoint, request.KubernetesVersion, request.WorkloadsOnControlPlanes);
+
+            await MustAsync(machine, KubeadmScripts.Prepare(request.KubernetesVersion, request.RegistryMirrors), VerySlow, "be prepared for Kubernetes", ct);
+            await MustAsync(machine, KubeadmScripts.Init(shape, machine.Address, encryptionKey), Slow, "start the control plane", ct);
+
+            // The cluster exists. Its certificate authorities go into the vault at once: they
+            // are what lets the control plane be rebuilt as this cluster and not a new one.
+
+            ShellAnswer identity = await MustAsync(machine, KubeadmScripts.ReadIdentity(), Quick, "hand over the cluster's certificate authorities", ct);
+            await vault.SetClusterSecretAsync(tenantId, clusterId, IdentityName, identity.Output.Trim(), ct);
+
+            await StoreKubeconfigAsync(tenantId, clusterId, machine, request.Endpoint, ct);
+
+            await records.FinishAsync(clusterId, machineId, ClusterProvisioningStatus.Provisioned, error: null, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Something on the way did not work. We keep the records, marked as failed and with
+            // the reason, and take the "changing" mark off so the cluster is not locked for good.
+
+            logger.LogError(ex, "Creating kubeadm cluster {ClusterId} failed", clusterId);
+            await records.FinishAsync(clusterId, machineId, ClusterProvisioningStatus.Failed, ex.Message, ct);
+            return BareMetalOutcome.Refused(ex.Message, clusterId);
+        }
+
+        // A kubeadm cluster comes without a pod network, and its nodes are not ready until it
+        // has one. The cluster is up either way, so a network that could not be installed does
+        // not undo the creation: the operator is told, and can install it from the catalog.
+
+        string network = await PodNetworkAsync(tenantId, clusterId, ct);
+
+        return BareMetalOutcome.Done($"Cluster {request.Name} is up on {request.FirstMachineAddress}.{network}", clusterId);
+    }
+
+    private async Task<string> PodNetworkAsync(Guid tenantId, Guid clusterId, CancellationToken ct)
+    {
+        string? why;
+
+        try
+        {
+            why = await installPodNetwork(tenantId, clusterId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Installing the pod network on kubeadm cluster {ClusterId} failed", clusterId);
+            why = ex.Message;
+        }
+
+        return why is null ? "" : $" Its pod network could not be installed ({why}); the nodes stay not ready until Cilium is installed from the catalog.";
+    }
+
+    // ──────── Adding a machine ────────
+
+    /// <summary>
+    /// An operator has another Linux machine and wants it in the cluster, as a control plane
+    /// or as a worker. A worker simply joins. A control plane takes a seat in etcd, so the
+    /// rules are asked first and the cluster is marked as changing while it joins.
+    /// </summary>
+    public async Task<BareMetalOutcome> AddMachineAsync(
+        Guid tenantId, Guid clusterId, string address, BareMetalMachineRole role, string? fingerprint,
+        bool withoutSnapshot = false, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return BareMetalOutcome.Refused(NotFound);
+        }
+
+        BareMetalCluster cluster = access.Cluster;
+        address = address.Trim();
+
+        if (!KubeadmScripts.IsAddress(address))
+        {
+            return BareMetalOutcome.Refused(AddressMustBeAnAddress);
+        }
+
+        if (cluster.Machines.Any(m => m.Address == address))
+        {
+            return BareMetalOutcome.Refused($"{address} is already part of this cluster.");
+        }
+
+        bool isControlPlane = role == BareMetalMachineRole.ControlPlane;
+
+        SshMachine newcomer = access.To(address, fingerprint);
+        (KubeadmMachineFacts? facts, string? shown, string? unusable) = await LookAtAsync(newcomer, isControlPlane, ct);
+
+        if (unusable is not null)
+        {
+            return BareMetalOutcome.Refused(unusable);
+        }
+
+        newcomer = newcomer with { Fingerprint = shown };
+
+        if (isControlPlane)
+        {
+            // Look at etcd as it is now and ask the rules. Only if they agree do we take the
+            // "changing" mark, and taking it can still fail if somebody else got there first.
+
+            ControlPlaneView view = await ObserveAsync(access, ct);
+
+            if (view.Problem is not null)
+            {
+                return BareMetalOutcome.Refused(view.Problem);
+            }
+
+            ControlPlaneDecision decision = ControlPlaneRules.MayAdd(view.Members, cluster.IntendedControlPlanes, cluster.HasChangeRunning(DateTime.UtcNow));
+
+            if (!decision.Allowed)
+            {
+                return BareMetalOutcome.Refused(decision.Reason);
+            }
+
+            if (!await records.TryClaimChangeAsync(cluster.Id, $"adding control plane {address}", ct))
+            {
+                return BareMetalOutcome.Refused(OneAtATime);
+            }
+
+            // The last rule: a copy of etcd is stored outside the cluster before its membership
+            // changes, unless the operator has said in so many words to go on without one.
+
+            string? noSnapshot = withoutSnapshot ? null : await SnapshotAsync(tenantId, access, view, $"before adding control plane {address}", ct);
+
+            if (noSnapshot is not null)
+            {
+                await records.ReleaseChangeAsync(cluster.Id, ct);
+                return BareMetalOutcome.Refused(noSnapshot + WithoutSnapshotHint);
+            }
+        }
+
+        Guid machineId = await records.RememberMachineAsync(cluster.Id, address, role, shown, ct);
+        await records.PinMachineAsync(machineId, shown ?? "", facts!.Hostname, ct);
+
+        try
+        {
+            await MustAsync(newcomer, KubeadmScripts.Prepare(cluster.KubernetesVersion, MirrorsOf(cluster)), VerySlow, "be prepared for Kubernetes", ct);
+
+            // A control plane that is up makes the token, and for a new control plane the key
+            // to the shared certificates. Both are made for this one machine and expire.
+
+            KubeadmJoinMaterial material = await JoinMaterialAsync(access, isControlPlane, ct);
+
+            await MustAsync(newcomer, KubeadmScripts.Join(access.Shape, address, material, isControlPlane ? access.EncryptionKey : null), Slow, "join the cluster", ct);
+
+            if (isControlPlane)
+            {
+                // Joined is not the same as voting. A new control plane first copies etcd's
+                // data as a learner; the change is over when it votes.
+
+                await WaitUntilVotingAsync(access, address, ct);
+            }
+
+            await records.SetMachineAsync(machineId, BareMetalMachineState.Member, error: null, ct);
+            return BareMetalOutcome.Done($"{address} joined as a {(isControlPlane ? "control plane" : "worker")}.", clusterId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Adding {Address} to kubeadm cluster {ClusterId} failed", address, clusterId);
+            await records.SetMachineAsync(machineId, BareMetalMachineState.Failed, ex.Message, ct);
+            return BareMetalOutcome.Refused(ex.Message, clusterId);
+        }
+        finally
+        {
+            if (isControlPlane)
+            {
+                await records.ReleaseChangeAsync(cluster.Id, ct);
+            }
+        }
+    }
+
+    /// <summary>Ask the control planes, one after the other, until one makes what a joiner needs.</summary>
+    private async Task<KubeadmJoinMaterial> JoinMaterialAsync(Access access, bool forControlPlane, CancellationToken ct)
+    {
+        string last = "this cluster has no control plane that is up";
+
+        foreach (SshMachine controlPlane in access.ControlPlanes())
+        {
+            ShellAnswer answer = await shell.RunAsync(controlPlane, KubeadmScripts.JoinMaterial(forControlPlane), Quick, ct);
+            KubeadmJoinMaterial? material = answer.Succeeded ? KubeadmScripts.ReadJoinMaterial(answer.Output) : null;
+
+            if (material is not null && (material.CertificateKey is not null || !forControlPlane))
+            {
+                return material;
+            }
+
+            last = Brief(answer.Said);
+        }
+
+        throw new InvalidOperationException($"No control plane could make a join token: {last}");
+    }
+
+    // ──────── Removing a machine ────────
+
+    /// <summary>
+    /// An operator wants a machine out of the cluster. A worker is drained, wiped and
+    /// forgotten. A control plane holds a seat in etcd, so the rules are asked first; its seat
+    /// is taken away through another control plane, and only when etcd no longer lists it is
+    /// the machine wiped.
+    /// </summary>
+    public async Task<BareMetalOutcome> RemoveMachineAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, bool withoutSnapshot = false, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+        BareMetalMachine? machine = access?.Cluster.Machines.FirstOrDefault(m => m.Id == machineId);
+
+        if (access is null || machine is null)
+        {
+            return BareMetalOutcome.Refused("Machine not found in this cluster.");
+        }
+
+        BareMetalCluster cluster = access.Cluster;
+
+        if (machine.Role == BareMetalMachineRole.Worker)
+        {
+            // Move its workloads elsewhere, take the cluster off it, and take it off the list
+            // of nodes. A worker that no longer answers cannot be wiped, and the operator is told.
+
+            await OnAControlPlaneAsync(access, except: null, NodeScript(machine, KubeadmScripts.Drain), Slow, ct);
+            ShellAnswer reset = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+            string leftover = await NodeLeftoverAsync(access, machine, except: null, ct);
+            await records.ForgetMachineAsync(machine.Id, ct);
+
+            return reset.Succeeded
+                ? BareMetalOutcome.Done($"{machine.Address} was drained and wiped.{leftover}", clusterId)
+                : BareMetalOutcome.Done($"{machine.Address} did not answer, so it was not wiped. It is no longer listed here.{leftover}", clusterId);
+        }
+
+        // Every machine finds the cluster through its API address. If that address is this
+        // machine's own, taking the machine away takes the cluster's front door with it.
+
+        if (HostOf(cluster.Endpoint) == machine.Address && cluster.Machines.Count > 1)
+        {
+            return BareMetalOutcome.Refused(
+                $"The cluster's API address {cluster.Endpoint} is this machine's own address. Every other machine reaches the cluster through it, so this control plane cannot be removed. A cluster that should survive losing any control plane needs an API address that is not one machine's: a shared address or a load balancer.");
+        }
+
+        ControlPlaneView view = await ObserveAsync(access, ct);
+
+        if (view.Problem is not null)
+        {
+            return BareMetalOutcome.Refused(view.Problem);
+        }
+
+        EtcdMember? seat = view.Members.FirstOrDefault(m => m.Address == machine.Address);
+
+        if (seat is null)
+        {
+            // The machine holds no seat: it never finished joining, or its seat is already
+            // gone. There is nothing in etcd to protect, so it is wiped and forgotten.
+
+            await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+            await records.ForgetMachineAsync(machine.Id, ct);
+            return BareMetalOutcome.Done($"{machine.Address} held no seat in etcd and is no longer listed.", clusterId);
+        }
+
+        ControlPlaneDecision decision = ControlPlaneRules.MayRemove(view.Members, seat.Id, cluster.HasChangeRunning(DateTime.UtcNow));
+
+        if (!decision.Allowed)
+        {
+            return BareMetalOutcome.Refused(decision.Reason);
+        }
+
+        if (!await records.TryClaimChangeAsync(cluster.Id, $"removing control plane {machine.Address}", ct))
+        {
+            return BareMetalOutcome.Refused(OneAtATime);
+        }
+
+        // As when adding: a copy of etcd is stored first, or the change does not begin.
+
+        string? noSnapshot = withoutSnapshot ? null : await SnapshotAsync(tenantId, access, view, $"before removing control plane {machine.Address}", ct);
+
+        if (noSnapshot is not null)
+        {
+            await records.ReleaseChangeAsync(cluster.Id, ct);
+            return BareMetalOutcome.Refused(noSnapshot + WithoutSnapshotHint);
+        }
+
+        try
+        {
+            if (seat.IsHealthy)
+            {
+                await OnAControlPlaneAsync(access, except: machine.Address, NodeScript(machine, KubeadmScripts.Drain), Slow, ct);
+            }
+
+            // The seat is taken away by another control plane, whether this machine is well or
+            // gone. A machine is never left to give up its own seat while it is shutting down.
+
+            ShellAnswer? removed = await OnAControlPlaneAsync(access, except: machine.Address, KubeadmScripts.EtcdRemoveMember(seat.Id), Quick, ct);
+
+            if (removed is null || !removed.Succeeded)
+            {
+                throw new InvalidOperationException($"Could not remove {machine.Address} from etcd: {Brief(removed?.Said ?? "no other control plane answered")}");
+            }
+
+            // The change is over when etcd no longer lists the seat. Until then the machine
+            // stays in our list and keeps its disks.
+
+            await WaitUntilSeatIsGoneAsync(access, machine.Address, ct);
+
+            string notWiped = "";
+
+            if (seat.IsHealthy)
+            {
+                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+                notWiped = wiped.Succeeded ? "" : $" It could not be wiped: {Brief(wiped.Said)}";
+            }
+
+            string leftover = await NodeLeftoverAsync(access, machine, except: machine.Address, ct);
+            await records.ForgetMachineAsync(machine.Id, ct);
+
+            return BareMetalOutcome.Done((decision.Caution ?? $"{machine.Address} is no longer a control plane of this cluster.") + notWiped + leftover, clusterId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Removing {Address} from kubeadm cluster {ClusterId} failed", machine.Address, clusterId);
+            await records.SetMachineAsync(machine.Id, BareMetalMachineState.Failed, ex.Message, ct);
+            return BareMetalOutcome.Refused(ex.Message, clusterId);
+        }
+        finally
+        {
+            await records.ReleaseChangeAsync(cluster.Id, ct);
+        }
+    }
+
+    /// <summary>
+    /// The machine is out; now its node in Kubernetes. If that cannot be removed the machine
+    /// is still gone, so this never fails the removal: it returns a sentence to add, or nothing.
+    /// </summary>
+    private async Task<string> NodeLeftoverAsync(Access access, BareMetalMachine machine, string? except, CancellationToken ct)
+    {
+        ShellAnswer? deleted = await OnAControlPlaneAsync(access, except, NodeScript(machine, KubeadmScripts.DeleteNode), Quick, ct);
+
+        return deleted is { Succeeded: true }
+            ? ""
+            : $" Its node is still listed in Kubernetes ({Brief(deleted?.Said ?? "no control plane answered")}); delete it there.";
+    }
+
+    /// <summary>A script about a machine's node, or one that does nothing when EntKube never learnt the node's name.</summary>
+    private static string NodeScript(BareMetalMachine machine, Func<string, string> script) =>
+        machine.NodeName is { Length: > 0 } name ? script(name) : "true";
+
+    /// <summary>
+    /// Run a script on the first control plane that takes it, leaving out the one machine the
+    /// script is about. Returns the last answer, or null when there was nobody to ask.
+    /// </summary>
+    private async Task<ShellAnswer?> OnAControlPlaneAsync(Access access, string? except, string script, TimeSpan timeout, CancellationToken ct)
+    {
+        ShellAnswer? last = null;
+
+        foreach (SshMachine controlPlane in access.ControlPlanes().Where(m => m.Address != except))
+        {
+            last = await shell.RunAsync(controlPlane, script, timeout, ct);
+
+            if (last.Succeeded)
+            {
+                return last;
+            }
+        }
+
+        return last;
+    }
+
+    // ──────── Taking a whole cluster down ────────
+
+    /// <summary>
+    /// The cluster is to be given up. A last snapshot is stored, so the decision can still be
+    /// undone by a rebuild; then the cluster is taken off every machine, the workers first.
+    /// The cluster's record stays in EntKube until an operator unregisters it.
+    /// </summary>
+    public async Task<BareMetalOutcome> DecommissionAsync(
+        Guid tenantId, Guid clusterId, bool withoutSnapshot = false, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return BareMetalOutcome.Refused(NotFound);
+        }
+
+        BareMetalCluster cluster = access.Cluster;
+
+        if (!await records.TryClaimChangeAsync(cluster.Id, "taking the cluster down", ct))
+        {
+            return BareMetalOutcome.Refused(OneAtATime);
+        }
+
+        try
+        {
+            if (!withoutSnapshot)
+            {
+                ControlPlaneView view = await ObserveAsync(access, ct);
+                string? noSnapshot = view.Problem ?? await SnapshotAsync(tenantId, access, view, "before taking the cluster down", ct);
+
+                if (noSnapshot is not null)
+                {
+                    return BareMetalOutcome.Refused(noSnapshot + WithoutSnapshotHint);
+                }
+            }
+
+            // A machine that does not answer is named, because it still holds the cluster's keys.
+
+            List<string> silent = [];
+
+            foreach (BareMetalMachine machine in cluster.Machines.OrderByDescending(m => m.Role).ThenBy(m => m.Address))
+            {
+                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+
+                if (!wiped.Succeeded)
+                {
+                    silent.Add(machine.Address);
+                }
+
+                await records.ForgetMachineAsync(machine.Id, ct);
+            }
+
+            string unreachable = silent.Count == 0 ? "" : $" Not wiped, because they did not answer: {string.Join(", ", silent)}. They still hold this cluster's keys; reinstall them before using them for anything else.";
+
+            return BareMetalOutcome.Done(
+                $"The cluster was taken off {cluster.Machines.Count - silent.Count} of {cluster.Machines.Count} machines. They keep their operating system and the Kubernetes packages.{unreachable} Unregister the cluster to remove it from EntKube; its snapshots stay on their storage.",
+                clusterId);
+        }
+        finally
+        {
+            await records.ReleaseChangeAsync(cluster.Id, ct);
+        }
+    }
+
+    // ──────── Snapshots of etcd ────────
+
+    /// <summary>
+    /// A snapshot outside any change: asked for by an operator, or taken by the schedule. It
+    /// holds the cluster's "changing" mark while it runs, so no control plane is added or
+    /// removed underneath it.
+    /// </summary>
+    public async Task<BareMetalOutcome> TakeSnapshotAsync(
+        Guid tenantId, Guid clusterId, string reason = "asked for by an operator", CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return BareMetalOutcome.Refused(NotFound);
+        }
+
+        ControlPlaneView view = await ObserveAsync(access, ct);
+
+        if (view.Problem is not null)
+        {
+            return BareMetalOutcome.Refused(view.Problem);
+        }
+
+        if (!await records.TryClaimChangeAsync(access.Cluster.Id, "taking a snapshot of etcd", ct))
+        {
+            return BareMetalOutcome.Refused(OneAtATime);
+        }
+
+        try
+        {
+            string? why = await SnapshotAsync(tenantId, access, view, reason, ct);
+
+            return why is null
+                ? BareMetalOutcome.Done("A snapshot of etcd was taken and stored.", clusterId)
+                : BareMetalOutcome.Refused(why, clusterId);
+        }
+        finally
+        {
+            await records.ReleaseChangeAsync(access.Cluster.Id, ct);
+        }
+    }
+
+    /// <summary>
+    /// Have a healthy control plane write a copy of etcd, fetch it, seal it with the cluster's
+    /// snapshot key and store it on the cluster's storage link. Returns null when the copy is
+    /// safely stored, and otherwise why it is not. It never throws for a snapshot that could
+    /// not be taken: the caller decides what that means.
+    /// </summary>
+    private async Task<string?> SnapshotAsync(Guid tenantId, Access access, ControlPlaneView view, string reason, CancellationToken ct)
+    {
+        BareMetalCluster cluster = access.Cluster;
+
+        if (cluster.SnapshotStorageLinkId is null)
+        {
+            return "This cluster has nowhere to keep snapshots of etcd. Choose a storage link for them first; it must be storage this cluster does not serve itself.";
+        }
+
+        EtcdMember? healthy = view.Members.FirstOrDefault(m => m.IsHealthy && !m.IsLearner && cluster.Machines.Any(machine => machine.Address == m.Address));
+
+        if (healthy is null)
+        {
+            return "No control plane is healthy enough to take a snapshot from.";
+        }
+
+        SshMachine source = access.To(cluster.Machines.First(m => m.Address == healthy.Address));
+        string directory = NewWorkDirectory();
+
+        try
+        {
+            ShellAnswer taken = await shell.RunAsync(source, KubeadmScripts.Snapshot(), Slow, ct);
+
+            if (!taken.Succeeded)
+            {
+                return $"The snapshot could not be taken from {healthy.Address}: {Brief(taken.Said)}";
+            }
+
+            // The copy holds every Secret of the cluster in plain form. It comes to a folder
+            // only EntKube can read, and is removed from the machine whether or not it arrived.
+
+            string plainFile = Path.Combine(directory, "etcd.snapshot");
+            ShellAnswer fetched = await shell.DownloadAsync(source, KubeadmScripts.TransferredSnapshot, plainFile, ct);
+            await shell.RunAsync(source, KubeadmScripts.CloseTransfer(), Quick, ct);
+
+            if (!fetched.Succeeded || !File.Exists(plainFile))
+            {
+                return $"The snapshot could not be fetched from {healthy.Address}: {Brief(fetched.Said)}";
+            }
+
+            return await keeper.StoreAsync(tenantId, cluster, plainFile, directory, reason, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Taking a snapshot of kubeadm cluster {ClusterId} failed", cluster.ClusterId);
+            return $"The snapshot could not be stored: {ex.Message}";
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    // ──────── Rebuilding from a snapshot ────────
+
+    /// <summary>
+    /// The control plane is lost: too few of its machines are left for etcd to agree on
+    /// anything, or none at all. The operator picks a snapshot and a machine, and we rebuild
+    /// the control plane on that machine from the snapshot, as the same cluster: the workers
+    /// and every kubeconfig keep working.
+    ///
+    /// Everything written to the cluster after the snapshot is gone afterwards, so this is
+    /// refused while etcd still works. And everything that can be checked is checked before
+    /// any machine is wiped: once the survivors are wiped there is nothing to go back to.
+    /// </summary>
+    public async Task<BareMetalOutcome> RestoreAsync(
+        Guid tenantId, Guid clusterId, Guid snapshotId, string address, string? fingerprint, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return BareMetalOutcome.Refused(NotFound);
+        }
+
+        BareMetalCluster cluster = access.Cluster;
+        EtcdSnapshot? snapshot;
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            snapshot = await db.EtcdSnapshots.AsNoTracking().FirstOrDefaultAsync(s => s.Id == snapshotId && s.BareMetalClusterId == cluster.Id, ct);
+        }
+
+        if (snapshot is null)
+        {
+            return BareMetalOutcome.Refused("That is not a snapshot of this cluster.");
+        }
+
+        address = address.Trim();
+
+        if (!KubeadmScripts.IsAddress(address))
+        {
+            return BareMetalOutcome.Refused(AddressMustBeAnAddress);
+        }
+
+        string? identity = await vault.GetClusterSecretValueAsync(tenantId, clusterId, IdentityName, ct);
+
+        if (identity is null)
+        {
+            return BareMetalOutcome.Refused("This cluster's certificate authorities are not in the vault, so its control plane cannot be rebuilt as the same cluster.");
+        }
+
+        List<BareMetalMachine> controlPlanes = cluster.Machines.Where(m => m.Role == BareMetalMachineRole.ControlPlane).ToList();
+        BareMetalMachine? itsOwn = controlPlanes.FirstOrDefault(m => m.Address == address);
+
+        // Is the control plane really lost? If a majority still answers, etcd works, and the
+        // right repair is to remove the dead member and add a new one.
+
+        ControlPlaneView view = await ObserveAsync(access, ct);
+        List<EtcdMember> voters = view.Members.Where(m => !m.IsLearner).ToList();
+        bool etcdWorks = view.Problem is null && voters.Count(m => m.IsHealthy) >= ControlPlaneRules.Majority(voters.Count);
+
+        if (etcdWorks)
+        {
+            return BareMetalOutcome.Refused(
+                "This cluster's etcd is still working, so there is nothing to restore. A restore would throw away everything written since the snapshot. Remove the control plane that is not answering and add a new one instead.");
+        }
+
+        // The machine the control plane is rebuilt on must answer. One of the cluster's own is
+        // wiped by us in a moment; any other must be a machine that is not in a cluster.
+
+        SshMachine target = itsOwn is null ? access.To(address, fingerprint) : access.To(itsOwn);
+        (KubeadmMachineFacts? facts, string? shown, string? unusable) = await LookAtAsync(target, controlPlane: true, ct, mayBeInACluster: itsOwn is not null);
+
+        if (unusable is not null)
+        {
+            return BareMetalOutcome.Refused(unusable);
+        }
+
+        target = target with { Fingerprint = shown };
+
+        if (!await records.TryClaimChangeAsync(cluster.Id, $"restoring from the snapshot of {snapshot.TakenAt:yyyy-MM-dd HH:mm} UTC", ct))
+        {
+            return BareMetalOutcome.Refused(OneAtATime);
+        }
+
+        string directory = NewWorkDirectory();
+        Guid? rebuiltMachineId = null;
+
+        try
+        {
+            // Fetch the snapshot and open it with the cluster's key. A file that is missing,
+            // damaged or sealed with another key stops the restore here, while every machine
+            // is still as it was.
+
+            string plainFile = Path.Combine(directory, "etcd.snapshot");
+            string? unopened = await keeper.OpenAsync(tenantId, cluster, snapshot, directory, plainFile, ct);
+
+            if (unopened is not null)
+            {
+                return BareMetalOutcome.Refused(unopened);
+            }
+
+            // From here on machines are changed. Every control plane we know of is wiped: one
+            // that survived still remembers the old membership, and a restored etcd must not
+            // meet it. A machine that does not answer is noted.
+
+            List<string> silent = [];
+
+            foreach (BareMetalMachine machine in controlPlanes)
+            {
+                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+
+                if (!wiped.Succeeded)
+                {
+                    silent.Add(machine.Address);
+                }
+
+                await records.ForgetMachineAsync(machine.Id, ct);
+            }
+
+            rebuiltMachineId = await records.RememberMachineAsync(cluster.Id, address, BareMetalMachineRole.ControlPlane, shown, ct);
+            await records.PinMachineAsync(rebuiltMachineId.Value, shown ?? "", facts!.Hostname, ct);
+
+            // Prepare the machine, carry the snapshot to it, and rebuild: etcd from the
+            // snapshot as a cluster of one, and a control plane on top of it.
+
+            await MustAsync(target, KubeadmScripts.Prepare(cluster.KubernetesVersion, MirrorsOf(cluster)), VerySlow, "be prepared for Kubernetes", ct);
+            await MustAsync(target, KubeadmScripts.OpenTransfer(), Quick, "make room for the snapshot", ct);
+
+            ShellAnswer carried = await shell.UploadAsync(target, plainFile, KubeadmScripts.TransferredSnapshot, ct);
+
+            if (!carried.Succeeded)
+            {
+                throw new InvalidOperationException($"The snapshot could not be carried to {address}: {Brief(carried.Said)}");
+            }
+
+            await MustAsync(target, KubeadmScripts.Rebuild(access.Shape, address, access.EncryptionKey, identity), Slow, "rebuild the control plane from the snapshot", ct);
+            await StoreKubeconfigAsync(tenantId, clusterId, target, cluster.Endpoint, ct);
+            await records.SetMachineAsync(rebuiltMachineId.Value, BareMetalMachineState.Member, error: null, ct);
+
+            // Say plainly what the cluster is now, and what is left for the operator.
+
+            List<string> former = controlPlanes.Where(m => m.Address != address).Select(m => m.Address).ToList();
+            string lost = former.Count == 0 ? "" : $" The former control planes ({string.Join(", ", former)}) are no longer part of it; their nodes are still listed in Kubernetes until they are deleted there.";
+            string unreachable = silent.Count == 0 ? "" : $" Not wiped, because they did not answer: {string.Join(", ", silent)}. Do not start them again without reinstalling them.";
+
+            return BareMetalOutcome.Done(
+                $"The control plane was rebuilt on {address} from the snapshot of {snapshot.TakenAt:yyyy-MM-dd HH:mm} UTC. Everything written after that moment is gone.{lost}{unreachable} The cluster now has one control plane; add the others.",
+                clusterId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Restoring kubeadm cluster {ClusterId} failed", clusterId);
+
+            if (rebuiltMachineId is not null)
+            {
+                await records.SetMachineAsync(rebuiltMachineId.Value, BareMetalMachineState.Failed, ex.Message, ct);
+            }
+
+            return BareMetalOutcome.Refused($"The restore did not finish: {ex.Message} The snapshot is unchanged and the restore can be started again.", clusterId);
+        }
+        finally
+        {
+            TryDelete(directory);
+            await records.ReleaseChangeAsync(cluster.Id, ct);
+        }
+    }
+
+    // ──────── Looking at the control plane ────────
+
+    /// <summary>What the control plane looks like right now, for the page that shows it.</summary>
+    public async Task<ControlPlaneView> ObserveControlPlaneAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        return access is null
+            ? new ControlPlaneView([], NotFound)
+            : await ObserveAsync(access, ct);
+    }
+
+    /// <summary>
+    /// Ask the control planes, one after the other, who holds a seat in etcd and which of them
+    /// answer. The first that can say is believed; one machine sees the whole of etcd.
+    /// </summary>
+    private async Task<ControlPlaneView> ObserveAsync(Access access, CancellationToken ct)
+    {
+        foreach (SshMachine controlPlane in access.ControlPlanes())
+        {
+            ShellAnswer answer = await shell.RunAsync(controlPlane, KubeadmScripts.EtcdView(), Quick, ct);
+            IReadOnlyList<EtcdMember> members = KubeadmScripts.ReadEtcd(answer.Output);
+
+            if (members.Count > 0)
+            {
+                return new ControlPlaneView(members, null);
+            }
+        }
+
+        return new ControlPlaneView([],
+            "None of this cluster's control planes answered, so EntKube cannot see its etcd. If the machines are down for good, the cluster has to be restored from a snapshot.");
+    }
+
+    private async Task WaitUntilVotingAsync(Access access, string address, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ControlPlaneView view = await ObserveAsync(access, ct);
+
+            if (view.Members.Any(m => m.Address == address && !m.IsLearner))
+            {
+                return;
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{address} joined but has not taken its seat in etcd. It keeps trying; look again in a few minutes before changing anything else.");
+    }
+
+    private async Task WaitUntilSeatIsGoneAsync(Access access, string address, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ControlPlaneView view = await ObserveAsync(access, ct);
+
+            if (view.Problem is null && view.Members.All(m => m.Address != address))
+            {
+                return;
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{address} was removed from etcd but is still listed there. It has not been wiped. Check the control plane again before changing anything else.");
+    }
+
+    // ──────── Reaching the machines ────────
+
+    /// <summary>
+    /// Everything needed to work on one cluster's machines for the length of one request: what
+    /// EntKube remembers about the cluster, and the keys from the vault. Held in memory only.
+    /// </summary>
+    private sealed record Access(BareMetalCluster Cluster, KubeadmShape Shape, string SshKey, string EncryptionKey)
+    {
+        /// <summary>One of the cluster's own machines, which must show the host key that was pinned for it.</summary>
+        public SshMachine To(BareMetalMachine machine) => To(machine.Address, machine.Fingerprint);
+
+        public SshMachine To(string address, string? fingerprint) =>
+            new SshMachine(address, Cluster.SshPort, Cluster.SshUser ?? "root", SshKey, string.IsNullOrWhiteSpace(fingerprint) ? null : fingerprint.Trim());
+
+        /// <summary>The control planes that are members, in a steady order.</summary>
+        public IEnumerable<SshMachine> ControlPlanes() =>
+            Cluster.Machines
+                .Where(m => m.Role == BareMetalMachineRole.ControlPlane && m.State == BareMetalMachineState.Member)
+                .OrderBy(m => m.AddedAt).ThenBy(m => m.Address)
+                .Select(machine => To(machine));
+    }
+
+    /// <summary>Load the cluster and its keys, or null when it is not this tenant's kubeadm cluster.</summary>
+    private async Task<Access?> OpenAsync(Guid tenantId, Guid clusterId, CancellationToken ct)
+    {
+        BareMetalCluster? cluster;
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            cluster = await db.BareMetalClusters
+                .AsNoTracking()
+                .Include(b => b.Machines)
+                .Include(b => b.Cluster)
+                .FirstOrDefaultAsync(b => b.ClusterId == clusterId && b.TenantId == tenantId && b.Base == BareMetalBase.Kubeadm, ct);
+        }
+
+        if (cluster is null)
+        {
+            return null;
+        }
+
+        string sshKey = await vault.GetClusterSecretValueAsync(tenantId, clusterId, SshKeyName, ct)
+            ?? throw new InvalidOperationException("This cluster's SSH key is not in the vault, so EntKube cannot reach its machines.");
+
+        string encryptionKey = await vault.GetClusterSecretValueAsync(tenantId, clusterId, EncryptionKeyName, ct)
+            ?? throw new InvalidOperationException("This cluster's encryption key is not in the vault, so no control plane can be configured for it.");
+
+        return new Access(cluster, ShapeOf(cluster.Cluster.Name, cluster.Endpoint, cluster.KubernetesVersion, cluster.WorkloadsOnControlPlanes), sshKey, encryptionKey);
+    }
+
+    /// <summary>
+    /// Sign in to a machine and ask what it is. Returns what it said and the host key it
+    /// showed, or the reason it cannot be used. Nothing is changed on the machine.
+    /// </summary>
+    private async Task<(KubeadmMachineFacts? Facts, string? Fingerprint, string? Unusable)> LookAtAsync(
+        SshMachine machine, bool controlPlane, CancellationToken ct, bool mayBeInACluster = false)
+    {
+        ShellAnswer answer = await shell.RunAsync(machine, KubeadmScripts.Probe(machine.Address), Quick, ct);
+
+        if (!answer.Succeeded)
+        {
+            return (null, answer.Fingerprint,
+                $"EntKube could not work on the machine at {machine.Address}: {Brief(answer.Said)} Check that it accepts SSH on port {machine.Port} for {machine.User} with the key you gave, and that {machine.User} can become root without a password.");
+        }
+
+        KubeadmMachineFacts facts = KubeadmScripts.ReadProbe(answer.Output);
+
+        if (mayBeInACluster)
+        {
+            facts = facts with { InACluster = false };
+        }
+
+        return (facts, answer.Fingerprint, KubeadmScripts.WhyUnusable(facts, machine.Address, controlPlane));
+    }
+
+    private async Task<ShellAnswer> MustAsync(SshMachine machine, string script, TimeSpan timeout, string what, CancellationToken ct)
+    {
+        ShellAnswer answer = await shell.RunAsync(machine, script, timeout, ct);
+
+        if (!answer.Succeeded)
+        {
+            throw new InvalidOperationException($"{machine.Address} could not {what}: {Brief(answer.Said)}");
+        }
+
+        return answer;
+    }
+
+    /// <summary>Fetch the administrator's kubeconfig from a control plane and keep it in the vault.</summary>
+    private async Task StoreKubeconfigAsync(Guid tenantId, Guid clusterId, SshMachine controlPlane, string endpoint, CancellationToken ct)
+    {
+        ShellAnswer kubeconfig = await MustAsync(controlPlane, KubeadmScripts.ReadKubeconfig(), Quick, "hand over the kubeconfig", ct);
+
+        (bool stored, string? storeError, _) = await vault.SetClusterKubeconfigAsync(
+            tenantId, clusterId,
+            new KubeconfigBundle { ConfigYaml = kubeconfig.Output, ApiServerUrl = endpoint, ContextName = null },
+            updatedBy: "bare-metal", ct);
+
+        if (!stored)
+        {
+            throw new InvalidOperationException(storeError ?? "The kubeconfig could not be stored in the vault.");
+        }
+    }
+
+    // ──────── Small things ────────
+
+    private const string NotFound = "Bare-metal cluster not found.";
+
+    private const string AddressMustBeAnAddress = "Give the machine's IP address, not its name: it is the address its kubelet and etcd announce to the others.";
+
+    private const string WithoutSnapshotHint = " Nothing was changed. You can choose to go on without a snapshot.";
+
+    private static readonly string OneAtATime = ControlPlaneRules.MayAdd([], 1, anotherChangeIsRunning: true).Reason;
+
+    private static KubeadmShape ShapeOf(string name, string endpoint, string version, bool workloadsOnControlPlanes)
+    {
+        Uri api = new Uri(endpoint);
+        return new KubeadmShape(name, $"{api.Host}:{api.Port}", version, workloadsOnControlPlanes);
+    }
+
+    private static string? HostOf(string endpoint) =>
+        Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? api) ? api.Host : null;
+
+    private static string[] MirrorsOf(BareMetalCluster cluster) =>
+        (cluster.RegistryMirrors ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>The end of what a machine said: that is where kubeadm and apt put the reason.</summary>
+    private static string Brief(string said)
+    {
+        string trimmed = said.Trim();
+        return trimmed.Length <= 1200 ? trimmed : "…" + trimmed[^1200..];
+    }
+
+    private static string? WhatIsWrongWith(NewKubeadmCluster request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name) || !KubeadmScripts.IsClusterName(request.Name))
+        {
+            return "The cluster needs a name of lower-case letters, digits and dashes.";
+        }
+
+        if (!ControlPlaneRules.IsSupportedSize(request.ControlPlanes))
+        {
+            return "A control plane is one, three or five machines. An even number adds a machine that can fail without adding a failure the cluster can survive.";
+        }
+
+        bool endpointIsUsable = Uri.TryCreate(request.Endpoint, UriKind.Absolute, out Uri? endpoint)
+            && endpoint.Scheme == Uri.UriSchemeHttps
+            && KubeadmScripts.IsApiAddress($"{endpoint.Host}:{endpoint.Port}");
+
+        if (!endpointIsUsable)
+        {
+            return "The API address must look like https://10.0.0.10:6443. It should be an address that outlives any single machine.";
+        }
+
+        if (!KubeadmScripts.IsVersion(request.KubernetesVersion))
+        {
+            return "The Kubernetes version must be written in full, like 1.37.3.";
+        }
+
+        if (!KubeadmScripts.IsAddress(request.FirstMachineAddress))
+        {
+            return AddressMustBeAnAddress;
+        }
+
+        if (string.IsNullOrWhiteSpace(request.SshUser) || request.SshUser.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')))
+        {
+            return "Give the user EntKube signs in to the machines as, for example ubuntu.";
+        }
+
+        if (request.SshPort is < 1 or > 65535)
+        {
+            return "The SSH port must be between 1 and 65535.";
+        }
+
+        if (!request.SshPrivateKey.Contains("PRIVATE KEY", StringComparison.Ordinal))
+        {
+            return "Paste the SSH private key EntKube signs in with, the whole file including its first and last line. It is kept in the vault.";
+        }
+
+        string? badMirror = request.RegistryMirrors.FirstOrDefault(m => !KubeadmScripts.IsMirror(m));
+
+        if (badMirror is not null)
+        {
+            return $"The registry mirror “{badMirror}” must be written as registry=address, for example docker.io=https://cache.example.com/docker.io.";
+        }
+
+        return null;
+    }
+
+    private static string NewWorkDirectory() =>
+        SecretFile.CreateDirectory(Path.Combine(Path.GetTempPath(), $"entkube-kubeadm-{Guid.NewGuid():N}"));
+
+    private void TryDelete(string directory)
+    {
+        try
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not remove the kubeadm work folder {Directory}", directory);
+        }
+    }
+}

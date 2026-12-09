@@ -1346,6 +1346,10 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<string>("InstallImage")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
                     b.Property<int>("IntendedControlPlanes")
                         .HasColumnType("int");
 
@@ -1361,8 +1365,18 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("SshPort")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SshUser")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("WorkloadsOnControlPlanes")
+                        .HasColumnType("bit");
 
                     b.HasKey("Id");
 

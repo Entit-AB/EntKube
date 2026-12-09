@@ -34,7 +34,7 @@ public static class SnapshotRetention
 /// </summary>
 public class EtcdSnapshotSchedule(
     IDbContextFactory<FleetDbContext> dbFactory,
-    TalosClusterService clusters,
+    BareMetalClusters clusters,
     ISnapshotStore snapshots,
     ILogger<EtcdSnapshotSchedule> logger)
 {

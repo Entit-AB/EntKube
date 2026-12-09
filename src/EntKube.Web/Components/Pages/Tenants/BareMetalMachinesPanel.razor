@@ -1,7 +1,8 @@
 @using EntKube.Web.Data
 @using EntKube.Web.Services
 @using EntKube.Web.Services.BareMetal
-@inject TalosClusterService TalosClusters
+@inject BareMetalClusters Clusters
+@inject BareMetalEssentialsInstaller Essentials
 @inject StorageService Storage
 @inject ToastService Toasts
 
@@ -210,8 +211,22 @@
                 <div class="border rounded p-3">
                     <div class="fw-semibold mb-1">Add a machine</div>
                     <div class="small text-muted mb-2">
-                        Boot the machine from the Talos image first. It then waits for a configuration and shows
-                        a fingerprint on its console; enter it here and EntKube will configure only that machine.
+                        @if (cluster.Base == BareMetalBase.Kubeadm)
+                        {
+                            <span>
+                                The machine must run Ubuntu 22.04 or 24.04, or Debian 12 or 13, and accept this cluster's SSH key
+                                for @(cluster.SshUser ?? "root"), who can become root without a password. Give its own IP address.
+                                EntKube installs containerd and Kubernetes @cluster.KubernetesVersion on it. If you know the
+                                machine's SSH host key fingerprint, enter it and EntKube will sign in to only that machine.
+                            </span>
+                        }
+                        else
+                        {
+                            <span>
+                                Boot the machine from the Talos image first. It then waits for a configuration and shows
+                                a fingerprint on its console; enter it here and EntKube will configure only that machine.
+                            </span>
+                        }
                     </div>
                     <div class="row g-2 align-items-end">
                         <div class="col-md-3">
@@ -227,7 +242,7 @@
                         </div>
                         <div class="col-md-4">
                             <label class="form-label small mb-0" for="bm-fingerprint">Fingerprint (optional)</label>
-                            <input id="bm-fingerprint" class="form-control form-control-sm" placeholder="from the machine's console" @bind="newFingerprint" disabled="@busy" />
+                            <input id="bm-fingerprint" class="form-control form-control-sm" placeholder="@(cluster.Base == BareMetalBase.Kubeadm ? "SHA256:… from ssh-keygen -lf" : "from the machine's console")" @bind="newFingerprint" disabled="@busy" />
                         </div>
                         <div class="col-md-2">
                             <button class="btn btn-sm btn-primary w-100" disabled="@(busy || string.IsNullOrWhiteSpace(newAddress))" @onclick="AddMachine">
@@ -242,6 +257,87 @@
                         </label>
                     </div>
                 </div>
+            }
+
+            @if (CanManage && cluster.Machines.Count > 0)
+            {
+                @* What a cloud would have handed this cluster and a rack does not: addresses for
+                   LoadBalancer Services and somewhere to keep volumes. Installed as an ordinary
+                   blueprint run, so progress and failures show on the Bootstrap tab. *@
+                <details class="mt-3">
+                    <summary class="small fw-semibold">Load balancer, volumes and the basics</summary>
+                    <div class="small text-muted my-2">
+                        A cluster on your own machines starts without addresses for LoadBalancer Services and without
+                        anywhere to keep volumes, so an ingress gateway gets no address and a database never starts.
+                        Choose what to install; it can be run again later with another choice.
+                    </div>
+
+                    @if (!CanRunWorkloads)
+                    {
+                        <div class="alert alert-warning py-2 small">
+                            <i class="bi bi-exclamation-triangle me-1"></i>
+                            Nothing in this cluster can run workloads yet: its control planes keep ordinary pods off and it
+                            has no worker machine. Add a worker first.
+                        </div>
+                    }
+
+                    <div class="row g-2 align-items-end">
+                        <div class="col-md-5">
+                            <label class="form-label small mb-0" for="bm-lb-range">Load-balancer address range</label>
+                            <input id="bm-lb-range" class="form-control form-control-sm" placeholder="192.168.10.240-192.168.10.250"
+                                   @bind="essentialsRange" disabled="@busy" />
+                            <div class="form-text">
+                                On the machines' own network, outside its DHCP range, used by nothing else. Leave empty for no load balancer.
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small mb-0" for="bm-storage">Volumes</label>
+                            <select id="bm-storage" class="form-select form-select-sm" @bind="essentialsStorage" disabled="@busy">
+                                <option value="@BareMetalStorage.LocalVolumes">On the machine the pod runs on (local-path)</option>
+                                <option value="@BareMetalStorage.Replicated">Copied across machines (Longhorn)</option>
+                                <option value="@BareMetalStorage.None">None</option>
+                            </select>
+                            <div class="form-text">
+                                @(essentialsStorage switch
+                                {
+                                    BareMetalStorage.LocalVolumes => "Needs nothing from the machines. A volume lives on one machine and is lost with its disk.",
+                                    BareMetalStorage.Replicated => "Survives the loss of a machine. Every machine must have iSCSI.",
+                                    _ => "Nothing that claims a volume will start."
+                                })
+                            </div>
+                        </div>
+                        @if (essentialsStorage == BareMetalStorage.Replicated)
+                        {
+                            <div class="col-md-3">
+                                <label class="form-label small mb-0" for="bm-copies">Copies of each volume</label>
+                                <select id="bm-copies" class="form-select form-select-sm" @bind="essentialsCopies" disabled="@busy">
+                                    <option value="1">1</option>
+                                    <option value="2">2</option>
+                                    <option value="3">3</option>
+                                </select>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="mt-2">
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="checkbox" id="bm-ess-ingress" @bind="essentialsIngress" disabled="@busy" />
+                            <label class="form-check-label small" for="bm-ess-ingress">Ingress gateway and certificates (Traefik, cert-manager)</label>
+                        </div>
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="checkbox" id="bm-ess-monitoring" @bind="essentialsMonitoring" disabled="@busy" />
+                            <label class="form-check-label small" for="bm-ess-monitoring">Monitoring (Prometheus stack)</label>
+                        </div>
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="checkbox" id="bm-ess-selfheal" @bind="essentialsSelfHeal" disabled="@busy" />
+                            <label class="form-check-label small" for="bm-ess-selfheal">Self-healing</label>
+                        </div>
+                    </div>
+
+                    <button class="btn btn-sm btn-primary mt-2" disabled="@(busy || !CanRunWorkloads)" @onclick="InstallEssentials">
+                        <i class="bi bi-box-seam me-1"></i>Install
+                    </button>
+                </details>
             }
 
             @if (CanManage && cluster.Machines.Count > 0)
@@ -300,18 +396,33 @@
     private bool confirmRestore;
     private bool confirmDecommission;
     private bool withoutSnapshot;
+    private string essentialsRange = "";
+    private BareMetalStorage essentialsStorage = BareMetalStorage.LocalVolumes;
+    private int essentialsCopies = 3;
+    private bool essentialsIngress = true;
+    private bool essentialsMonitoring = true;
+    private bool essentialsSelfHeal = true;
+
+    /// <summary>
+    /// Whether an ordinary pod has anywhere to land: a worker that has joined, or control planes
+    /// that were set up to run workloads too.
+    /// </summary>
+    private bool CanRunWorkloads =>
+        cluster is not null
+        && (cluster.WorkloadsOnControlPlanes
+            || cluster.Machines.Any(m => m.Role == BareMetalMachineRole.Worker && m.State == BareMetalMachineState.Member));
 
     private bool CanManage => Permissions?.Allows(TenantFeature.Clusters, AccessLevel.Manage) ?? false;
 
     protected override async Task OnParametersSetAsync()
     {
-        cluster = await TalosClusters.FindAsync(TenantId, ClusterId);
+        cluster = await Clusters.FindAsync(TenantId, ClusterId);
 
         if (cluster is not null)
         {
             storageLinks = await Storage.GetStorageLinksAsync(TenantId);
             chosenStorageLinkId = cluster.SnapshotStorageLinkId ?? Guid.Empty;
-            recentSnapshots = await TalosClusters.ListSnapshotsAsync(TenantId, ClusterId);
+            recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
             lastSnapshot = recentSnapshots.FirstOrDefault();
         }
     }
@@ -333,7 +444,7 @@
 
         try
         {
-            await ShowAsync(await TalosClusters.DecommissionAsync(TenantId, ClusterId, withoutSnapshot), lookAtEtcd: false);
+            await ShowAsync(await Clusters.DecommissionAsync(TenantId, ClusterId, withoutSnapshot), lookAtEtcd: false);
         }
         finally
         {
@@ -359,7 +470,7 @@
         try
         {
             string? fingerprint = string.IsNullOrWhiteSpace(restoreFingerprint) ? null : restoreFingerprint.Trim();
-            await ShowAsync(await TalosClusters.RestoreAsync(TenantId, ClusterId, restoreSnapshotId, restoreAddress.Trim(), fingerprint));
+            await ShowAsync(await Clusters.RestoreAsync(TenantId, ClusterId, restoreSnapshotId, restoreAddress.Trim(), fingerprint));
         }
         finally
         {
@@ -379,7 +490,40 @@
         }
 
         Guid? chosen = chosenStorageLinkId == Guid.Empty ? null : chosenStorageLinkId;
-        await ShowAsync(await TalosClusters.SetSnapshotDestinationAsync(TenantId, ClusterId, chosen), lookAtEtcd: false);
+        await ShowAsync(await Clusters.SetSnapshotDestinationAsync(TenantId, ClusterId, chosen), lookAtEtcd: false);
+    }
+
+    /// <summary>
+    /// Install the load balancer, the volume provider and the chosen basics. This puts software
+    /// on every machine of the cluster and hands out addresses on the operator's network, so it
+    /// takes the cluster's top level.
+    /// </summary>
+    private async Task InstallEssentials()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Checking the choice and queueing the installation.";
+
+        try
+        {
+            BareMetalEssentials choice = new BareMetalEssentials(
+                AddressRange: essentialsRange,
+                Storage: essentialsStorage,
+                IngressAndTls: essentialsIngress,
+                Observability: essentialsMonitoring,
+                SelfHealing: essentialsSelfHeal,
+                VolumeCopies: essentialsCopies);
+
+            await ShowAsync(await Essentials.InstallAsync(TenantId, ClusterId, choice, "machines-panel"), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 
     /// <summary>
@@ -398,7 +542,7 @@
 
         try
         {
-            await ShowAsync(await TalosClusters.TakeSnapshotAsync(TenantId, ClusterId), lookAtEtcd: false);
+            await ShowAsync(await Clusters.TakeSnapshotAsync(TenantId, ClusterId), lookAtEtcd: false);
         }
         finally
         {
@@ -424,7 +568,7 @@
 
         try
         {
-            view = await TalosClusters.ObserveControlPlaneAsync(TenantId, ClusterId);
+            view = await Clusters.ObserveControlPlaneAsync(TenantId, ClusterId);
         }
         finally
         {
@@ -449,7 +593,7 @@
         try
         {
             string? fingerprint = string.IsNullOrWhiteSpace(newFingerprint) ? null : newFingerprint.Trim();
-            BareMetalOutcome outcome = await TalosClusters.AddMachineAsync(TenantId, ClusterId, newAddress.Trim(), newRole, fingerprint, withoutSnapshot);
+            BareMetalOutcome outcome = await Clusters.AddMachineAsync(TenantId, ClusterId, newAddress.Trim(), newRole, fingerprint, withoutSnapshot);
 
             await ShowAsync(outcome);
 
@@ -482,7 +626,7 @@
 
         try
         {
-            await ShowAsync(await TalosClusters.RemoveMachineAsync(TenantId, ClusterId, machineId, withoutSnapshot));
+            await ShowAsync(await Clusters.RemoveMachineAsync(TenantId, ClusterId, machineId, withoutSnapshot));
         }
         finally
         {
@@ -503,13 +647,13 @@
 
         // Whatever happened, show the machines as they are now, and how etcd took it.
 
-        cluster = await TalosClusters.FindAsync(TenantId, ClusterId);
-        recentSnapshots = await TalosClusters.ListSnapshotsAsync(TenantId, ClusterId);
+        cluster = await Clusters.FindAsync(TenantId, ClusterId);
+        recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
         lastSnapshot = recentSnapshots.FirstOrDefault();
 
         if (lookAtEtcd)
         {
-            view = await TalosClusters.ObserveControlPlaneAsync(TenantId, ClusterId);
+            view = await Clusters.ObserveControlPlaneAsync(TenantId, ClusterId);
         }
     }
 }
