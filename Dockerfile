@@ -85,12 +85,13 @@ RUN ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
     rm -rf /tmp/helm.tar.gz "/tmp/linux-${ARCH}" && \
     helm version
 
-# clusterctl — Cluster API CLI, architecture-aware. Resolves the latest release tag so
-# the download URL always points at a real asset (override with --build-arg CLUSTERCTL_VERSION).
-ARG CLUSTERCTL_VERSION=
+# clusterctl — Cluster API CLI, architecture-aware. Pinned, not looked up: asking GitHub's
+# public API for the newest release while the image builds is rate limited per runner address
+# (a 403 failed build 436), and it let the tool change under an unchanged commit. Raise the
+# version here on purpose (override with --build-arg CLUSTERCTL_VERSION).
+ARG CLUSTERCTL_VERSION=v1.15.0
 RUN ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
-    VERSION="${CLUSTERCTL_VERSION:-$(curl -fsSL https://api.github.com/repos/kubernetes-sigs/cluster-api/releases/latest | grep -oP '"tag_name":\s*"\K[^"]+')}" && \
-    curl -fsSL "https://github.com/kubernetes-sigs/cluster-api/releases/download/${VERSION}/clusterctl-linux-${ARCH}" \
+    curl -fsSL "https://github.com/kubernetes-sigs/cluster-api/releases/download/${CLUSTERCTL_VERSION}/clusterctl-linux-${ARCH}" \
          -o /usr/local/bin/clusterctl && \
     chmod +x /usr/local/bin/clusterctl && \
     clusterctl version
