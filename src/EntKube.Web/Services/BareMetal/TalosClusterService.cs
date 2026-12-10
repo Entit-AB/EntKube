@@ -240,7 +240,16 @@ public class TalosClusterService(
 
             (bool stored, string? storeError, _) = await vault.SetClusterKubeconfigAsync(
                 tenantId, clusterId,
-                new KubeconfigBundle { ConfigYaml = kubeconfig, ApiServerUrl = request.Endpoint, ContextName = null },
+                new KubeconfigBundle
+                {
+                    ConfigYaml = kubeconfig,
+                    ApiServerUrl = request.Endpoint,
+                    ContextName = null,
+
+                    // The certificate inside lasts a year. Written down, so that the advisor's
+                    // warning about credentials that run out covers this one too.
+                    ExpiresAt = CertificateWatch.KubeconfigRunsOut(kubeconfig),
+                },
                 updatedBy: "bare-metal", ct);
 
             if (!stored)
@@ -981,6 +990,156 @@ public class TalosClusterService(
 
         return new ControlPlaneView([],
             "None of this cluster's control planes answered, so EntKube cannot see its etcd. If the machines are down for good, the cluster has to be restored from a snapshot.");
+    }
+
+    // ──────── EntKube's own kubeconfig ────────
+
+    /// <summary>
+    /// Read when the kubeconfig EntKube holds for this cluster runs out, and write that day
+    /// down on the cluster. No machine is asked: the day is inside the kubeconfig itself.
+    ///
+    /// Returns that day. Null when there is no day to go by: the cluster is not ours, it has
+    /// no kubeconfig yet, or somebody replaced the kubeconfig with one that carries no
+    /// certificate. Then nothing is written down either.
+    /// </summary>
+    public async Task<DateTime?> LookAtKubeconfigAsync(Guid tenantId, Guid clusterId, DateTime now, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null || cluster.Base != BareMetalBase.Talos)
+        {
+            return null;
+        }
+
+        DateTime? runsOut = await OurKubeconfigRunsOutAsync(tenantId, cluster, ct);
+
+        if (runsOut is not null)
+        {
+            await records.SetCertificatesAsync(cluster.Id, runsOut.Value, now, ct);
+        }
+
+        return runsOut;
+    }
+
+    /// <summary>
+    /// Fetch a new kubeconfig for EntKube itself and put it in the vault in place of the old one.
+    ///
+    /// Talos hands out a kubeconfig with a certificate that lasts a year, and makes a new
+    /// certificate every time it is asked. EntKube asked once, the day the cluster was made.
+    /// A year later that kubeconfig stops working and EntKube can no longer see or change
+    /// anything in the cluster, although the cluster itself runs on. So it is fetched again
+    /// long before, by the schedule, or whenever an operator asks.
+    ///
+    /// Nothing changes on any machine and nothing is restarted. EntKube's way to the machines
+    /// themselves does not run out: it is made anew from the cluster's secrets each time.
+    ///
+    /// The kubeconfig EntKube holds is replaced only by one that runs out later. A control
+    /// plane that does not answer, or hands out something else, is named and the next is asked.
+    /// </summary>
+    public async Task<BareMetalOutcome> RenewKubeconfigAsync(Guid tenantId, Guid clusterId, DateTime now, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null || cluster.Base != BareMetalBase.Talos)
+        {
+            return BareMetalOutcome.Refused("Bare-metal cluster not found.");
+        }
+
+        List<string> controlPlanes = cluster.Machines
+            .Where(m => m.Role == BareMetalMachineRole.ControlPlane && m.State == BareMetalMachineState.Member)
+            .Select(m => m.Address)
+            .ToList();
+
+        try
+        {
+            DateTime? ours = await OurKubeconfigRunsOutAsync(tenantId, cluster, ct);
+
+            return await WithConfigurationAsync(tenantId, clusterId, async files =>
+            {
+                List<string> notFrom = [];
+
+                foreach (string address in controlPlanes)
+                {
+                    // Any control plane can make the certificate. A machine that does not
+                    // answer is named and passed by.
+
+                    string kubeconfigFile = Path.Combine(files.Directory, "kubeconfig");
+                    TalosCommandResult fetched = await talosctl(TalosCommands.FetchKubeconfig(files.TalosConfig, address, kubeconfigFile), Quick, ct);
+
+                    if (!fetched.Succeeded)
+                    {
+                        notFrom.Add($"{address} ({fetched.Said})");
+                        continue;
+                    }
+
+                    string kubeconfig = await File.ReadAllTextAsync(kubeconfigFile, ct);
+                    DateTime? runsOut = CertificateWatch.KubeconfigRunsOut(kubeconfig);
+
+                    // A working kubeconfig is not given up for one that is no better. A
+                    // machine whose clock is wrong makes certificates with the wrong dates.
+
+                    if (runsOut is null)
+                    {
+                        notFrom.Add($"{address} (what it handed out carries no certificate EntKube can read)");
+                        continue;
+                    }
+
+                    if (ours is not null && runsOut.Value <= ours.Value)
+                    {
+                        notFrom.Add($"{address} (what it handed out runs out on {runsOut.Value:yyyy-MM-dd}, no later than the one EntKube holds; check the machine's clock)");
+                        continue;
+                    }
+
+                    (bool stored, string? storeError, _) = await vault.SetClusterKubeconfigAsync(
+                        tenantId, clusterId,
+                        new KubeconfigBundle { ConfigYaml = kubeconfig, ApiServerUrl = cluster.Endpoint, ContextName = null, ExpiresAt = runsOut },
+                        updatedBy: "bare-metal", ct);
+
+                    if (!stored)
+                    {
+                        throw new InvalidOperationException(storeError ?? "The kubeconfig could not be stored in the vault.");
+                    }
+
+                    await records.SetCertificatesAsync(cluster.Id, runsOut.Value, now, ct);
+
+                    return BareMetalOutcome.Done(
+                        $"EntKube fetched a new kubeconfig for itself from {address}. It runs out on {runsOut.Value:yyyy-MM-dd}. A copy you downloaded earlier stops working when its own year is up.",
+                        clusterId);
+                }
+
+                string asked = notFrom.Count == 0 ? "This cluster has no control plane to ask." : $"Asked: {string.Join("; ", notFrom)}.";
+
+                return BareMetalOutcome.Refused($"EntKube's kubeconfig was not renewed, and the one it holds is kept. {asked}", clusterId);
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Renewing EntKube's kubeconfig for Talos cluster {ClusterId} failed", clusterId);
+            return BareMetalOutcome.Refused($"EntKube's kubeconfig was not renewed, and the one it holds is kept: {ex.Message}", clusterId);
+        }
+    }
+
+    /// <summary>When the certificate in the kubeconfig EntKube holds for this cluster runs out, if it carries one.</summary>
+    private async Task<DateTime?> OurKubeconfigRunsOutAsync(Guid tenantId, BareMetalCluster cluster, CancellationToken ct)
+    {
+        Guid? secretId;
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            secretId = await db.BareMetalClusters
+                .Where(b => b.Id == cluster.Id && b.TenantId == tenantId)
+                .Select(b => b.Cluster.KubeconfigSecretId)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        if (secretId is null)
+        {
+            return null;
+        }
+
+        KubeconfigBundle? ours = await vault.GetKubeconfigBundleByIdAsync(tenantId, secretId.Value, ct);
+
+        return CertificateWatch.KubeconfigRunsOut(ours?.ConfigYaml);
     }
 
     // ──────── Waiting ────────

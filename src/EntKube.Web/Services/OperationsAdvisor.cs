@@ -723,10 +723,12 @@ public class OperationsAdvisorService(
     }
 
     /// <summary>
-    /// The certificates of kubeadm clusters EntKube built. It renews them by itself with sixty
-    /// days to spare, so a cluster shows up here only when that has not worked for a month:
-    /// its machines cannot be reached, or one of them refuses. Then a person has to look,
-    /// and the day the cluster's API stops is the deadline.
+    /// What runs out after a year on the clusters EntKube built: a kubeadm cluster's
+    /// control-plane certificates, and the kubeconfig EntKube holds for a Talos cluster.
+    /// EntKube renews both by itself with sixty days to spare, so a cluster shows up here only
+    /// when that has not worked for a month: its machines cannot be reached, or one of them
+    /// refuses. Then a person has to look. For kubeadm the deadline is the day the cluster's
+    /// API stops; for Talos it is the day EntKube loses its way in, while the cluster runs on.
     /// </summary>
     private async Task<List<OperationsFinding>> BuildControlPlaneCertificateFindingsAsync(
         Guid tenantId, DateTime now, CancellationToken ct)
@@ -744,6 +746,10 @@ public class OperationsAdvisorService(
         {
             DateTime runsOut = EntKube.Web.Services.BareMetal.CertificateWatch.RunsOut(b);
             bool ranOut = runsOut <= now;
+            bool kubeadm = b.Base == BareMetalBase.Kubeadm;
+            string what = kubeadm ? "The control-plane certificates of" : "EntKube's kubeconfig for";
+            string verb = kubeadm ? "run" : "runs";
+            string has = kubeadm ? "have" : "has";
 
             result.Add(new OperationsFinding
             {
@@ -752,13 +758,17 @@ public class OperationsAdvisorService(
                 Severity = ranOut || runsOut - now <= TimeSpan.FromDays(7) ? AdvisorSeverity.Critical : AdvisorSeverity.Warning,
                 Horizon = HorizonFor(runsOut, now, alreadyBreached: ranOut),
                 Title = ranOut
-                    ? $"The control-plane certificates of cluster “{b.Cluster.Name}” have run out"
-                    : $"The control-plane certificates of cluster “{b.Cluster.Name}” run out {DueText(runsOut, now)}",
-                Detail = "EntKube renews these by itself sixty days ahead and has not managed to. When they run out the control planes stop trusting each other and the cluster's API stops.",
+                    ? $"{what} cluster “{b.Cluster.Name}” {has} run out"
+                    : $"{what} cluster “{b.Cluster.Name}” {verb} out {DueText(runsOut, now)}",
+                Detail = kubeadm
+                    ? "EntKube renews these by itself sixty days ahead and has not managed to. When they run out the control planes stop trusting each other and the cluster's API stops."
+                    : "EntKube fetches a new one by itself sixty days ahead and has not managed to. When it runs out the cluster keeps running, but EntKube can no longer see or change anything in it.",
                 ScopeLabel = $"Cluster: {b.Cluster.Name}",
                 TimingText = DueText(runsOut, now),
                 DueAt = runsOut,
-                Remediation = "On the cluster's Nodes tab, under Machines, renew the certificates now. The answer names the machine that stands in the way.",
+                Remediation = kubeadm
+                    ? "On the cluster's Nodes tab, under Machines, renew the certificates now. The answer names the machine that stands in the way."
+                    : "On the cluster's Nodes tab, under Machines, renew EntKube's kubeconfig now. The answer names the control planes that were asked and what each said.",
                 LinkSection = "nodes",
                 ClusterId = b.ClusterId,
                 Source = "certificate",

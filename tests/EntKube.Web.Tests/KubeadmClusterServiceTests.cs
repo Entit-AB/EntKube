@@ -1349,20 +1349,6 @@ public class KubeadmClusterServiceTests : IDisposable
         CertificateWatch.NeedsAPerson(cluster, now).Should().BeTrue();
     }
 
-    [Fact]
-    public void CertificateWatch_SaysNothingAboutATalosCluster()
-    {
-        // Talos renews its machines' certificates itself.
-        DateTime now = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc);
-        BareMetalCluster cluster = new BareMetalCluster
-        {
-            Base = BareMetalBase.Talos, Endpoint = "https://10.0.0.10:6443", KubernetesVersion = "1.37.3",
-            CreatedAt = now.AddYears(-3),
-        };
-
-        CertificateWatch.NeedsAPerson(cluster, now).Should().BeFalse();
-    }
-
     [Theory]
     [InlineData(null)]
     [InlineData("users:\n- name: admin\n  user:\n    token: t\n")]

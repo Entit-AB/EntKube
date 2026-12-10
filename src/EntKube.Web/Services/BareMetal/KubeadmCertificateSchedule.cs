@@ -10,12 +10,15 @@ using Microsoft.EntityFrameworkCore;
 namespace EntKube.Web.Services.BareMetal;
 
 /// <summary>
-/// The few rules about a kubeadm cluster's certificates, in one place: when they are renewed,
-/// when somebody is told, and which day to go by.
+/// The few rules about what runs out after a year on a cluster EntKube built, in one place:
+/// when it is renewed, when somebody is told, and which day to go by.
 ///
 /// kubeadm gives a control plane certificates that last a year. Nothing on the machine renews
 /// them. The day they run out the control planes stop trusting each other, and the cluster's
 /// API stops with them.
+///
+/// Talos renews its machines' certificates itself. What runs out there is the kubeconfig
+/// EntKube holds: the day it does, the cluster runs on but EntKube can no longer reach it.
 /// </summary>
 public static partial class CertificateWatch
 {
@@ -33,21 +36,22 @@ public static partial class CertificateWatch
         runsOut is not null && runsOut.Value - now <= RenewBefore;
 
     /// <summary>
-    /// The day to go by for a cluster: the one EntKube last saw on the machines. For a cluster
-    /// it has never managed to look at, a year after the cluster was made, because that is
-    /// when the certificates its first control plane was born with run out.
+    /// The day to go by for a cluster: the one EntKube last saw. For a cluster it has never
+    /// managed to look at, a year after the cluster was made, because that is when the
+    /// certificates its first control plane was born with run out, and the kubeconfig that
+    /// was fetched from it that day.
     /// </summary>
     public static DateTime RunsOut(BareMetalCluster cluster) =>
         cluster.CertificatesExpireAt ?? cluster.CreatedAt.AddYears(1);
 
-    /// <summary>Should a person be told? Only about clusters whose certificates are kubeadm's.</summary>
+    /// <summary>Should a person be told? Yes when what EntKube should have renewed by itself is this close to running out.</summary>
     public static bool NeedsAPerson(BareMetalCluster cluster, DateTime now) =>
-        cluster.Base == BareMetalBase.Kubeadm && RunsOut(cluster) - now <= WarnBefore;
+        RunsOut(cluster) - now <= WarnBefore;
 
     /// <summary>
     /// When the certificate inside a kubeconfig runs out, or null when it carries none that
     /// can be read. The administrator's kubeconfig from kubeadm carries one, and it lasts a
-    /// year like the rest.
+    /// year like the rest. So does the one Talos hands out.
     /// </summary>
     public static DateTime? KubeconfigRunsOut(string? kubeconfig)
     {
@@ -82,7 +86,8 @@ public static partial class CertificateWatch
 /// From then on it looks every time it runs, until a look shows the certificates are fresh:
 /// so a renewal that could not be done at night is tried again within the hour.
 ///
-/// Talos clusters are left alone here: Talos renews its machines' certificates itself.
+/// Talos clusters are left alone here: Talos renews its machines' certificates itself, and
+/// EntKube's kubeconfig for them is renewed by <see cref="TalosKubeconfigSchedule"/>.
 /// </summary>
 public class KubeadmCertificateSchedule(
     IDbContextFactory<FleetDbContext> dbFactory,

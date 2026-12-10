@@ -59,6 +59,7 @@ public class UnattendedDeclarationTests
         "SecretExpiryNotificationService:secret-expiry-notification",
         "SupplyChainScanService:supply-chain-scan",
         "SupportMailPoller:support-mail-poller",
+        "TalosKubeconfigSchedule:talos-kubeconfig-schedule",
         "TelemetryAlertEvaluator:telemetry-alert-evaluator",
         "TicketFollowUpSweep:ticket-follow-up",
         "ErrorScanSweep:error-scan",
