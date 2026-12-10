@@ -57,10 +57,7 @@ public class BareMetalEssentialsInstaller(
         // Control planes keep them off unless the cluster was built to share them, so a cluster
         // with no worker yet would hold every pod Pending until each install timed out.
 
-        bool hasWorker = cluster.Machines.Any(
-            m => m.Role == BareMetalMachineRole.Worker && m.State == BareMetalMachineState.Member);
-
-        if (!hasWorker && !cluster.WorkloadsOnControlPlanes)
+        if (!CanRunWorkloads(cluster))
         {
             return BareMetalOutcome.Refused(
                 "Nothing in this cluster can run workloads yet: its control planes keep ordinary pods off, "
@@ -70,7 +67,8 @@ public class BareMetalEssentialsInstaller(
 
         // Replicated volumes talk iSCSI through the machine. On Talos that only exists if the
         // machines were installed from an image built with it, which EntKube cannot check from
-        // here; the stock image is known not to have it.
+        // here; the stock image is known not to have it. A cluster created with replicated
+        // volumes got such an image without the operator choosing one.
 
         if (choice.Storage == BareMetalStorage.Replicated
             && cluster.Base == BareMetalBase.Talos
@@ -86,7 +84,17 @@ public class BareMetalEssentialsInstaller(
         // On a cluster that shares its control planes, they must also answer for load-balancer
         // addresses, or with no workers nothing would.
 
-        BareMetalEssentials settled = choice with { AnnounceFromControlPlanes = cluster.WorkloadsOnControlPlanes };
+        // A Talos cluster created for replicated volumes gave every machine one directory the
+        // kubelet can see, and that is where the copies must be kept. Any other cluster keeps
+        // the driver's own default.
+
+        bool hasVolumeDirectory = cluster.Base == BareMetalBase.Talos && cluster.Volumes == BareMetalStorage.Replicated;
+
+        BareMetalEssentials settled = choice with
+        {
+            AnnounceFromControlPlanes = cluster.WorkloadsOnControlPlanes,
+            VolumeDirectory = hasVolumeDirectory ? TalosCommands.ReplicatedVolumesDirectory : choice.VolumeDirectory
+        };
 
         // The addresses the cluster already answers on. A pool that overlapped one of them
         // would have MetalLB answer for a machine, or for the API itself.
@@ -130,4 +138,71 @@ public class BareMetalEssentialsInstaller(
             $"Installing {steps.Count} components in the background. Follow them on the Bootstrap tab.",
             clusterId);
     }
+
+    /// <summary>
+    /// Install what the operator chose when the cluster was created, if it is time. Called
+    /// after a cluster is created and after each machine joins.
+    ///
+    /// It is time when something was chosen, it has not been started before, and a machine
+    /// that can run workloads has joined. Until then there is nothing to say, and null says so.
+    /// When the install could not start, the reason comes back and nothing is marked: the next
+    /// machine to join tries again.
+    /// </summary>
+    public async Task<BareMetalOutcome?> InstallPlannedAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    {
+        // First, what was planned for this cluster, and whether we have already acted on it.
+
+        BareMetalEssentials choice;
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            BareMetalCluster? cluster = await db.BareMetalClusters
+                .AsNoTracking()
+                .Include(b => b.Machines)
+                .FirstOrDefaultAsync(b => b.ClusterId == clusterId && b.TenantId == tenantId, ct);
+
+            if (cluster is null || !cluster.HasEssentialsPlanned || cluster.EssentialsStartedAt is not null)
+            {
+                return null;
+            }
+
+            // The load balancer and the volume driver are ordinary pods. Before a machine that
+            // takes ordinary pods has joined, installing them would only wait and time out.
+
+            if (!CanRunWorkloads(cluster))
+            {
+                return null;
+            }
+
+            choice = BareMetalPlan.Essentials(cluster.ServiceAddresses, cluster.Volumes, cluster.WorkloadsOnControlPlanes);
+        }
+
+        // It is time. The same checks and the same blueprint run as when an operator asks by hand.
+
+        BareMetalOutcome outcome = await InstallAsync(tenantId, clusterId, choice, "when the cluster could run workloads", ct);
+
+        if (!outcome.Succeeded)
+        {
+            return outcome;
+        }
+
+        // Started. Remember that, so the next machine to join does not start it again.
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            BareMetalCluster stored = await db.BareMetalClusters.FirstAsync(b => b.ClusterId == clusterId && b.TenantId == tenantId, ct);
+            stored.EssentialsStartedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// Can anything in this cluster run an ordinary pod? Either a worker has joined, or the
+    /// cluster was built so that its control planes take workloads too.
+    /// </summary>
+    public static bool CanRunWorkloads(BareMetalCluster cluster) =>
+        cluster.Machines.Any(m => m.State == BareMetalMachineState.Member
+            && (m.Role == BareMetalMachineRole.Worker || cluster.WorkloadsOnControlPlanes));
 }

@@ -1342,6 +1342,9 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<DateTime?>("EssentialsStartedAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("InstallDisk")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
@@ -1362,6 +1365,10 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(4000)
                         .HasColumnType("nvarchar(4000)");
 
+                    b.Property<string>("ServiceAddresses")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uniqueidentifier");
 
@@ -1374,6 +1381,11 @@ namespace EntKube.Web.Data.Migrations.SqlServer
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Volumes")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
                     b.Property<bool>("WorkloadsOnControlPlanes")
                         .HasColumnType("bit");

@@ -49,13 +49,27 @@ public static class TalosCommands
         """{"apiVersion":"v1alpha1","kind":"KubeNodeConfig","taints":{"node-role.kubernetes.io/control-plane":{"$patch":"delete"}},"labels":{"node.kubernetes.io/exclude-from-external-load-balancers":{"$patch":"delete"}}}""";
 
     /// <summary>
+    /// Gives every machine a directory for replicated volumes that the kubelet can see. On Talos
+    /// the kubelet runs in a container of its own and sees only what Talos hands it; a "user
+    /// volume" of the directory kind is a directory under <c>/var/mnt</c> that it does see.
+    ///
+    /// Written for Talos 1.14. The older way, <c>machine.kubelet.extraMounts</c>, is refused there
+    /// ("kubelet config is already set"), and the kubelet's own document has no field for mounts.
+    /// </summary>
+    public const string ReplicatedVolumesPatch =
+        """{"apiVersion":"v1alpha1","kind":"UserVolumeConfig","name":"longhorn","volumeType":"directory"}""";
+
+    /// <summary>Where that directory is on the machine. Longhorn is told to keep its copies here.</summary>
+    public const string ReplicatedVolumesDirectory = "/var/mnt/longhorn";
+
+    /// <summary>
     /// Turn a cluster's secrets into the configuration for its control planes and workers,
     /// plus the credentials EntKube itself uses to talk to the machines afterwards.
     /// </summary>
     public static IReadOnlyList<string> GenerateConfig(
         string clusterName, string endpoint, string secretsFile, string outputDirectory,
         string? kubernetesVersion, string? installDisk, IReadOnlyList<string> registryMirrors,
-        string? installImage = null, bool workloadsOnControlPlanes = false)
+        string? installImage = null, bool workloadsOnControlPlanes = false, bool replicatedVolumes = false)
     {
         List<string> arguments =
         [
@@ -99,6 +113,14 @@ public static class TalosCommands
         if (workloadsOnControlPlanes)
         {
             arguments.AddRange(["--config-patch-control-plane", ControlPlanesRunWorkloadsPatch]);
+        }
+
+        // Replicated volumes live where the workloads are, which can be any machine: the mount
+        // goes to control planes and workers alike.
+
+        if (replicatedVolumes)
+        {
+            arguments.AddRange(["--config-patch", ReplicatedVolumesPatch]);
         }
 
         // Each mirror sends pulls for one public registry through another address,

@@ -121,6 +121,9 @@ internal static class FleetModel
             entity.Property(b => b.InstallDisk).HasMaxLength(200);
             entity.Property(b => b.InstallImage).HasMaxLength(500);
             entity.Property(b => b.SshUser).HasMaxLength(100);
+            entity.Property(b => b.ServiceAddresses).HasMaxLength(100);
+            entity.Property(b => b.Volumes).HasConversion<string>().HasMaxLength(20);
+            entity.Ignore(b => b.HasEssentialsPlanned);
             entity.Property(b => b.ChangeInProgress).HasMaxLength(200);
             entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
 

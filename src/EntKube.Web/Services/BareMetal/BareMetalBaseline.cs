@@ -1,20 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using EntKube.Web.Data;
 
 namespace EntKube.Web.Services.BareMetal;
-
-/// <summary>Where a cluster on its own machines keeps its volumes.</summary>
-public enum BareMetalStorage
-{
-    /// <summary>No volume provider is installed.</summary>
-    None,
-
-    /// <summary>A directory on the machine the pod runs on (local-path-provisioner).</summary>
-    LocalVolumes,
-
-    /// <summary>Volumes copied across machines (Longhorn). The machines need iSCSI.</summary>
-    Replicated
-}
 
 /// <summary>
 /// What the operator chose to put on a new cluster that runs on their own machines.
@@ -32,6 +20,10 @@ public enum BareMetalStorage
 /// worker machines.
 /// </param>
 /// <param name="VolumeCopies">How many machines each replicated volume is kept on.</param>
+/// <param name="VolumeDirectory">
+/// Where on each machine replicated volumes are kept, when that is not the driver's own default.
+/// Talos machines have one directory the kubelet can see, and it is not the default.
+/// </param>
 public sealed record BareMetalEssentials(
     string? AddressRange,
     BareMetalStorage Storage,
@@ -39,7 +31,8 @@ public sealed record BareMetalEssentials(
     bool Observability,
     bool SelfHealing,
     bool AnnounceFromControlPlanes = false,
-    int VolumeCopies = 3)
+    int VolumeCopies = 3,
+    string? VolumeDirectory = null)
 {
     /// <summary>True when an address range was given, which is what asks for a load balancer.</summary>
     public bool WantsLoadBalancer => !string.IsNullOrWhiteSpace(AddressRange);
@@ -156,9 +149,14 @@ public static class BareMetalBaseline
 
         if (choice.Storage == BareMetalStorage.Replicated)
         {
-            steps.Add(new BaselineStep(
-                "longhorn",
-                Parameters: new Dictionary<string, string> { ["replica-count"] = choice.VolumeCopies.ToString() }));
+            Dictionary<string, string> volumes = new() { ["replica-count"] = choice.VolumeCopies.ToString() };
+
+            if (!string.IsNullOrWhiteSpace(choice.VolumeDirectory))
+            {
+                volumes["data-path"] = choice.VolumeDirectory;
+            }
+
+            steps.Add(new BaselineStep("longhorn", Parameters: volumes));
         }
 
         // From here on, the same components a cloud cluster gets.
@@ -256,4 +254,74 @@ public static class BareMetalBaseline
 
     private static IPAddress FromNumber(uint number) =>
         new([(byte)(number >> 24), (byte)(number >> 16), (byte)(number >> 8), (byte)number]);
+}
+
+/// <summary>
+/// What a new cluster on its own machines is given without the operator having to come back
+/// for it: addresses for its Services and somewhere to keep volumes.
+///
+/// A cloud provider's cluster arrives with both. Here the operator is asked once, when the
+/// cluster is created, for the one thing nobody can guess (which addresses on their network are
+/// free) and EntKube chooses the rest.
+/// </summary>
+public static class BareMetalPlan
+{
+    /// <summary>
+    /// The Talos release EntKube installs machines with. It is the release of the
+    /// <c>talosctl</c> in EntKube's own image, which is what produces the machines' configuration.
+    /// </summary>
+    public const string TalosVersion = "v1.14.7";
+
+    /// <summary>
+    /// The image factory's name for "stock Talos plus the iscsi-tools and util-linux-tools
+    /// extensions". The factory derives it from that list and gives the same answer every time,
+    /// so it is written down here and no machine has to ask.
+    /// </summary>
+    public const string ReplicatedVolumesSchematic = "613e1592b2da41ae5e265e8789429f22e121aab91cb4deb6bc3c0b6262961245";
+
+    /// <summary>
+    /// The installer image for a Talos machine that keeps replicated volumes. Stock Talos has no
+    /// iSCSI and no package manager to add it with, so it has to be in what the machine is
+    /// installed from. A site that cannot reach the factory gives its own image instead.
+    /// </summary>
+    public const string TalosImageForReplicatedVolumes =
+        "factory.talos.dev/metal-installer/" + ReplicatedVolumesSchematic + ":" + TalosVersion;
+
+    /// <summary>
+    /// The volumes EntKube suggests for a new cluster. A cluster meant to have three control
+    /// planes is meant to lose a machine and carry on, so its volumes are copied across
+    /// machines. A cluster of one keeps them on the machine: there is nowhere to copy them to.
+    /// </summary>
+    public static BareMetalStorage SuggestedVolumes(int intendedControlPlanes) =>
+        intendedControlPlanes >= 3 ? BareMetalStorage.Replicated : BareMetalStorage.LocalVolumes;
+
+    /// <summary>
+    /// What is wrong with a plan, checked before the first machine is touched. Only the
+    /// addresses can be wrong: a range nobody can read, or one that includes an address the
+    /// cluster itself is about to answer on.
+    /// </summary>
+    public static IReadOnlyList<string> Problems(string? serviceAddresses, BareMetalStorage volumes, IEnumerable<string> addressesInUse)
+    {
+        if (string.IsNullOrWhiteSpace(serviceAddresses))
+        {
+            return [];
+        }
+
+        return BareMetalBaseline.Problems(Essentials(serviceAddresses, volumes, announceFromControlPlanes: false), addressesInUse);
+    }
+
+    /// <summary>
+    /// The plan as something the installer understands: the load balancer and the volumes, and
+    /// none of the extras. Ingress, monitoring and the rest stay a choice the operator makes.
+    /// </summary>
+    public static BareMetalEssentials Essentials(
+        string? serviceAddresses, BareMetalStorage volumes, bool announceFromControlPlanes, string? volumeDirectory = null) =>
+        new BareMetalEssentials(
+            AddressRange: string.IsNullOrWhiteSpace(serviceAddresses) ? null : serviceAddresses,
+            Storage: volumes,
+            IngressAndTls: false,
+            Observability: false,
+            SelfHealing: false,
+            AnnounceFromControlPlanes: announceFromControlPlanes,
+            VolumeDirectory: volumeDirectory);
 }

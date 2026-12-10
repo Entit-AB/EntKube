@@ -43,7 +43,8 @@ public sealed class BareMetalEssentialsInstallerTests : IDisposable
     /// <summary>A cluster with one control plane, and a worker unless the test is about not having one.</summary>
     private async Task<Guid> ACluster(
         bool withWorker = true, bool workloadsOnControlPlanes = false,
-        BareMetalBase @base = BareMetalBase.Talos, string? installImage = null, Guid? owner = null)
+        BareMetalBase @base = BareMetalBase.Talos, string? installImage = null, Guid? owner = null,
+        string? serviceAddresses = null, BareMetalStorage volumes = BareMetalStorage.None)
     {
         Guid clusterId = Guid.NewGuid();
         Guid ownerId = owner ?? tenantId;
@@ -88,6 +89,7 @@ public sealed class BareMetalEssentialsInstallerTests : IDisposable
             Id = Guid.NewGuid(), TenantId = ownerId, ClusterId = clusterId, Base = @base,
             Endpoint = "https://10.0.0.10:6443", KubernetesVersion = "1.37.1",
             WorkloadsOnControlPlanes = workloadsOnControlPlanes, InstallImage = installImage,
+            ServiceAddresses = serviceAddresses, Volumes = volumes,
             Machines = machines
         });
 
@@ -266,5 +268,128 @@ public sealed class BareMetalEssentialsInstallerTests : IDisposable
 
         using ApplicationDbContext db = testDb.CreateContext();
         (await db.BootstrapRuns.CountAsync()).Should().Be(0);
+    }
+
+    // ──────── What was chosen when the cluster was created, installed without being asked ────────
+
+    private async Task<DateTime?> EssentialsStartedAt(Guid clusterId)
+    {
+        using ApplicationDbContext db = testDb.CreateContext();
+        return (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).EssentialsStartedAt;
+    }
+
+    [Fact]
+    public async Task What_was_planned_is_installed_once_the_cluster_can_run_workloads()
+    {
+        // Arrange — the operator gave addresses and chose local volumes when creating the cluster.
+        Guid clusterId = await ACluster(serviceAddresses: "10.0.0.200-10.0.0.210", volumes: BareMetalStorage.LocalVolumes);
+
+        // Act
+        BareMetalOutcome? outcome = await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        // Assert — the load balancer and the volumes, and nothing nobody asked for.
+        outcome.Should().NotBeNull();
+        outcome!.Succeeded.Should().BeTrue(outcome.Message);
+        (await QueuedSteps(clusterId)).Select(s => s.Key).Should().Equal("metallb", "metallb-address-pool", "local-path-provisioner");
+        (await EssentialsStartedAt(clusterId)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task What_was_planned_waits_while_nothing_in_the_cluster_can_run_workloads()
+    {
+        // Arrange — one control plane that keeps ordinary pods off, and no worker yet.
+        Guid clusterId = await ACluster(withWorker: false, serviceAddresses: "10.0.0.200-10.0.0.210", volumes: BareMetalStorage.LocalVolumes);
+
+        // Act
+        BareMetalOutcome? outcome = await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        // Assert — not a refusal and not a failure: it is simply not time yet.
+        outcome.Should().BeNull();
+        (await EssentialsStartedAt(clusterId)).Should().BeNull();
+
+        using ApplicationDbContext db = testDb.CreateContext();
+        (await db.BootstrapRuns.AnyAsync(r => r.ClusterId == clusterId)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task What_was_planned_is_installed_only_once()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(serviceAddresses: "10.0.0.200-10.0.0.210", volumes: BareMetalStorage.LocalVolumes);
+        await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        // Act — a second machine joins later.
+        BareMetalOutcome? again = await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        // Assert — from here on the operator changes these like any other component.
+        again.Should().BeNull();
+
+        using ApplicationDbContext db = testDb.CreateContext();
+        (await db.BootstrapRuns.CountAsync(r => r.ClusterId == clusterId)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_cluster_with_nothing_planned_is_left_alone()
+    {
+        Guid clusterId = await ACluster();
+
+        (await Build().InstallPlannedAsync(tenantId, clusterId)).Should().BeNull();
+
+        using ApplicationDbContext db = testDb.CreateContext();
+        (await db.BootstrapRuns.AnyAsync(r => r.ClusterId == clusterId)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task What_was_planned_and_could_not_start_is_tried_again_the_next_time()
+    {
+        // Arrange — the addresses now include a machine that joined after the plan was made.
+        Guid clusterId = await ACluster(serviceAddresses: "10.0.0.30-10.0.0.40", volumes: BareMetalStorage.LocalVolumes);
+
+        // Act
+        BareMetalOutcome? outcome = await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        // Assert — the operator is told why, and nothing is marked as done.
+        outcome.Should().NotBeNull();
+        outcome!.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31");
+        (await EssentialsStartedAt(clusterId)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task What_another_tenant_planned_is_not_installed_for_this_one()
+    {
+        Guid clusterId = await ACluster(owner: Guid.NewGuid(), serviceAddresses: "10.0.0.200-10.0.0.210", volumes: BareMetalStorage.LocalVolumes);
+
+        (await Build().InstallPlannedAsync(tenantId, clusterId)).Should().BeNull();
+        (await EssentialsStartedAt(clusterId)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task On_Talos_replicated_volumes_are_kept_in_the_directory_the_machines_were_given()
+    {
+        // Arrange — a Talos cluster created for replicated volumes: its machines were installed
+        // with one directory the kubelet can see.
+        Guid clusterId = await ACluster(
+            installImage: BareMetalPlan.TalosImageForReplicatedVolumes, volumes: BareMetalStorage.Replicated);
+
+        // Act
+        BareMetalOutcome? outcome = await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        // Assert
+        outcome!.Succeeded.Should().BeTrue(outcome.Message);
+        BootstrapStepRun longhorn = (await QueuedSteps(clusterId)).Single(s => s.Key == "longhorn");
+        longhorn.ResolvedParametersJson.Should().Contain(TalosCommands.ReplicatedVolumesDirectory);
+    }
+
+    [Fact]
+    public async Task On_kubeadm_replicated_volumes_keep_the_drivers_own_directory()
+    {
+        Guid clusterId = await ACluster(@base: BareMetalBase.Kubeadm, volumes: BareMetalStorage.Replicated);
+
+        BareMetalOutcome? outcome = await Build().InstallPlannedAsync(tenantId, clusterId);
+
+        outcome!.Succeeded.Should().BeTrue(outcome.Message);
+        BootstrapStepRun longhorn = (await QueuedSteps(clusterId)).Single(s => s.Key == "longhorn");
+        longhorn.ResolvedParametersJson.Should().NotContain("data-path");
     }
 }

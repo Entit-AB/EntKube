@@ -489,7 +489,61 @@ public class TalosClusterServiceTests : IDisposable
     // ──────── Snapshots on a schedule, and how long they are kept ────────
 
     private EtcdSnapshotSchedule Schedule() =>
-        new EtcdSnapshotSchedule(testDb.Factory, new BareMetalClusters(Build(), NoKubeadm()), store, NullLogger<EtcdSnapshotSchedule>.Instance);
+        new EtcdSnapshotSchedule(testDb.Factory, new BareMetalClusters(Build(), NoKubeadm(), Essentials()), store, NullLogger<EtcdSnapshotSchedule>.Instance);
+
+    private BareMetalEssentialsInstaller Essentials() =>
+        new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory));
+
+    [Fact]
+    public async Task Create_WithReplicatedVolumes_InstallsTheMachinesFromAnImageThatCanCarryThem()
+    {
+        // Arrange — the operator chose replicated volumes and said nothing about an image.
+        machines.Waiting("10.0.0.21");
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        NewTalosCluster request = Request() with { Volumes = BareMetalStorage.Replicated };
+
+        // Act
+        BareMetalOutcome outcome = await door.CreateAsync(tenantId, request);
+
+        // Assert — stock Talos has no iSCSI, so EntKube picks the image that has, and mounts the
+        // volumes' directory into the kubelet. The operator did not have to know either.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        BareMetalCluster stored = await Stored(outcome.ClusterId!.Value);
+        stored.InstallImage.Should().Be(BareMetalPlan.TalosImageForReplicatedVolumes);
+        stored.Volumes.Should().Be(BareMetalStorage.Replicated);
+
+        IReadOnlyList<string> generated = machines.Asked.First(a => a.Contains("gen") && a.Contains("config"));
+        generated.Should().ContainInOrder("--install-image", BareMetalPlan.TalosImageForReplicatedVolumes);
+        generated.Should().ContainInOrder("--config-patch", TalosCommands.ReplicatedVolumesPatch);
+    }
+
+    [Fact]
+    public async Task Create_WithReplicatedVolumes_KeepsAnImageTheOperatorChose()
+    {
+        // A closed site cannot reach the image factory and builds its own image with the same
+        // extensions. What the operator typed is what the machines are installed from.
+        machines.Waiting("10.0.0.21");
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        NewTalosCluster request = Request() with { Volumes = BareMetalStorage.Replicated, InstallImage = "registry.internal/talos/installer:v1.14.7" };
+
+        BareMetalOutcome outcome = await door.CreateAsync(tenantId, request);
+
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        (await Stored(outcome.ClusterId!.Value)).InstallImage.Should().Be("registry.internal/talos/installer:v1.14.7");
+    }
+
+    [Fact]
+    public async Task Create_WithLocalVolumes_UsesTheStockImageAndMountsNothing()
+    {
+        machines.Waiting("10.0.0.21");
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+
+        BareMetalOutcome outcome = await door.CreateAsync(tenantId, Request() with { Volumes = BareMetalStorage.LocalVolumes });
+
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        (await Stored(outcome.ClusterId!.Value)).InstallImage.Should().BeNull();
+        machines.Asked.First(a => a.Contains("gen") && a.Contains("config")).Should().NotContain("--config-patch");
+    }
 
     /// <summary>The kubeadm side of the shared door. These tests are about Talos clusters, so it is never asked.</summary>
     private KubeadmClusterService NoKubeadm() =>

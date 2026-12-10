@@ -1,3 +1,4 @@
+using EntKube.Web.Data;
 using EntKube.Web.Services;
 using EntKube.Web.Services.BareMetal;
 using FluentAssertions;
@@ -143,5 +144,92 @@ public class BareMetalBaselineTests
 
         from!.ToString().Should().Be(first);
         to!.ToString().Should().Be(last);
+    }
+
+    // ──────── What a new cluster is given without being asked twice ────────
+
+    [Theory]
+    [InlineData(1, BareMetalStorage.LocalVolumes)]
+    [InlineData(3, BareMetalStorage.Replicated)]
+    [InlineData(5, BareMetalStorage.Replicated)]
+    public void Volumes_are_suggested_from_how_many_control_planes_the_cluster_is_meant_to_have(int controlPlanes, BareMetalStorage expected)
+    {
+        // One control plane is a small cluster: a volume copied to machines it does not have is
+        // weight for nothing. Three is a cluster meant to lose a machine and carry on, and its
+        // volumes should too.
+        BareMetalPlan.SuggestedVolumes(controlPlanes).Should().Be(expected);
+    }
+
+    [Fact]
+    public void The_Talos_image_for_replicated_volumes_is_the_factory_image_of_the_Talos_version_EntKube_drives()
+    {
+        // The schematic is the image factory's name for "stock Talos plus iscsi-tools and
+        // util-linux-tools". It was asked of the factory, which answers the same for the same
+        // list every time.
+        BareMetalPlan.TalosImageForReplicatedVolumes.Should().Be(
+            "factory.talos.dev/metal-installer/613e1592b2da41ae5e265e8789429f22e121aab91cb4deb6bc3c0b6262961245:" + BareMetalPlan.TalosVersion);
+    }
+
+    [Fact]
+    public void The_Talos_version_is_the_one_the_image_carries_talosctl_for()
+    {
+        // The machines are installed from an image of this version and driven by the talosctl
+        // in EntKube's own image. Two different versions would be a cluster nobody tested.
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Dockerfile")))
+        {
+            directory = directory.Parent;
+        }
+
+        string dockerfile = File.ReadAllText(Path.Combine(directory!.FullName, "Dockerfile"));
+
+        dockerfile.Should().Contain($"ARG TALOSCTL_VERSION={BareMetalPlan.TalosVersion}");
+    }
+
+    [Fact]
+    public void A_plan_with_nothing_in_it_has_no_problems()
+    {
+        BareMetalPlan.Problems(null, BareMetalStorage.None, ["10.0.0.21"]).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void A_plan_whose_addresses_include_the_first_machine_is_refused_before_anything_is_built()
+    {
+        IReadOnlyList<string> problems = BareMetalPlan.Problems("10.0.0.20-10.0.0.30", BareMetalStorage.LocalVolumes, ["10.0.0.21", "10.0.0.10"]);
+
+        problems.Should().ContainSingle().Which.Should().Contain("10.0.0.21");
+    }
+
+    [Fact]
+    public void A_plan_with_volumes_and_no_addresses_is_sound()
+    {
+        BareMetalPlan.Problems(" ", BareMetalStorage.Replicated, []).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Sqlite")]
+    [InlineData("Postgres")]
+    [InlineData("SqlServer")]
+    public void Clusters_that_existed_before_volumes_could_be_chosen_have_none_planned(string provider)
+    {
+        // The column is new and not nullable, so every existing row is given a value by the
+        // migration. That value is read back as a choice of volumes: anything but the name of
+        // one, such as the empty string EF proposes, and the row cannot be loaded at all.
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Dockerfile")))
+        {
+            directory = directory.Parent;
+        }
+
+        string folder = Path.Combine(directory!.FullName, "src", "EntKube.Web", "Data", "Migrations", provider);
+        string migration = File.ReadAllText(
+            Directory.GetFiles(folder, "*_BareMetalClusterEssentials.cs").Should().ContainSingle().Subject);
+
+        int column = migration.IndexOf("name: \"Volumes\"", StringComparison.Ordinal);
+        column.Should().BeGreaterThan(0);
+        migration[column..migration.IndexOf(");", column, StringComparison.Ordinal)]
+            .Should().Contain($"defaultValue: \"{nameof(BareMetalStorage.None)}\"");
     }
 }

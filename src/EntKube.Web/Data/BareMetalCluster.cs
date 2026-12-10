@@ -10,6 +10,19 @@ public enum BareMetalBase
     Kubeadm
 }
 
+/// <summary>Where a cluster on its own machines keeps its volumes.</summary>
+public enum BareMetalStorage
+{
+    /// <summary>No volume provider is installed.</summary>
+    None,
+
+    /// <summary>A directory on the machine the pod runs on (local-path-provisioner).</summary>
+    LocalVolumes,
+
+    /// <summary>Volumes copied across machines (Longhorn). The machines need iSCSI.</summary>
+    Replicated
+}
+
 /// <summary>The part a machine plays in its cluster.</summary>
 public enum BareMetalMachineRole
 {
@@ -78,6 +91,30 @@ public class BareMetalCluster
     /// that does nothing else; a large one keeps them apart.
     /// </summary>
     public bool WorkloadsOnControlPlanes { get; set; }
+
+    /// <summary>
+    /// The addresses LoadBalancer Services may be given, as <c>first-last</c> or a CIDR block,
+    /// chosen when the cluster was created. Null when the operator gave none: then EntKube
+    /// installs no load balancer by itself.
+    /// </summary>
+    public string? ServiceAddresses { get; set; }
+
+    /// <summary>
+    /// Where the cluster keeps its volumes, chosen when the cluster was created. On Talos this
+    /// also decides what the machines are installed with: replicated volumes need a directory
+    /// mounted into the kubelet, and every machine added later must get the same.
+    /// </summary>
+    public BareMetalStorage Volumes { get; set; } = BareMetalStorage.None;
+
+    /// <summary>
+    /// When EntKube started installing the load balancer and the volumes by itself. It does so
+    /// once, the first time a machine that can run workloads has joined; after that the
+    /// operator changes them like any other component.
+    /// </summary>
+    public DateTime? EssentialsStartedAt { get; set; }
+
+    /// <summary>True when the operator chose a load balancer or volumes for EntKube to install.</summary>
+    public bool HasEssentialsPlanned => !string.IsNullOrWhiteSpace(ServiceAddresses) || Volumes != BareMetalStorage.None;
 
     /// <summary>kubeadm only: the account EntKube signs in to the machines with over SSH.</summary>
     public string? SshUser { get; set; }

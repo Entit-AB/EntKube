@@ -11,8 +11,127 @@ namespace EntKube.Web.Services.BareMetal;
 /// <c>talosctl</c>) and a general-purpose Linux (kubeadm, over SSH). This class looks at what
 /// the cluster runs and hands the request to the service that knows how.
 /// </summary>
-public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService kubeadm)
+public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService kubeadm, BareMetalEssentialsInstaller essentials)
 {
+    // ──────── Creating a cluster, with what makes it usable ────────
+
+    /// <summary>
+    /// Build a Talos cluster from its first machine, together with the operator's choice of
+    /// addresses for Services and of volumes.
+    ///
+    /// The choice is checked before the machine is touched. When the volumes are to be copied
+    /// across machines, the machines are installed from an image that can carry them: the
+    /// operator does not have to know that stock Talos cannot.
+    /// </summary>
+    public async Task<BareMetalOutcome> CreateAsync(Guid tenantId, NewTalosCluster request, CancellationToken ct = default)
+    {
+        string? flaw = WhatIsWrongWithThePlan(request.ServiceAddresses, request.Volumes, request.FirstMachineAddress, request.Endpoint);
+
+        if (flaw is not null)
+        {
+            return BareMetalOutcome.Refused(flaw);
+        }
+
+        // Replicated volumes speak iSCSI through the machine. An image the operator named is
+        // theirs to have built with it; otherwise EntKube names the one that has it.
+
+        if (request.Volumes == BareMetalStorage.Replicated && string.IsNullOrWhiteSpace(request.InstallImage))
+        {
+            request = request with { InstallImage = BareMetalPlan.TalosImageForReplicatedVolumes };
+        }
+
+        BareMetalOutcome created = await talos.CreateAsync(tenantId, request, ct);
+
+        return await WithEssentialsAsync(tenantId, created, ct);
+    }
+
+    /// <summary>
+    /// Build a kubeadm cluster from its first machine, together with the operator's choice of
+    /// addresses for Services and of volumes. Preparing a machine already installs what
+    /// replicated volumes need, so there is no image to choose here.
+    /// </summary>
+    public async Task<BareMetalOutcome> CreateAsync(Guid tenantId, NewKubeadmCluster request, CancellationToken ct = default)
+    {
+        string? flaw = WhatIsWrongWithThePlan(request.ServiceAddresses, request.Volumes, request.FirstMachineAddress, request.Endpoint);
+
+        if (flaw is not null)
+        {
+            return BareMetalOutcome.Refused(flaw);
+        }
+
+        BareMetalOutcome created = await kubeadm.CreateAsync(tenantId, request, ct);
+
+        return await WithEssentialsAsync(tenantId, created, ct);
+    }
+
+    /// <summary>
+    /// The addresses for Services must not include one the cluster itself is about to answer
+    /// on: its first machine, or its API address. Found now, it costs the operator nothing.
+    /// </summary>
+    private static string? WhatIsWrongWithThePlan(string? serviceAddresses, BareMetalStorage volumes, string firstMachine, string endpoint)
+    {
+        List<string> inUse = [firstMachine.Trim()];
+
+        if (Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? api))
+        {
+            inUse.Add(api.Host);
+        }
+
+        IReadOnlyList<string> problems = BareMetalPlan.Problems(serviceAddresses, volumes, inUse);
+
+        return problems.Count == 0 ? null : string.Join(" ", problems);
+    }
+
+    /// <summary>
+    /// After a cluster was created or a machine joined: install the load balancer and the
+    /// volumes that were chosen, if a machine that can run them is now there, and tell the
+    /// operator what is happening in the same answer.
+    ///
+    /// Whatever happens here, the cluster or the machine is there: this only adds to the
+    /// message, it never turns a success into a failure.
+    /// </summary>
+    private async Task<BareMetalOutcome> WithEssentialsAsync(Guid tenantId, BareMetalOutcome outcome, CancellationToken ct)
+    {
+        if (!outcome.Succeeded || outcome.ClusterId is null)
+        {
+            return outcome;
+        }
+
+        Guid clusterId = outcome.ClusterId.Value;
+        BareMetalOutcome? started = await essentials.InstallPlannedAsync(tenantId, clusterId, ct);
+
+        // Started just now: say so.
+
+        if (started is { Succeeded: true })
+        {
+            return outcome with { Message = $"{outcome.Message} The load balancer and the volumes you chose are being installed; follow them on the Bootstrap tab." };
+        }
+
+        // It was time, and it could not start. The operator needs the reason, and where to try again.
+
+        if (started is not null)
+        {
+            return outcome with
+            {
+                Message = $"{outcome.Message} The load balancer and the volumes you chose could not be installed: {started.Message} "
+                    + "Install them from the Machines panel when that is put right."
+            };
+        }
+
+        // Not time yet, or nothing was chosen, or it was done before. Only the first of those is worth a sentence.
+
+        BareMetalCluster? cluster = await talos.FindAsync(tenantId, clusterId, ct);
+
+        if (cluster is { HasEssentialsPlanned: true, EssentialsStartedAt: null })
+        {
+            return outcome with { Message = $"{outcome.Message} The load balancer and the volumes you chose are installed when the first worker has joined." };
+        }
+
+        return outcome;
+    }
+
+    // ──────── Looking at a cluster ────────
+
     /// <summary>
     /// What EntKube remembers about a cluster it built: its shape and its machines. Null for a
     /// cluster that was registered from a kubeconfig, or that belongs to another tenant.
@@ -31,9 +150,12 @@ public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService 
     public async Task<BareMetalOutcome> AddMachineAsync(
         Guid tenantId, Guid clusterId, string address, BareMetalMachineRole role, string? fingerprint,
         bool withoutSnapshot = false, CancellationToken ct = default) =>
-        await RunsKubeadmAsync(tenantId, clusterId, ct)
-            ? await kubeadm.AddMachineAsync(tenantId, clusterId, address, role, fingerprint, withoutSnapshot, ct)
-            : await talos.AddMachineAsync(tenantId, clusterId, address, role, fingerprint, withoutSnapshot, ct);
+        await WithEssentialsAsync(
+            tenantId,
+            await RunsKubeadmAsync(tenantId, clusterId, ct)
+                ? await kubeadm.AddMachineAsync(tenantId, clusterId, address, role, fingerprint, withoutSnapshot, ct)
+                : await talos.AddMachineAsync(tenantId, clusterId, address, role, fingerprint, withoutSnapshot, ct),
+            ct);
 
     public async Task<BareMetalOutcome> RemoveMachineAsync(
         Guid tenantId, Guid clusterId, Guid machineId, bool withoutSnapshot = false, CancellationToken ct = default) =>

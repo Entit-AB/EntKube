@@ -2,8 +2,8 @@
 
 **Status: Talos clusters, kubeadm clusters and the basics that make either usable are built;
 enrolment at boot, autoscaling and upgrades are design.** The section "What is built" says what
-exists. The sections "What a test cluster showed" and "What the kubeadm machines showed" record
-what was run.
+exists. The sections "What a test cluster showed", "What the kubeadm machines showed" and "What
+asking once showed" record what was run.
 
 EntKube can register a cluster somebody else built, and it has a path that builds one on OpenStack.
 This document is about the third case: machines the customer owns, in a rack or a server room, with
@@ -73,8 +73,38 @@ For Talos, two choices in the wizard decide what the cluster can be used for lat
 ### What makes a cluster usable
 
 A cluster on its own machines has no cloud to hand it a load-balancer address or a volume. Three
-catalog components fill that in, and **Cluster › Nodes › Machines › Load balancer, volumes and the
-basics** installs them in one go as a blueprint (`BareMetalEssentialsInstaller`, `BareMetalBaseline`):
+catalog components fill that in. The aim is that it feels like a cluster from a provider: the
+operator is asked once, and it is there.
+
+**Asked once, when the cluster is created.** The wizard has two questions for both bases:
+
+- **Addresses for your Services**: a range on the machines' own network. This is the one thing
+  nobody can guess, so it is the one thing asked. Left empty, no load balancer is installed.
+- **Volumes**, with a choice made for the operator: copied across machines (Longhorn) for a
+  cluster meant to have three control planes or more, on the machine (local-path) for a cluster of
+  one. The operator can choose the other, or none.
+
+The choice is kept with the cluster (`ServiceAddresses`, `Volumes`) and checked before the first
+machine is touched: a range that includes that machine or the API address is refused.
+
+**Installed without being asked again** (`BareMetalEssentialsInstaller.InstallPlannedAsync`), the
+first time a machine that runs workloads has joined: at once on a cluster whose control planes run
+workloads, otherwise when the first worker joins. It happens once (`EssentialsStartedAt`); after
+that the components are changed like any other. If it cannot start, the answer to "add machine"
+says why, and the next machine to join tries again. Only the load balancer and the volumes are
+installed this way; ingress, monitoring and self-healing stay a choice on the Machines panel.
+
+**Talos machines get what replicated volumes need** without the operator knowing what that is.
+Stock Talos has no iSCSI and no package manager. When volumes are to be copied across machines and
+no installer image was given, the machines are installed from the image factory's image with the
+`iscsi-tools` and `util-linux-tools` extensions (`BareMetalPlan.TalosImageForReplicatedVolumes`),
+and the directory the copies are kept in is mounted into the kubelet on every machine. A site that
+cannot reach `factory.talos.dev` gives its own image with the same two extensions. kubeadm
+machines get `open-iscsi` when they are prepared, whatever was chosen.
+
+The same components can be installed or re-run by hand: **Cluster › Nodes › Machines › Load
+balancer, volumes and the basics** installs them in one go as a blueprint
+(`BareMetalEssentialsInstaller`, `BareMetalBaseline`):
 
 - **MetalLB** in layer-2 mode, and **an address pool**: a range on the machines' own network,
   given as `first-last` or as a CIDR. The range is refused when it contains one of the cluster's
@@ -253,6 +283,38 @@ Through EntKube's service, on machines that belonged to no cluster:
 The whole second run took under five minutes with the packages already installed, and about
 twelve the first time.
 
+## What asking once showed
+
+Run on 2026-12-10 through `BareMetalSeamlessLiveTests`, the same story on both kinds of machine:
+four virtual machines on the build box (KVM, two processors and 4 GB each), one control plane that
+keeps workloads off and three workers. The cluster was created with a range of ten addresses for
+Services and replicated volumes, and nothing about either was said again.
+
+| Step | Ubuntu 24.04, kubeadm (Kubernetes 1.37.3) | Talos 1.14.7 (Kubernetes 1.37.1) |
+| --- | --- | --- |
+| The machines | Prepared over SSH; `open-iscsi` comes with that | Booted from the **stock** ISO with an empty disk (UEFI), waiting for a configuration. EntKube named the installer image; nobody else did |
+| Created, no worker yet | Nothing installed; the answer says it waits for the first worker | The same |
+| First worker joined | MetalLB, its address pool and Longhorn queued, in that order | The same, with Longhorn told to keep its copies in `/var/mnt/longhorn` |
+| A Service of type LoadBalancer | Given an address from the range, and it answered from outside the cluster | The same |
+| A claim with no storage class named | Bound, and the pod started on it | The same: the volume attached, so the image had iSCSI and the kubelet could see the directory |
+| One worker, three copies asked for | The volume worked and reported `degraded` | The same |
+| Two more workers joined | Nothing was installed a second time; the volume became `healthy` by itself | The same |
+| Taken down | Off all four machines | All four wiped their disks and came back waiting for a configuration |
+| Time | 18 minutes | 9 minutes |
+
+Two things this run was needed to learn about Talos 1.14:
+
+- The usual recipe for Longhorn on Talos, `machine.kubelet.extraMounts`, is **refused**: "kubelet
+  config is already set in v1alpha1 config". The kubelet's settings are a document of their own
+  now, and that document has no field for mounts. A user volume of the directory kind
+  (`UserVolumeConfig`, `volumeType: directory`) gives a directory under `/var/mnt` that the kubelet
+  can see, and Longhorn is pointed at it.
+- The image factory's name for "stock Talos plus iscsi-tools and util-linux-tools" is derived from
+  that list and does not change, so it is written into EntKube and no machine has to ask for it.
+
+This is also the first time EntKube installed Talos to a disk and wiped one. Upgrading a machine is
+still not built.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -361,14 +423,18 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
 
 ## Not verified
 
-- Installing Talos to a disk, wiping a disk and upgrading a machine. Container mode cannot show
-  these; they need virtual machines (the build box has KVM, but the build user is not
-  in the `kvm` group) or real hardware.
+- Talos on real hardware. Installing to a disk and wiping it were run on virtual machines (UEFI,
+  a virtio disk); upgrading a machine is not built.
+- Asking once, beyond what the table above shows: local volumes chosen in the wizard, a cluster
+  whose control planes run workloads, a site that cannot reach `factory.talos.dev` and gives its
+  own image, and the background runner picking the queued install up (the test installed the
+  queued steps itself, the way the runner does).
+- A load-balancer address taking over when the machine answering for it is lost.
 - The pages themselves: the wizard path and the Machines panel compile and their permission checks
   are covered, but nobody has clicked through them.
 - kubeadm on Ubuntu 22.04 and on Debian 12 and 13: only Ubuntu 24.04 was run. Also not run on
   kubeadm machines: registry mirrors, a host key given beforehand, a machine reached as root, the
-  hourly schedule (a snapshot asked for by hand was), and MetalLB and the storage drivers.
+  hourly schedule (a snapshot asked for by hand was), and the local-path volume driver.
 - The built-in shared API address.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
