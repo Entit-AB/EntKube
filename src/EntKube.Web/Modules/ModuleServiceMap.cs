@@ -79,6 +79,8 @@ public static partial class ModuleMap
         [typeof(EntKube.Web.Services.BareMetal.S3SnapshotStore)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.EtcdSnapshotSchedule)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.EtcdSnapshotScheduleHost)] = Module.Fleet,
+        [typeof(EntKube.Web.Services.BareMetal.KubeadmCertificateSchedule)] = Module.Fleet,
+        [typeof(EntKube.Web.Services.BareMetal.KubeadmCertificateScheduleHost)] = Module.Fleet,
         [typeof(ClusterTenantResolver)] = Module.Fleet,
         [typeof(EntKube.Web.Services.Dr.DrScanCache)] = Module.Fleet,
         [typeof(EntKube.Web.Services.Dr.DrScanService)] = Module.Fleet,

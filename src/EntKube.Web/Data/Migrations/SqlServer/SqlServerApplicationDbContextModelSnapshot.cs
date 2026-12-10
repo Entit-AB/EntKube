@@ -1324,6 +1324,12 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<DateTime?>("CertificatesCheckedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("CertificatesExpireAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("ChangeInProgress")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");

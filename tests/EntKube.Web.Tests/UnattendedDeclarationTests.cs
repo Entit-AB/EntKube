@@ -48,6 +48,7 @@ public class UnattendedDeclarationTests
         "HeadscaleCertSyncService:headscale-cert-sync",
         "JitGrantReaperService:jit-grant-reaper",
         "KeycloakBackupSchedulerService:keycloak-backup-scheduler",
+        "KubeadmCertificateSchedule:kubeadm-certificate-schedule",
         "MessagingStatusPollingService:messaging-status-polling",
         "ObservedSecretRefreshService:observed-secret-refresh",
         "RedisUserReconcileService:redis-per-app-users",

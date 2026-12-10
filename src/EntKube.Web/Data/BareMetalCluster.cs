@@ -145,6 +145,16 @@ public class BareMetalCluster
     public Guid? SnapshotStorageLinkId { get; set; }
 
     /// <summary>
+    /// kubeadm only: when the first of the control planes' certificates runs out, as EntKube
+    /// last saw it on the machines. kubeadm's certificates last a year; EntKube renews them
+    /// well before this day. Null until EntKube has looked for the first time.
+    /// </summary>
+    public DateTime? CertificatesExpireAt { get; set; }
+
+    /// <summary>kubeadm only: when EntKube last looked at the certificates on the machines.</summary>
+    public DateTime? CertificatesCheckedAt { get; set; }
+
+    /// <summary>
     /// What is being done to the control plane right now, in a few words, or null when
     /// nothing is. Control-plane changes run one at a time; this is the marker that says so.
     /// </summary>

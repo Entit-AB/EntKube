@@ -874,6 +874,234 @@ public class KubeadmClusterService(
         }
     }
 
+    // ──────── Certificates ────────
+
+    /// <summary>
+    /// Ask every control plane when its certificates run out, and write down the first of
+    /// those days. The kubeconfig EntKube itself reaches the cluster with counts too: it
+    /// carries a certificate of the same kind, and it may come from a machine that has since
+    /// been replaced. Nothing is changed on any machine.
+    ///
+    /// Returns that day, or null when no control plane answered. Then nothing is written
+    /// down either: what EntKube knew before is still the best it knows.
+    /// </summary>
+    public async Task<DateTime?> LookAtCertificatesAsync(Guid tenantId, Guid clusterId, DateTime now, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return null;
+        }
+
+        List<DateTime> seen = [];
+
+        foreach (SshMachine controlPlane in access.ControlPlanes())
+        {
+            DateTime? runsOut = await CertificatesOnAsync(controlPlane, ct);
+
+            if (runsOut is not null)
+            {
+                seen.Add(runsOut.Value);
+            }
+        }
+
+        if (seen.Count == 0)
+        {
+            return null;
+        }
+
+        DateTime? ourOwn = await OurKubeconfigRunsOutAsync(tenantId, access, ct);
+
+        if (ourOwn is not null)
+        {
+            seen.Add(ourOwn.Value);
+        }
+
+        await records.SetCertificatesAsync(access.Cluster.Id, seen.Min(), now, ct);
+        return seen.Min();
+    }
+
+    /// <summary>
+    /// Give the control planes a new year of certificates, one machine at a time.
+    ///
+    /// kubeadm's certificates last a year. When they run out the control planes stop trusting
+    /// each other and the cluster stops; so they are renewed long before, by the schedule, or
+    /// whenever an operator asks. On each control plane kubeadm writes new certificates and
+    /// what runs the control plane there is restarted to use them. We go on to the next
+    /// machine only when this one answers again. On three test machines that shared the API
+    /// address, the address was silent for at most seventeen seconds at a time while they were
+    /// restarted in turn. A cluster with one control plane is without its API for about a
+    /// minute.
+    ///
+    /// Afterwards EntKube fetches the administrator's kubeconfig again, because the one it
+    /// holds carries a certificate from before.
+    /// </summary>
+    /// <param name="everything">
+    /// True when an operator asked: every control plane is renewed. False for the schedule:
+    /// a control plane whose certificates still have long to run is left alone, so that one
+    /// machine that keeps failing does not have the others restarted every hour.
+    /// </param>
+    public async Task<BareMetalOutcome> RenewCertificatesAsync(
+        Guid tenantId, Guid clusterId, bool everything, DateTime now, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return BareMetalOutcome.Refused(NotFound);
+        }
+
+        // Restarting a control plane while another is joining or leaving is asking for
+        // trouble, so this takes the same mark every control-plane change takes.
+
+        if (!await records.TryClaimChangeAsync(access.Cluster.Id, "renewing certificates", ct))
+        {
+            return BareMetalOutcome.Refused(OneAtATime);
+        }
+
+        List<string> renewed = [];
+        List<string> notRenewed = [];
+        List<DateTime> seen = [];
+        SshMachine? freshest = null;
+        DateTime freshestRunsOut = DateTime.MinValue;
+        string? stoppedBecause = null;
+
+        try
+        {
+            foreach (SshMachine controlPlane in access.ControlPlanes())
+            {
+                // First look. A machine that does not answer is named and passed by: the
+                // others still need their certificates.
+
+                DateTime? runsOut = await CertificatesOnAsync(controlPlane, ct);
+
+                if (runsOut is null)
+                {
+                    notRenewed.Add($"{controlPlane.Address} (did not answer)");
+                    continue;
+                }
+
+                if (everything || CertificateWatch.IsDue(runsOut, now))
+                {
+                    ShellAnswer answer = await shell.RunAsync(controlPlane, KubeadmScripts.RenewCertificates(access.Shape, controlPlane.Address), Slow, ct);
+
+                    if (!answer.Succeeded)
+                    {
+                        // kubeadm could not write new certificates. Nothing was restarted
+                        // on this machine, and its old dates still stand.
+
+                        notRenewed.Add($"{controlPlane.Address} ({Brief(answer.Said)})");
+                        seen.Add(runsOut.Value);
+                        continue;
+                    }
+
+                    KubeadmRenewal renewal = KubeadmScripts.ReadRenewal(answer.Output);
+                    runsOut = KubeadmScripts.SoonestExpiry(renewal.Certificates) ?? runsOut;
+                    renewed.Add(controlPlane.Address);
+
+                    if (renewal.WasReady && !renewal.IsReady)
+                    {
+                        // This control plane answered before and does not answer now. The
+                        // next one is not restarted on top of that: one control plane down
+                        // is something a cluster of three lives with, two is not.
+
+                        seen.Add(runsOut.Value);
+                        stoppedBecause = $"{controlPlane.Address} got new certificates but its API server did not answer again within three minutes. The control planes after it were left as they were. Look at the machine, then renew again.";
+                        break;
+                    }
+                }
+
+                seen.Add(runsOut.Value);
+
+                if (runsOut.Value > freshestRunsOut)
+                {
+                    freshest = controlPlane;
+                    freshestRunsOut = runsOut.Value;
+                }
+            }
+
+            // EntKube's own way in. It is fetched again when a control plane has new
+            // certificates, and also when only our copy is about to run out: that happens to
+            // a cluster whose every control plane was replaced since the copy was made.
+
+            DateTime? ourOwn = await OurKubeconfigRunsOutAsync(tenantId, access, ct);
+            bool oursIsDue = CertificateWatch.IsDue(ourOwn, now) && freshestRunsOut > ourOwn;
+            string ourAccess = "";
+
+            if (freshest is not null && (renewed.Count > 0 || oursIsDue))
+            {
+                await StoreKubeconfigAsync(tenantId, clusterId, freshest, access.Cluster.Endpoint, ct);
+                ourOwn = freshestRunsOut;
+                ourAccess = " EntKube fetched a new kubeconfig for itself; a copy you downloaded earlier stops working when its own year is up.";
+            }
+
+            if (ourOwn is not null && seen.Count > 0)
+            {
+                seen.Add(ourOwn.Value);
+            }
+
+            if (seen.Count > 0)
+            {
+                await records.SetCertificatesAsync(access.Cluster.Id, seen.Min(), now, ct);
+            }
+
+            // Say plainly what happened, machine by machine where it matters.
+
+            string left = notRenewed.Count == 0 ? "" : $" Not renewed: {string.Join("; ", notRenewed)}.";
+
+            if (stoppedBecause is not null)
+            {
+                return BareMetalOutcome.Refused(stoppedBecause + ourAccess + left, clusterId);
+            }
+
+            if (renewed.Count == 0 && notRenewed.Count > 0)
+            {
+                return BareMetalOutcome.Refused($"No control plane's certificates were renewed.{left}", clusterId);
+            }
+
+            string until = seen.Count == 0 ? "" : $" The first certificate now runs out on {seen.Min():yyyy-MM-dd}.";
+
+            string what = renewed.Count == 0
+                ? "No control plane's certificates are close to running out, so none was restarted."
+                : $"The certificates of {string.Join(", ", renewed)} were renewed, one control plane at a time.";
+
+            return notRenewed.Count == 0
+                ? BareMetalOutcome.Done(what + until + ourAccess, clusterId)
+                : BareMetalOutcome.Refused(what + until + ourAccess + left, clusterId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Renewing the certificates of kubeadm cluster {ClusterId} failed", clusterId);
+            return BareMetalOutcome.Refused($"The renewal did not finish: {ex.Message} Renewed so far: {(renewed.Count == 0 ? "none" : string.Join(", ", renewed))}.", clusterId);
+        }
+        finally
+        {
+            await records.ReleaseChangeAsync(access.Cluster.Id, ct);
+        }
+    }
+
+    /// <summary>When the first certificate on this control plane runs out, or null when it could not say.</summary>
+    private async Task<DateTime?> CertificatesOnAsync(SshMachine controlPlane, CancellationToken ct)
+    {
+        ShellAnswer answer = await shell.RunAsync(controlPlane, KubeadmScripts.CertificateDates(), Quick, ct);
+
+        return answer.Succeeded ? KubeadmScripts.SoonestExpiry(KubeadmScripts.ReadCertificates(answer.Output)) : null;
+    }
+
+    /// <summary>When the certificate in the kubeconfig EntKube holds for this cluster runs out, if it carries one.</summary>
+    private async Task<DateTime?> OurKubeconfigRunsOutAsync(Guid tenantId, Access access, CancellationToken ct)
+    {
+        if (access.Cluster.Cluster.KubeconfigSecretId is not { } secretId)
+        {
+            return null;
+        }
+
+        KubeconfigBundle? ours = await vault.GetKubeconfigBundleByIdAsync(tenantId, secretId, ct);
+
+        return CertificateWatch.KubeconfigRunsOut(ours?.ConfigYaml);
+    }
+
     // ──────── Looking at the control plane ────────
 
     /// <summary>What the control plane looks like right now, for the page that shows it.</summary>
@@ -1035,7 +1263,16 @@ public class KubeadmClusterService(
 
         (bool stored, string? storeError, _) = await vault.SetClusterKubeconfigAsync(
             tenantId, clusterId,
-            new KubeconfigBundle { ConfigYaml = kubeconfig.Output, ApiServerUrl = endpoint, ContextName = null },
+            new KubeconfigBundle
+            {
+                ConfigYaml = kubeconfig.Output,
+                ApiServerUrl = endpoint,
+                ContextName = null,
+
+                // The certificate inside lasts a year. Written down, so that the advisor's
+                // warning about credentials that run out covers this one too.
+                ExpiresAt = CertificateWatch.KubeconfigRunsOut(kubeconfig.Output),
+            },
             updatedBy: "bare-metal", ct);
 
         if (!stored)

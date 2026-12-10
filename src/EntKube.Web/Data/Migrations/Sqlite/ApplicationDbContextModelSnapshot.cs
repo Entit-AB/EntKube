@@ -1318,6 +1318,12 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(20)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("CertificatesCheckedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CertificatesExpireAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ChangeInProgress")
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");

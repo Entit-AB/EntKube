@@ -218,6 +218,16 @@ public class BareMetalClusters(
             ? await kubeadm.RestoreAsync(tenantId, clusterId, snapshotId, address, fingerprint, ct)
             : await talos.RestoreAsync(tenantId, clusterId, snapshotId, address, fingerprint, ct);
 
+    /// <summary>
+    /// Give the control planes a new year of certificates now, without waiting for the
+    /// schedule. Only a kubeadm cluster has certificates that EntKube must renew: Talos
+    /// renews its machines' certificates itself.
+    /// </summary>
+    public async Task<BareMetalOutcome> RenewCertificatesAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.RenewCertificatesAsync(tenantId, clusterId, everything: true, DateTime.UtcNow, ct)
+            : BareMetalOutcome.Refused("Only a kubeadm cluster has certificates for EntKube to renew. Talos renews its machines' certificates itself.");
+
     public async Task<ControlPlaneView> ObserveControlPlaneAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
         await RunsKubeadmAsync(tenantId, clusterId, ct)
             ? await kubeadm.ObserveControlPlaneAsync(tenantId, clusterId, ct)

@@ -1323,6 +1323,12 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<DateTime?>("CertificatesCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CertificatesExpireAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("ChangeInProgress")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
