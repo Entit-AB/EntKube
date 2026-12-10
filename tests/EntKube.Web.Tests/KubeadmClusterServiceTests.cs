@@ -760,6 +760,99 @@ public class KubeadmClusterServiceTests : IDisposable
         machines.Asked.Should().BeEmpty();
     }
 
+    // ──────── The shared API address ────────
+
+    [Fact]
+    public async Task Create_WithASharedApiAddress_HasTheFirstControlPlaneAnnounceIt_AndEveryLaterOneToo()
+    {
+        // Arrange — the operator set 10.0.0.10 aside for the cluster.
+        machines.Fresh("10.0.0.21");
+        machines.Fresh("10.0.0.22");
+        machines.Fresh("10.0.0.31");
+
+        // Act
+        BareMetalOutcome created = await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true });
+        Guid clusterId = created.ClusterId!.Value;
+        BareMetalOutcome controlPlane = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.22", BareMetalMachineRole.ControlPlane, null, withoutSnapshot: true);
+        BareMetalOutcome worker = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, null);
+
+        // Assert — remembered with the cluster, so every later control plane is told the same.
+        created.Succeeded.Should().BeTrue(created.Message);
+        controlPlane.Succeeded.Should().BeTrue(controlPlane.Message);
+        worker.Succeeded.Should().BeTrue(worker.Message);
+        (await Stored(clusterId)).SharedApiAddress.Should().BeTrue();
+
+        machines.Asked.Single(a => a.Step == "init").Script.Should().Contain("--address 10.0.0.10 --controlplane --arp");
+        machines.Asked.Single(a => a.Step == "join" && a.Address == "10.0.0.22").Script.Should().Contain("--address 10.0.0.10 --controlplane --arp");
+        machines.Asked.Single(a => a.Step == "join" && a.Address == "10.0.0.31").Script.Should().NotContain("kube-vip");
+    }
+
+    [Fact]
+    public async Task Create_WithoutASharedApiAddress_AnnouncesNothing()
+    {
+        // The site's own load balancer answers there. A second announcer would fight it.
+        machines.Fresh("10.0.0.21");
+
+        BareMetalOutcome created = await Build().CreateAsync(tenantId, Request());
+
+        created.Succeeded.Should().BeTrue(created.Message);
+        (await Stored(created.ClusterId!.Value)).SharedApiAddress.Should().BeFalse();
+        machines.Asked.Single(a => a.Step == "init").Script.Should().NotContain("kube-vip");
+    }
+
+    [Theory]
+    [InlineData("https://10.0.0.21:6443", "first machine's own")]
+    [InlineData("https://10.0.0.10:8443", "port 6443")]
+    public async Task Create_WithASharedApiAddressTheControlPlanesCannotShare_IsRefusedBeforeAnyMachineIsTouched(string endpoint, string because)
+    {
+        // Arrange
+        machines.Fresh("10.0.0.21");
+
+        // Act
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, Request(endpoint: endpoint) with { SharedApiAddress = true });
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain(because);
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AddMachine_AtTheSharedApiAddressItself_IsRefusedBeforeEntKubeSignsInThere()
+    {
+        // Arrange — signing in at the shared address would reach one of the cluster's own
+        // control planes, and EntKube would prepare and join a machine that is already in.
+        machines.Fresh("10.0.0.21");
+        Guid clusterId = (await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true })).ClusterId!.Value;
+        machines.Asked.Clear();
+
+        // Act
+        BareMetalOutcome outcome = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.10", BareMetalMachineRole.Worker, null);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("address of its own");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RemoveMachine_FromAClusterWithASharedApiAddress_TakesTheAddressOffTheMachineThatLeaves()
+    {
+        // Arrange
+        machines.Fresh("10.0.0.21");
+        machines.Fresh("10.0.0.31");
+        Guid clusterId = (await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true })).ClusterId!.Value;
+        (await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, null)).Succeeded.Should().BeTrue();
+        Guid workerId = (await Stored(clusterId)).Machines.Single(m => m.Address == "10.0.0.31").Id;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RemoveMachineAsync(tenantId, clusterId, workerId);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Asked.Single(a => a.Step == "reset").Script.Should().Contain("ip addr del 10.0.0.10/32");
+    }
+
     // ──────── Load balancer and volumes, chosen once when the cluster is created ────────
 
     private BareMetalEssentialsInstaller Essentials() =>

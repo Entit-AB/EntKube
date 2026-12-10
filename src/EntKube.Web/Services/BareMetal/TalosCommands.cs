@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace EntKube.Web.Services.BareMetal;
@@ -61,6 +62,33 @@ public static class TalosCommands
 
     /// <summary>Where that directory is on the machine. Longhorn is told to keep its copies here.</summary>
     public const string ReplicatedVolumesDirectory = "/var/mnt/longhorn";
+
+    /// <summary>
+    /// Tells one control plane to take part in answering on the cluster's shared API address.
+    /// The control planes agree among themselves, through etcd, which one of them holds the
+    /// address; when that machine goes, another takes it over. Nothing else has to be installed.
+    ///
+    /// The address is put on one network card, and cards are named differently from machine to
+    /// machine, so this is written for each machine with the card it was seen to have.
+    ///
+    /// Written for Talos 1.14, where this is a document of its own (<c>Layer2VIPConfig</c>).
+    /// </summary>
+    public static string SharedApiAddressPatch(string sharedAddress, string networkCard)
+    {
+        // Both values end up in a machine's configuration, so neither is taken on trust.
+
+        if (!IPAddress.TryParse(sharedAddress, out IPAddress? parsed) || parsed.ToString() != sharedAddress)
+        {
+            throw new ArgumentException($"“{sharedAddress}” is not an IP address.", nameof(sharedAddress));
+        }
+
+        if (networkCard.Length == 0 || networkCard.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or ':')))
+        {
+            throw new ArgumentException($"“{networkCard}” is not the name of a network card.", nameof(networkCard));
+        }
+
+        return $$"""{"apiVersion":"v1alpha1","kind":"Layer2VIPConfig","name":"{{sharedAddress}}","link":"{{networkCard}}"}""";
+    }
 
     /// <summary>
     /// Turn a cluster's secrets into the configuration for its control planes and workers,
@@ -141,9 +169,15 @@ public static class TalosCommands
     /// configuration from anyone who can reach it, so when the operator has read the
     /// fingerprint off its console we insist the machine we reach is that one.
     /// </summary>
-    public static IReadOnlyList<string> ApplyToWaitingMachine(string address, string configFile, string? fingerprint)
+    /// <param name="patches">Additions that are this machine's alone, on top of what every machine of its role gets.</param>
+    public static IReadOnlyList<string> ApplyToWaitingMachine(string address, string configFile, string? fingerprint, IReadOnlyList<string>? patches = null)
     {
         List<string> arguments = ["apply-config", "--insecure", "--nodes", address, "--endpoints", address, "--file", configFile];
+
+        foreach (string patch in patches ?? [])
+        {
+            arguments.AddRange(["--config-patch", patch]);
+        }
 
         if (!string.IsNullOrWhiteSpace(fingerprint))
         {
@@ -156,6 +190,10 @@ public static class TalosCommands
     /// <summary>Ask a machine without configuration what stage it is in.</summary>
     public static IReadOnlyList<string> StageOfWaitingMachine(string address) =>
         ["get", "machinestatus", "--insecure", "--nodes", address, "--endpoints", address, "--output", "json"];
+
+    /// <summary>Ask a machine without configuration which addresses it has, and on which network cards.</summary>
+    public static IReadOnlyList<string> AddressesOfWaitingMachine(string address) =>
+        ["get", "addresses", "--insecure", "--nodes", address, "--endpoints", address, "--output", "json"];
 
     // ──────── Talking to a machine that belongs to a cluster ────────
 
@@ -286,6 +324,54 @@ public static class TalosCommands
             // Not an answer at all: an error message, or nothing.
             return TalosMachineStage.Unknown;
         }
+    }
+
+    /// <summary>
+    /// Read which network card holds an address, from what a machine said about its addresses.
+    /// talosctl prints one JSON document per address, one after the other. Null when the
+    /// machine did not list the address, or did not answer in JSON at all.
+    /// </summary>
+    public static string? ParseNetworkCardHolding(string output, string address)
+    {
+        try
+        {
+            Utf8JsonReader reader = new Utf8JsonReader(
+                System.Text.Encoding.UTF8.GetBytes(output),
+                new JsonReaderOptions { AllowMultipleValues = true });
+
+            while (reader.Read())
+            {
+                using JsonDocument document = JsonDocument.ParseValue(ref reader);
+
+                bool described = document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty("spec", out JsonElement spec)
+                    && spec.TryGetProperty("address", out JsonElement held)
+                    && spec.TryGetProperty("linkName", out JsonElement card)
+                    && held.ValueKind == JsonValueKind.String
+                    && card.ValueKind == JsonValueKind.String;
+
+                if (!described)
+                {
+                    continue;
+                }
+
+                // An address is listed with the size of its network, like 10.0.0.21/24.
+
+                JsonElement about = document.RootElement.GetProperty("spec");
+                string listed = about.GetProperty("address").GetString()!.Split('/')[0];
+
+                if (listed == address)
+                {
+                    return about.GetProperty("linkName").GetString();
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // An error message, or nothing: the caller says what that means for the operator.
+        }
+
+        return null;
     }
 
     /// <summary>

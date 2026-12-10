@@ -472,4 +472,146 @@ public class KubeadmScriptsTests
         script.Should().Contain("/etc/kubernetes/entkube");
         script.Should().NotContain("iptables -F");
     }
+
+    // ──────── The shared API address ────────
+
+    private static readonly KubeadmShape Shared = Shape with { SharedApiAddress = true };
+
+    private static int Where(string script, string text)
+    {
+        int at = script.IndexOf(text, StringComparison.Ordinal);
+        at.Should().BeGreaterThan(-1, $"the script should contain “{text}”");
+        return at;
+    }
+
+    [Fact]
+    public void Init_WithASharedApiAddress_HoldsItWhileKubeadmRuns_AndHandsItToKubeVipAfterwards()
+    {
+        // kubeadm reaches the new cluster through its API address while it sets it up. What
+        // announces that address needs the cluster to exist. So the machine holds the address
+        // by hand first, and kube-vip is started once kubeadm is done.
+
+        // Act
+        string script = KubeadmScripts.Init(Shared, "10.8.0.12", EncryptionKey);
+
+        // Assert — in that order.
+        int held = Where(script, "ip addr replace 10.8.0.10/32 dev \"$CARD\"");
+        int initialised = Where(script, "kubeadm init --config");
+        int announced = Where(script, "install -m 0600 /etc/kubernetes/entkube/kube-vip.yaml /etc/kubernetes/manifests/kube-vip.yaml");
+        held.Should().BeLessThan(initialised);
+        initialised.Should().BeLessThan(announced);
+
+        // Assert — the card is the one that holds the machine's own address, and kube-vip is
+        // told to hold the address for the control plane only, by announcing it on the network.
+        script.Should().Contain("awk -v own=\"10.8.0.12\"");
+        script.Should().Contain($"{BareMetalPlan.KubeVipImage} entkube-kube-vip-manifest /kube-vip manifest pod");
+        script.Should().Contain("--interface \"$CARD\" --address 10.8.0.10 --controlplane --arp --leaderElection");
+        script.Should().NotContain("--services", "addresses for Services are the load balancer's to give out");
+
+        // Assert — the script does not say "done" before something really announces the address.
+        Where(script, "plndr-cp-lock").Should().BeLessThan(Where(script, "echo \"initialised="));
+    }
+
+    [Fact]
+    public void Init_WhenKubeadmFails_LetsGoOfTheSharedAddress()
+    {
+        // A machine left holding the address would answer for a cluster that does not exist.
+        string script = KubeadmScripts.Init(Shared, "10.8.0.12", EncryptionKey);
+
+        script.Should().MatchRegex(@"kubeadm init [^\n]*\|\| \{ ip addr del 10\.8\.0\.10/32 dev ""\$CARD""");
+    }
+
+    [Fact]
+    public void WithoutASharedApiAddress_NoScriptTouchesAddressesOrKubeVip()
+    {
+        // Act
+        string[] scripts =
+        [
+            KubeadmScripts.Init(Shape, "10.8.0.12", EncryptionKey),
+            KubeadmScripts.Join(Shape, "10.8.0.13", Material, EncryptionKey),
+            KubeadmScripts.Rebuild(Shape, "10.8.0.12", EncryptionKey, identity: "aWRlbnRpdHk="),
+            KubeadmScripts.Reset(Shape),
+            KubeadmScripts.Reset(),
+        ];
+
+        // Assert
+        scripts.Should().OnlyContain(s => !s.Contains("kube-vip") && !s.Contains("ip addr"));
+    }
+
+    [Fact]
+    public void Join_AsAControlPlane_OfAClusterWithASharedApiAddress_StartsKubeVipOnceItHasJoined()
+    {
+        // kubeadm refuses to join a machine whose folder of pods to run is not empty, so
+        // kube-vip's description goes there afterwards.
+
+        // Act
+        string script = KubeadmScripts.Join(Shared, "10.8.0.13", Material, EncryptionKey);
+
+        // Assert
+        Where(script, "kubeadm join --config").Should().BeLessThan(Where(script, "/etc/kubernetes/manifests/kube-vip.yaml"));
+        script.Should().Contain("awk -v own=\"10.8.0.13\"");
+        script.Should().Contain("--address 10.8.0.10 --controlplane --arp --leaderElection");
+
+        // A joiner never holds the address by hand: another control plane has it.
+        script.Should().NotContain("ip addr replace");
+    }
+
+    [Fact]
+    public void Join_AsAWorker_OfAClusterWithASharedApiAddress_AnnouncesNothing()
+    {
+        // A worker that won the address could not serve the API on it.
+        string script = KubeadmScripts.Join(Shared, "10.8.0.14", Material with { CertificateKey = null }, encryptionKey: null);
+
+        script.Should().NotContain("kube-vip").And.NotContain("ip addr");
+    }
+
+    [Fact]
+    public void Rebuild_OfAClusterWithASharedApiAddress_BringsTheAddressBackWithTheControlPlane()
+    {
+        // Act
+        string script = KubeadmScripts.Rebuild(Shared, "10.8.0.12", EncryptionKey, identity: "aWRlbnRpdHk=");
+
+        // Assert — the same three steps as when the cluster was first made.
+        int held = Where(script, "ip addr replace 10.8.0.10/32 dev \"$CARD\"");
+        int initialised = Where(script, "kubeadm init --config");
+        int announced = Where(script, "/etc/kubernetes/manifests/kube-vip.yaml");
+        held.Should().BeLessThan(initialised);
+        initialised.Should().BeLessThan(announced);
+    }
+
+    [Fact]
+    public void Reset_OfAMachineThatLeavesAClusterWithASharedApiAddress_TakesTheAddressOffIt()
+    {
+        // What announced the address is killed with everything else and may not have tidied
+        // up. A machine that kept the address would go on answering for a cluster it has left.
+
+        // Act
+        string script = KubeadmScripts.Reset(Shared);
+
+        // Assert
+        script.Should().Contain("awk -v shared=\"10.8.0.10\"");
+        script.Should().Contain("ip addr del 10.8.0.10/32 dev \"$card\"");
+    }
+
+    [Theory]
+    [InlineData("drain")]
+    [InlineData("delete-node")]
+    [InlineData("join-material")]
+    public void AScriptThatAsksTheApi_WaitsForItFirst(string step)
+    {
+        // When the control plane that held the shared address has just left, nobody answers on
+        // it for a few seconds. A script that asked at once would fail for no lasting reason.
+
+        // Act
+        string script = step switch
+        {
+            "drain" => KubeadmScripts.Drain("ek-k2"),
+            "delete-node" => KubeadmScripts.DeleteNode("ek-k2"),
+            _ => KubeadmScripts.JoinMaterial(forControlPlane: true),
+        };
+
+        // Assert
+        string firstQuestion = step == "join-material" ? "kubeadm certs certificate-key" : "kubectl d";
+        Where(script, "kubectl get --raw /readyz").Should().BeLessThan(Where(script, firstQuestion));
+    }
 }

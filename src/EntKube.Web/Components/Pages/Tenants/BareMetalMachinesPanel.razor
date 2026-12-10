@@ -18,7 +18,7 @@
                 <div>
                     <h5 class="mb-0"><i class="bi bi-hdd-rack me-2"></i>Machines</h5>
                     <small class="text-muted">
-                        @cluster.Base on your own machines · API address @cluster.Endpoint ·
+                        @cluster.Base on your own machines · API address @cluster.Endpoint@(cluster.SharedApiAddress ? ", shared by the control planes" : "") ·
                         meant to have @cluster.IntendedControlPlanes control plane@(cluster.IntendedControlPlanes == 1 ? "" : "s")
                     </small>
                 </div>

@@ -1363,6 +1363,9 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("SharedApiAddress")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("TEXT");
 

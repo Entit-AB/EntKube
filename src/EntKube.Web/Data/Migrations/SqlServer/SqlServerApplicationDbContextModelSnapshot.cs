@@ -1369,6 +1369,9 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<bool>("SharedApiAddress")
+                        .HasColumnType("bit");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uniqueidentifier");
 

@@ -20,7 +20,8 @@ public sealed record NewKubeadmCluster(
     string SshPrivateKey,
     bool WorkloadsOnControlPlanes = false,
     string? ServiceAddresses = null,
-    BareMetalStorage Volumes = BareMetalStorage.None);
+    BareMetalStorage Volumes = BareMetalStorage.None,
+    bool SharedApiAddress = false);
 
 /// <summary>
 /// Gives a new cluster its pod network, once its first control plane is up and its kubeconfig
@@ -136,6 +137,7 @@ public class KubeadmClusterService(
                 WorkloadsOnControlPlanes = request.WorkloadsOnControlPlanes,
                 ServiceAddresses = string.IsNullOrWhiteSpace(request.ServiceAddresses) ? null : request.ServiceAddresses.Trim(),
                 Volumes = request.Volumes,
+                SharedApiAddress = request.SharedApiAddress,
                 SshUser = request.SshUser,
                 SshPort = request.SshPort,
                 RegistryMirrors = request.RegistryMirrors.Count == 0 ? null : string.Join("\n", request.RegistryMirrors),
@@ -169,7 +171,7 @@ public class KubeadmClusterService(
             // From here on the machine must show the host key it showed when we looked at it.
 
             SshMachine machine = first with { Fingerprint = fingerprint };
-            KubeadmShape shape = ShapeOf(request.Name, request.Endpoint, request.KubernetesVersion, request.WorkloadsOnControlPlanes);
+            KubeadmShape shape = ShapeOf(request.Name, request.Endpoint, request.KubernetesVersion, request.WorkloadsOnControlPlanes, request.SharedApiAddress);
 
             await MustAsync(machine, KubeadmScripts.Prepare(request.KubernetesVersion, request.RegistryMirrors), VerySlow, "be prepared for Kubernetes", ct);
             await MustAsync(machine, KubeadmScripts.Init(shape, machine.Address, encryptionKey), Slow, "start the control plane", ct);
@@ -249,6 +251,14 @@ public class KubeadmClusterService(
         if (cluster.Machines.Any(m => m.Address == address))
         {
             return BareMetalOutcome.Refused($"{address} is already part of this cluster.");
+        }
+
+        // The shared API address belongs to whichever control plane holds it at the moment.
+        // Signing in there would reach one of the cluster's own machines, not a new one.
+
+        if (access.Shape.SharedAddress == address)
+        {
+            return BareMetalOutcome.Refused($"{address} is the address the control planes share for the cluster's API. A machine needs an address of its own.");
         }
 
         bool isControlPlane = role == BareMetalMachineRole.ControlPlane;
@@ -387,7 +397,7 @@ public class KubeadmClusterService(
             // of nodes. A worker that no longer answers cannot be wiped, and the operator is told.
 
             await OnAControlPlaneAsync(access, except: null, NodeScript(machine, KubeadmScripts.Drain), Slow, ct);
-            ShellAnswer reset = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+            ShellAnswer reset = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(access.Shape), Slow, ct);
             string leftover = await NodeLeftoverAsync(access, machine, except: null, ct);
             await records.ForgetMachineAsync(machine.Id, ct);
 
@@ -419,7 +429,7 @@ public class KubeadmClusterService(
             // The machine holds no seat: it never finished joining, or its seat is already
             // gone. There is nothing in etcd to protect, so it is wiped and forgotten.
 
-            await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+            await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(access.Shape), Slow, ct);
             await records.ForgetMachineAsync(machine.Id, ct);
             return BareMetalOutcome.Done($"{machine.Address} held no seat in etcd and is no longer listed.", clusterId);
         }
@@ -472,7 +482,7 @@ public class KubeadmClusterService(
 
             if (seat.IsHealthy)
             {
-                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(access.Shape), Slow, ct);
                 notWiped = wiped.Succeeded ? "" : $" It could not be wiped: {Brief(wiped.Said)}";
             }
 
@@ -574,7 +584,7 @@ public class KubeadmClusterService(
 
             foreach (BareMetalMachine machine in cluster.Machines.OrderByDescending(m => m.Role).ThenBy(m => m.Address))
             {
-                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(access.Shape), Slow, ct);
 
                 if (!wiped.Succeeded)
                 {
@@ -806,7 +816,7 @@ public class KubeadmClusterService(
 
             foreach (BareMetalMachine machine in controlPlanes)
             {
-                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(), Slow, ct);
+                ShellAnswer wiped = await shell.RunAsync(access.To(machine), KubeadmScripts.Reset(access.Shape), Slow, ct);
 
                 if (!wiped.Succeeded)
                 {
@@ -978,7 +988,7 @@ public class KubeadmClusterService(
         string encryptionKey = await vault.GetClusterSecretValueAsync(tenantId, clusterId, EncryptionKeyName, ct)
             ?? throw new InvalidOperationException("This cluster's encryption key is not in the vault, so no control plane can be configured for it.");
 
-        return new Access(cluster, ShapeOf(cluster.Cluster.Name, cluster.Endpoint, cluster.KubernetesVersion, cluster.WorkloadsOnControlPlanes), sshKey, encryptionKey);
+        return new Access(cluster, ShapeOf(cluster.Cluster.Name, cluster.Endpoint, cluster.KubernetesVersion, cluster.WorkloadsOnControlPlanes, cluster.SharedApiAddress), sshKey, encryptionKey);
     }
 
     /// <summary>
@@ -1044,10 +1054,10 @@ public class KubeadmClusterService(
 
     private static readonly string OneAtATime = ControlPlaneRules.MayAdd([], 1, anotherChangeIsRunning: true).Reason;
 
-    private static KubeadmShape ShapeOf(string name, string endpoint, string version, bool workloadsOnControlPlanes)
+    private static KubeadmShape ShapeOf(string name, string endpoint, string version, bool workloadsOnControlPlanes, bool sharedApiAddress)
     {
         Uri api = new Uri(endpoint);
-        return new KubeadmShape(name, $"{api.Host}:{api.Port}", version, workloadsOnControlPlanes);
+        return new KubeadmShape(name, $"{api.Host}:{api.Port}", version, workloadsOnControlPlanes, sharedApiAddress);
     }
 
     private static string? HostOf(string endpoint) =>
@@ -1082,6 +1092,13 @@ public class KubeadmClusterService(
         if (!endpointIsUsable)
         {
             return "The API address must look like https://10.0.0.10:6443. It should be an address that outlives any single machine.";
+        }
+
+        string? notShareable = request.SharedApiAddress ? BareMetalPlan.WhyNotShareable(request.Endpoint, request.FirstMachineAddress) : null;
+
+        if (notShareable is not null)
+        {
+            return notShareable;
         }
 
         if (!KubeadmScripts.IsVersion(request.KubernetesVersion))

@@ -278,7 +278,25 @@
                 <div class="col-md-6">
                     <label class="form-label small mb-0" for="own-endpoint">API address</label>
                     <input id="own-endpoint" class="form-control form-control-sm" placeholder="https://10.0.0.10:6443" @bind="ownEndpoint" disabled="@busy" />
-                    <div class="form-text">An address that outlives any single machine: a shared address, a DNS name or a load balancer. It cannot be changed afterwards.</div>
+                    <div class="form-text">An address that outlives any single machine. It cannot be changed afterwards.</div>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-api-answer">Who answers on the API address</label>
+                    <select id="own-api-answer" class="form-select form-select-sm" @bind="ownApiAnswer" disabled="@busy">
+                        <option value="@AutomaticApiAnswer">Chosen for you (@(SharesApiAddress ? "the control planes share it" : "it is answered already"))</option>
+                        <option value="@SharedApiAnswer">The control planes share it</option>
+                        <option value="@ProvidedApiAnswer">Something of ours: a load balancer, a DNS name, or the first machine itself</option>
+                    </select>
+                    <div class="form-text">
+                        @if (SharesApiAddress)
+                        {
+                            <span>Give a free address on the machines' own network. One control plane holds it at a time and another takes it over when that one goes. Nothing else is needed.</span>
+                        }
+                        else
+                        {
+                            <span>EntKube announces nothing. Whatever answers there must send to every control plane; an address that is the first machine's own goes when that machine goes.</span>
+                        }
+                    </div>
                 </div>
                 <div class="col-md-3">
                     <label class="form-label small mb-0" for="own-version">Kubernetes version</label>
@@ -477,6 +495,23 @@
     private string ownSshPrivateKey = "";
 
     private const string AutomaticVolumes = "automatic";
+
+    private string ownApiAnswer = AutomaticApiAnswer;
+    private const string AutomaticApiAnswer = "automatic";
+    private const string SharedApiAnswer = "shared";
+    private const string ProvidedApiAnswer = "provided";
+
+    /// <summary>
+    /// Do the control planes answer on the API address themselves? Left alone, they do when
+    /// the address is a plain IP address that is not the first machine's own: an address set
+    /// aside for the cluster, which somebody has to answer on.
+    /// </summary>
+    private bool SharesApiAddress => ownApiAnswer switch
+    {
+        SharedApiAnswer => true,
+        ProvidedApiAnswer => false,
+        _ => EntKube.Web.Services.BareMetal.BareMetalPlan.SuggestsSharedApiAddress(ownEndpoint.Trim(), ownFirstAddress)
+    };
 
     /// <summary>
     /// Where the new cluster keeps its volumes. Left alone, that follows the size the cluster is
@@ -710,7 +745,8 @@
                 SshUser: ownSshUser.Trim(), SshPort: ownSshPort, SshPrivateKey: ownSshPrivateKey.Trim() + "\n",
                 WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes,
                 ServiceAddresses: NullIfBlank(ownServiceAddresses),
-                Volumes: ChosenVolumes);
+                Volumes: ChosenVolumes,
+                SharedApiAddress: SharesApiAddress);
 
             outcome = await OwnClusters.CreateAsync(TenantId, request);
         }
@@ -723,7 +759,8 @@
                 InstallImage: NullIfBlank(ownInstallImage),
                 WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes,
                 ServiceAddresses: NullIfBlank(ownServiceAddresses),
-                Volumes: ChosenVolumes);
+                Volumes: ChosenVolumes,
+                SharedApiAddress: SharesApiAddress);
 
             outcome = await OwnClusters.CreateAsync(TenantId, request);
         }

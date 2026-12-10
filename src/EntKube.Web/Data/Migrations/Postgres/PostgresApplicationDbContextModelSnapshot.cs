@@ -1368,6 +1368,9 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<bool>("SharedApiAddress")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uuid");
 
