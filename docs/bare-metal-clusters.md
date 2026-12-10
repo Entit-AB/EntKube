@@ -198,10 +198,10 @@ dates), `MachineShell` (SSH), `BareMetalClusters`.
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years. For Talos: its documentation says a machine's own
-certificates are renewed only if its kubelet is restarted at least once a year (any upgrade or
-reboot does it). EntKube does not watch for that, and nobody here has seen what happens when it
-is missed.
+certificate authorities, which last ten years. For Talos: its documentation says the kubelet must
+be restarted at least once a year for its certificates to be renewed. EntKube does not watch for
+that. What it is about, and why missing it did no harm here, is in "What the kubelet's yearly
+restart on Talos is about".
 
 ## Why Talos first
 
@@ -442,6 +442,48 @@ The whole test took three minutes, most of it building the cluster. Its first ru
 the "next day" step for a reason of the test's own: the pretend pass had written a day of
 looking ten months ahead, so the next pass thought it had just looked. The test now looks once
 by the real date in between, as the kubeadm test does.
+
+## What the kubelet's yearly restart on Talos is about
+
+Talos' documentation says: "the kubelet needs to be restarted at least once a year in order for
+the certificates to be rotated. Any upgrade/reboot of the node will suffice." Looked into on
+2026-12-10, by hand, on a control plane and a worker (Talos 1.14.7 as containers, Kubernetes
+1.37.1), and in Talos' source.
+
+Which certificate it is:
+
+| On the machine | Lasts | Who renews it |
+| --- | --- | --- |
+| The kubelet's certificate for signing in to the API server | 1 year | The kubelet itself, while it runs (`rotateCertificates: true`) |
+| **The kubelet's certificate for answering on port 10250** (`kubelet.crt`) | 1 year | Nobody while the kubelet runs. It is self-signed and made when the kubelet starts without one |
+| The API server's own certificates | 1 year | Talos, by its documentation (not watched happening here) |
+| etcd's certificate | 10 years | |
+
+So the sentence is about `kubelet.crt`. Talos removes the file when its own kubelet controller
+starts the kubelet, which makes the kubelet write a new one.
+
+What was seen:
+
+- **`talosctl service kubelet restart` did not renew it.** Same certificate before and after. That
+  restart does not go through the controller that removes the file.
+- **Starting the machine again did.** (The container was restarted, standing in for a reboot;
+  `talosctl reboot` is refused in container mode.)
+- **A certificate that had run out did no harm.** A certificate dated to have run out in February
+  2025 was put on the worker and its kubelet restarted. The kubelet served it. The node stayed
+  Ready, and a pod's logs, the node's stats and the kubelet's metrics all still came back through
+  the API server. The API server Talos sets up does not check the kubelet's certificate (it has no
+  `--kubelet-certificate-authority`), and that includes its dates.
+
+What that means: on a cluster EntKube builds, a machine that runs for more than a year without a
+restart ends up with a serving certificate past its date, and nothing that goes through the API
+server notices. Something that talks to a kubelet directly and checks its certificate would be
+refused, but it would be refused from the first day too: the certificate is signed by a
+certificate authority the machine makes up for itself.
+
+Not looked at: a machine installed to disk and really rebooted, a cluster where the kubelet is
+set to ask the cluster for its serving certificate (`serverTLSBootstrap`; then it is a different
+certificate, renewed by the kubelet), and whether Talos renews the API server's own certificates
+in time on a machine that is never restarted.
 
 ## Keeping etcd recoverable
 
