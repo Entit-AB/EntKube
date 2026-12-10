@@ -18,7 +18,9 @@ public sealed record NewKubeadmCluster(
     string SshUser,
     int SshPort,
     string SshPrivateKey,
-    bool WorkloadsOnControlPlanes = false);
+    bool WorkloadsOnControlPlanes = false,
+    string? ServiceAddresses = null,
+    BareMetalStorage Volumes = BareMetalStorage.None);
 
 /// <summary>
 /// Gives a new cluster its pod network, once its first control plane is up and its kubeconfig
@@ -132,6 +134,8 @@ public class KubeadmClusterService(
                 KubernetesVersion = request.KubernetesVersion,
                 IntendedControlPlanes = request.ControlPlanes,
                 WorkloadsOnControlPlanes = request.WorkloadsOnControlPlanes,
+                ServiceAddresses = string.IsNullOrWhiteSpace(request.ServiceAddresses) ? null : request.ServiceAddresses.Trim(),
+                Volumes = request.Volumes,
                 SshUser = request.SshUser,
                 SshPort = request.SshPort,
                 RegistryMirrors = request.RegistryMirrors.Count == 0 ? null : string.Join("\n", request.RegistryMirrors),

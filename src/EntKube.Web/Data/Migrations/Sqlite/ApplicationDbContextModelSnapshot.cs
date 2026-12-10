@@ -1336,6 +1336,9 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("EssentialsStartedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("InstallDisk")
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
@@ -1356,6 +1359,10 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(4000)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ServiceAddresses")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("TEXT");
 
@@ -1367,6 +1374,11 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasColumnType("TEXT");
 
                     b.Property<Guid>("TenantId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Volumes")
+                        .IsRequired()
+                        .HasMaxLength(20)
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("WorkloadsOnControlPlanes")

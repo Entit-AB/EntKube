@@ -733,7 +733,7 @@ public class KubeadmClusterServiceTests : IDisposable
             store, (_, _, _, _) => Task.FromResult<string?>(null),
             NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
 
-        BareMetalClusters door = new BareMetalClusters(talos, Build());
+        BareMetalClusters door = new BareMetalClusters(talos, Build(), Essentials());
 
         // Act
         BareMetalOutcome snapshot = await door.TakeSnapshotAsync(tenantId, clusterId);
@@ -758,6 +758,107 @@ public class KubeadmClusterServiceTests : IDisposable
         outcome.Succeeded.Should().BeFalse();
         outcome.Message.Should().Contain("not found");
         machines.Asked.Should().BeEmpty();
+    }
+
+    // ──────── Load balancer and volumes, chosen once when the cluster is created ────────
+
+    private BareMetalEssentialsInstaller Essentials() =>
+        new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory));
+
+    /// <summary>The door the pages use, with the kubeadm service behind it and a Talos service nobody reaches.</summary>
+    private BareMetalClusters Door()
+    {
+        TalosClusterService talos = new TalosClusterService(
+            testDb.Factory, testDb.CreateVaultService(),
+            (_, _, _) => Task.FromResult(new TalosCommandResult(1, "", "not a Talos machine")),
+            store, (_, _, _, _) => Task.FromResult<string?>(null),
+            NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
+
+        return new BareMetalClusters(talos, Build(), Essentials());
+    }
+
+    private async Task<List<string>> QueuedComponents(Guid clusterId)
+    {
+        using ApplicationDbContext db = testDb.CreateContext();
+        List<Guid> runs = await db.BootstrapRuns.Where(r => r.ClusterId == clusterId).Select(r => r.Id).ToListAsync();
+        return await db.BootstrapStepRuns.Where(s => runs.Contains(s.BootstrapRunId)).OrderBy(s => s.Order).Select(s => s.Key).ToListAsync();
+    }
+
+    [Fact]
+    public async Task Create_WithAddressesAndVolumes_OnAClusterThatRunsWorkloadsEverywhere_StartsInstallingThemAtOnce()
+    {
+        // Arrange — one machine that is control plane and worker at once.
+        machines.Fresh("10.0.0.21");
+        NewKubeadmCluster request = Request(controlPlanes: 1) with
+        {
+            WorkloadsOnControlPlanes = true, ServiceAddresses = "10.0.0.200-10.0.0.210", Volumes = BareMetalStorage.LocalVolumes
+        };
+
+        // Act
+        BareMetalOutcome outcome = await Door().CreateAsync(tenantId, request);
+
+        // Assert — the operator was asked once and is told what is happening.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        BareMetalCluster stored = await Stored(outcome.ClusterId!.Value);
+        stored.ServiceAddresses.Should().Be("10.0.0.200-10.0.0.210");
+        stored.Volumes.Should().Be(BareMetalStorage.LocalVolumes);
+        stored.EssentialsStartedAt.Should().NotBeNull();
+        (await QueuedComponents(stored.ClusterId)).Should().Equal("metallb", "metallb-address-pool", "local-path-provisioner");
+        outcome.Message.Should().Contain("load balancer");
+    }
+
+    [Fact]
+    public async Task Create_WithAddressesThatIncludeTheMachineItself_IsRefusedBeforeTheMachineIsAsked()
+    {
+        // Arrange
+        machines.Fresh("10.0.0.21");
+        NewKubeadmCluster request = Request() with { ServiceAddresses = "10.0.0.20-10.0.0.30", Volumes = BareMetalStorage.LocalVolumes };
+
+        // Act
+        BareMetalOutcome outcome = await Door().CreateAsync(tenantId, request);
+
+        // Assert — a pool that answered for a machine would take the machine off the network.
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.21");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TheFirstWorker_OfAClusterWhoseControlPlanesKeepWorkloadsOff_IsWhatStartsTheInstall()
+    {
+        // Arrange — created with a plan, but nothing can run a pod yet.
+        machines.Fresh("10.0.0.21");
+        NewKubeadmCluster request = Request() with { ServiceAddresses = "10.0.0.200-10.0.0.210", Volumes = BareMetalStorage.Replicated };
+        BareMetalOutcome created = await Door().CreateAsync(tenantId, request);
+        created.Succeeded.Should().BeTrue(created.Message);
+        Guid clusterId = created.ClusterId!.Value;
+        (await QueuedComponents(clusterId)).Should().BeEmpty("no machine can run workloads yet");
+        created.Message.Should().Contain("first worker");
+
+        // Act
+        machines.Fresh("10.0.0.31");
+        BareMetalOutcome added = await Door().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, fingerprint: null);
+
+        // Assert
+        added.Succeeded.Should().BeTrue(added.Message);
+        (await QueuedComponents(clusterId)).Should().Equal("metallb", "metallb-address-pool", "longhorn");
+        added.Message.Should().Contain("load balancer");
+    }
+
+    [Fact]
+    public async Task AMachineThatCouldNotBeAdded_StartsNothing()
+    {
+        // Arrange
+        machines.Fresh("10.0.0.21");
+        NewKubeadmCluster request = Request() with { ServiceAddresses = "10.0.0.200-10.0.0.210", Volumes = BareMetalStorage.LocalVolumes };
+        Guid clusterId = (await Door().CreateAsync(tenantId, request)).ClusterId!.Value;
+
+        // Act — nothing answers on that address.
+        BareMetalOutcome added = await Door().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, fingerprint: null);
+
+        // Assert
+        added.Succeeded.Should().BeFalse();
+        (await QueuedComponents(clusterId)).Should().BeEmpty();
     }
 
     // ──────── The pretend machines ────────

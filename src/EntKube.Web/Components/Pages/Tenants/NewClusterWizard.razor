@@ -2,8 +2,7 @@
 @using EntKube.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ClusterBlueprintService BlueprintService
-@inject EntKube.Web.Services.BareMetal.TalosClusterService TalosClusters
-@inject EntKube.Web.Services.BareMetal.KubeadmClusterService KubeadmClusters
+@inject EntKube.Web.Services.BareMetal.BareMetalClusters OwnClusters
 @inject StorageService StorageService
 @inject TenantService TenantService
 @inject ToastService Toasts
@@ -332,8 +331,10 @@
                         <label class="form-label small mb-0" for="own-image">Installer image (optional)</label>
                         <input id="own-image" class="form-control form-control-sm font-monospace" placeholder="factory.talos.dev/metal-installer/&lt;schematic&gt;:v1.14.7" @bind="ownInstallImage" disabled="@busy" />
                         <div class="form-text">
-                            Only when the machines need Talos system extensions, for example iscsi-tools and util-linux-tools
-                            for replicated volumes (Longhorn). Leave empty for the image that ships with Talos.
+                            Leave empty and EntKube chooses: the image that ships with Talos, or for replicated volumes
+                            the image-factory one that has iSCSI in it. Give your own only when the machines cannot reach
+                            <code>factory.talos.dev</code> or need other system extensions; for replicated volumes it
+                            must include iscsi-tools and util-linux-tools.
                         </div>
                     </div>
                 }
@@ -344,6 +345,36 @@
                             Control planes also run workloads and answer for load-balancer addresses
                         </label>
                         <div class="form-text mt-0">For a small cluster with no machines to spare. A large one keeps them apart.</div>
+                    </div>
+                </div>
+                @* A cloud hands a cluster an address for every Service and a volume for every claim.
+                   Here the operator is asked once, and EntKube installs both when a machine can run them. *@
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-addresses">Addresses for your Services</label>
+                    <input id="own-addresses" class="form-control form-control-sm" placeholder="192.168.10.240-192.168.10.250"
+                           @bind="ownServiceAddresses" disabled="@busy" />
+                    <div class="form-text">
+                        Free addresses on the machines' own network, as <code>first-last</code> or a CIDR block. Each Service of
+                        type LoadBalancer is given one. They must not be handed out by DHCP or used by anything else.
+                        Leave empty and no load balancer is installed.
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label small mb-0" for="own-volumes">Volumes</label>
+                    <select id="own-volumes" class="form-select form-select-sm" @bind="ownVolumes" disabled="@busy">
+                        <option value="@AutomaticVolumes">Chosen for you (@Describe(EntKube.Web.Services.BareMetal.BareMetalPlan.SuggestedVolumes(ownControlPlanes)))</option>
+                        <option value="@nameof(BareMetalStorage.Replicated)">@Describe(BareMetalStorage.Replicated)</option>
+                        <option value="@nameof(BareMetalStorage.LocalVolumes)">@Describe(BareMetalStorage.LocalVolumes)</option>
+                        <option value="@nameof(BareMetalStorage.None)">None: I install my own</option>
+                    </select>
+                    <div class="form-text">
+                        @(ChosenVolumes switch
+                        {
+                            BareMetalStorage.Replicated => "Each volume is kept on three machines, so a machine can be lost. With fewer machines the volumes work and report as degraded until more have joined.",
+                            BareMetalStorage.LocalVolumes => "A volume lives on the disk of the machine its pod runs on. Simple and fast, and lost with that machine.",
+                            _ => "No storage class is installed. Claims wait until you install one."
+                        })
+                        Both are installed as soon as a machine that runs workloads has joined.
                     </div>
                 </div>
                 <div class="col-md-12">
@@ -439,9 +470,29 @@
     private BareMetalBase ownBase = BareMetalBase.Talos;
     private string ownInstallImage = "";
     private bool ownWorkloadsOnControlPlanes;
+    private string ownServiceAddresses = "";
+    private string ownVolumes = AutomaticVolumes;
     private string ownSshUser = "";
     private int ownSshPort = 22;
     private string ownSshPrivateKey = "";
+
+    private const string AutomaticVolumes = "automatic";
+
+    /// <summary>
+    /// Where the new cluster keeps its volumes. Left alone, that follows the size the cluster is
+    /// meant to have: copied across machines for three control planes or more, on the machine for one.
+    /// </summary>
+    private BareMetalStorage ChosenVolumes =>
+        ownVolumes == AutomaticVolumes
+            ? EntKube.Web.Services.BareMetal.BareMetalPlan.SuggestedVolumes(ownControlPlanes)
+            : Enum.Parse<BareMetalStorage>(ownVolumes);
+
+    private static string Describe(BareMetalStorage volumes) => volumes switch
+    {
+        BareMetalStorage.Replicated => "Copied across machines",
+        BareMetalStorage.LocalVolumes => "On the machine the pod runs on",
+        _ => "None"
+    };
 
     // The newest Kubernetes each kind of machine was tried with.
     private const string TalosKubernetesVersion = "1.37.1";
@@ -657,9 +708,11 @@
                 environmentId, ownName.Trim(), ownEndpoint.Trim(), ownKubernetesVersion.Trim(), ownControlPlanes,
                 ownFirstAddress.Trim(), NullIfBlank(ownFingerprint), mirrors,
                 SshUser: ownSshUser.Trim(), SshPort: ownSshPort, SshPrivateKey: ownSshPrivateKey.Trim() + "\n",
-                WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes);
+                WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes,
+                ServiceAddresses: NullIfBlank(ownServiceAddresses),
+                Volumes: ChosenVolumes);
 
-            outcome = await KubeadmClusters.CreateAsync(TenantId, request);
+            outcome = await OwnClusters.CreateAsync(TenantId, request);
         }
         else
         {
@@ -668,9 +721,11 @@
                 NullIfBlank(ownInstallDisk), ownFirstAddress.Trim(), NullIfBlank(ownFingerprint),
                 RegistryMirrors: mirrors,
                 InstallImage: NullIfBlank(ownInstallImage),
-                WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes);
+                WorkloadsOnControlPlanes: ownWorkloadsOnControlPlanes,
+                ServiceAddresses: NullIfBlank(ownServiceAddresses),
+                Volumes: ChosenVolumes);
 
-            outcome = await TalosClusters.CreateAsync(TenantId, request);
+            outcome = await OwnClusters.CreateAsync(TenantId, request);
         }
 
         if (!outcome.Succeeded)

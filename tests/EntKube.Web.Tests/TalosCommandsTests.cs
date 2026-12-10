@@ -188,6 +188,33 @@ public class TalosCommandsTests
     }
 
     [Fact]
+    public void GenerateConfig_ForReplicatedVolumes_MountsTheirDirectoryIntoTheKubeletOnEveryMachine()
+    {
+        // Longhorn keeps its copies in a directory on the machine and hands volumes to pods from
+        // inside it. On Talos the kubelet runs in a container of its own and sees only what
+        // Talos gives it, so without a directory it can see every volume would fail to attach.
+        // Talos 1.14 refuses the older machine.kubelet.extraMounts; a directory user volume is its way.
+        IReadOnlyList<string> replicated = TalosCommands.GenerateConfig(
+            "prod", "https://10.0.0.10:6443", "/w/secrets.yaml", "/w/out", "1.37.1", null, [],
+            replicatedVolumes: true);
+        IReadOnlyList<string> plain = TalosCommands.GenerateConfig(
+            "prod", "https://10.0.0.10:6443", "/w/secrets.yaml", "/w/out", "1.37.1", null, []);
+
+        // Every machine, not only control planes: volumes live where the workloads are.
+        int flag = replicated.ToList().IndexOf("--config-patch");
+        flag.Should().BeGreaterThan(0);
+        replicated[flag + 1].Should().Be(TalosCommands.ReplicatedVolumesPatch);
+
+        using System.Text.Json.JsonDocument patch = System.Text.Json.JsonDocument.Parse(replicated[flag + 1]);
+        patch.RootElement.GetProperty("kind").GetString().Should().Be("UserVolumeConfig");
+        patch.RootElement.GetProperty("volumeType").GetString().Should().Be("directory");
+        TalosCommands.ReplicatedVolumesDirectory.Should().Be("/var/mnt/" + patch.RootElement.GetProperty("name").GetString());
+        replicated.Should().NotContain(a => a.Contains("extraMounts"));
+
+        plain.Should().NotContain("--config-patch");
+    }
+
+    [Fact]
     public void ApplyToWaitingMachine_PinsTheMachineWhenAFingerprintIsKnown()
     {
         // Act

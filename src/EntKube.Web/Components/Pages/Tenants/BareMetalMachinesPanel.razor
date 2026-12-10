@@ -259,6 +259,31 @@
                 </div>
             }
 
+            @* What was chosen when the cluster was created, and where that stands. EntKube installs
+               it by itself, once, when a machine that runs workloads has joined. *@
+            @if (cluster.HasEssentialsPlanned)
+            {
+                <div class="small mt-3 @(cluster.EssentialsStartedAt is null ? "text-warning-emphasis" : "text-muted")">
+                    <i class="bi @(cluster.EssentialsStartedAt is null ? "bi-hourglass-split" : "bi-check2-circle") me-1"></i>
+                    Chosen with the cluster:
+                    @(string.IsNullOrWhiteSpace(cluster.ServiceAddresses) ? "no load balancer" : $"Service addresses {cluster.ServiceAddresses}"),
+                    @(cluster.Volumes switch
+                    {
+                        BareMetalStorage.Replicated => "volumes copied across machines",
+                        BareMetalStorage.LocalVolumes => "volumes on the machine the pod runs on",
+                        _ => "no volumes"
+                    }).
+                    @if (cluster.EssentialsStartedAt is null)
+                    {
+                        <span>Installed by EntKube when the first machine that runs workloads has joined.</span>
+                    }
+                    else
+                    {
+                        <span>EntKube started installing them on @cluster.EssentialsStartedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC; see the Bootstrap tab.</span>
+                    }
+                </div>
+            }
+
             @if (CanManage && cluster.Machines.Count > 0)
             {
                 @* What a cloud would have handed this cluster and a rack does not: addresses for
@@ -396,6 +421,7 @@
     private bool confirmRestore;
     private bool confirmDecommission;
     private bool withoutSnapshot;
+    private bool essentialsPrefilled;
     private string essentialsRange = "";
     private BareMetalStorage essentialsStorage = BareMetalStorage.LocalVolumes;
     private int essentialsCopies = 3;
@@ -424,6 +450,16 @@
             chosenStorageLinkId = cluster.SnapshotStorageLinkId ?? Guid.Empty;
             recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
             lastSnapshot = recentSnapshots.FirstOrDefault();
+
+            // The form below starts from what was chosen with the cluster, so running it by
+            // hand repeats that choice unless the operator changes it.
+
+            if (!essentialsPrefilled && cluster.HasEssentialsPlanned)
+            {
+                essentialsRange = cluster.ServiceAddresses ?? "";
+                essentialsStorage = cluster.Volumes;
+                essentialsPrefilled = true;
+            }
         }
     }
 

@@ -49,7 +49,9 @@ public sealed record NewTalosCluster(
     string? FirstMachineFingerprint,
     IReadOnlyList<string> RegistryMirrors,
     string? InstallImage = null,
-    bool WorkloadsOnControlPlanes = false);
+    bool WorkloadsOnControlPlanes = false,
+    string? ServiceAddresses = null,
+    BareMetalStorage Volumes = BareMetalStorage.None);
 
 /// <summary>How a request ended, in words for the operator. A refusal changes nothing.</summary>
 public sealed record BareMetalOutcome(bool Succeeded, string Message, Guid? ClusterId = null)
@@ -163,6 +165,8 @@ public class TalosClusterService(
                 InstallDisk = request.InstallDisk,
                 InstallImage = string.IsNullOrWhiteSpace(request.InstallImage) ? null : request.InstallImage.Trim(),
                 WorkloadsOnControlPlanes = request.WorkloadsOnControlPlanes,
+                ServiceAddresses = string.IsNullOrWhiteSpace(request.ServiceAddresses) ? null : request.ServiceAddresses.Trim(),
+                Volumes = request.Volumes,
                 RegistryMirrors = request.RegistryMirrors.Count == 0 ? null : string.Join("\n", request.RegistryMirrors),
                 ChangeInProgress = "creating the cluster",
                 ChangeStartedAt = DateTime.UtcNow,
@@ -1151,7 +1155,8 @@ public class TalosClusterService(
             await MustAsync(
                 TalosCommands.GenerateConfig(
                     name, cluster.Endpoint, secretsFile, directory, cluster.KubernetesVersion, cluster.InstallDisk, mirrors,
-                    cluster.InstallImage, cluster.WorkloadsOnControlPlanes),
+                    cluster.InstallImage, cluster.WorkloadsOnControlPlanes,
+                    replicatedVolumes: cluster.Volumes == BareMetalStorage.Replicated),
                 Quick, "produce the cluster's configuration", ct);
 
             ConfigurationFiles files = new ConfigurationFiles(

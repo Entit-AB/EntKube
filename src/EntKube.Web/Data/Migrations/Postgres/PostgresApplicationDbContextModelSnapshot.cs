@@ -1341,6 +1341,9 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<DateTime?>("EssentialsStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("InstallDisk")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -1361,6 +1364,10 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
+                    b.Property<string>("ServiceAddresses")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uuid");
 
@@ -1373,6 +1380,11 @@ namespace EntKube.Web.Data.Migrations.Postgres
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Volumes")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<bool>("WorkloadsOnControlPlanes")
                         .HasColumnType("boolean");
