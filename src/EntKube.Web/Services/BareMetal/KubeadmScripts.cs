@@ -10,7 +10,12 @@ namespace EntKube.Web.Services.BareMetal;
 /// its API is reached on (host and port, without the https), its Kubernetes version, and
 /// whether control planes also run ordinary workloads.
 /// </summary>
-public sealed record KubeadmShape(string ClusterName, string ApiHostAndPort, string KubernetesVersion, bool WorkloadsOnControlPlanes);
+public sealed record KubeadmShape(
+    string ClusterName, string ApiHostAndPort, string KubernetesVersion, bool WorkloadsOnControlPlanes, bool SharedApiAddress = false)
+{
+    /// <summary>The address the control planes share for the API, or null when they share none.</summary>
+    public string? SharedAddress => SharedApiAddress ? ApiHostAndPort[..ApiHostAndPort.LastIndexOf(':')] : null;
+}
 
 /// <summary>What a machine said about itself when EntKube first looked at it.</summary>
 public sealed record KubeadmMachineFacts(
@@ -72,6 +77,82 @@ public static partial class KubeadmScripts
           sleep 2
         done
         """;
+
+    // Right after a control plane left, the shared API address moves to another one, and for
+    // a few seconds nobody answers on it. A script that is about to ask the API waits for it.
+    private const string WaitForTheApi = """
+        for attempt in $(seq 1 30); do
+          kubectl get --raw /readyz > /dev/null 2>&1 && break
+          sleep 2
+        done
+        """;
+
+    // ──────── The shared API address ────────
+
+    /// <summary>
+    /// Find the network card that holds this machine's own address. The shared address goes
+    /// on the same card: that is the network the other control planes can take it over on.
+    /// </summary>
+    private static string FindTheNetworkCard(string address, string sharedAddress) => $$"""
+        CARD=$(ip -o -4 addr show | awk -v own="{{Address(address)}}" '{ split($4, parts, "/"); if (parts[1] == own) { print $2; exit } }')
+        [ -n "$CARD" ] || { echo "No network card on this machine holds {{Address(address)}}, so it cannot answer on the shared API address {{Address(sharedAddress)}}." >&2; exit 1; }
+        """;
+
+    /// <summary>
+    /// Before kubeadm starts a control plane from nothing: put the shared address on this
+    /// machine by hand. kubeadm talks to the cluster through that address while it sets the
+    /// cluster up, and what will announce the address afterwards cannot start before the
+    /// cluster exists. Nothing when the cluster shares no address.
+    /// </summary>
+    private static string HoldTheSharedAddress(KubeadmShape shape, string address) => shape.SharedAddress is not { } shared ? "" : $$"""
+        {{FindTheNetworkCard(address, shared)}}
+        ip addr replace {{Address(shared)}}/32 dev "$CARD"
+        """;
+
+    /// <summary>What to do when kubeadm failed while the address was held by hand: let go of it.</summary>
+    private static string LetGoOfTheSharedAddress(KubeadmShape shape) => shape.SharedAddress is not { } shared ? "" : $$"""
+        ip addr del {{Address(shared)}}/32 dev "$CARD" 2> /dev/null || true;
+        """;
+
+    /// <summary>
+    /// Once this machine is a control plane: have its kubelet run kube-vip, which holds the
+    /// shared address together with the other control planes. They agree through the cluster's
+    /// own API which one of them has the address, and another takes it over when that one goes.
+    ///
+    /// kube-vip writes its own pod description, so it always fits the version that is run.
+    /// </summary>
+    /// <param name="first">True on a control plane that was just started from nothing: then we wait until the address is really announced.</param>
+    private static string AnnounceTheSharedAddress(KubeadmShape shape, string address, bool first)
+    {
+        if (shape.SharedAddress is not { } shared)
+        {
+            return "";
+        }
+
+        // On the first control plane nothing else can hold the address yet. We wait until
+        // kube-vip says it does, and until the API answers there.
+
+        string untilItIsHeld = first
+            ? $$"""
+              held=no
+              for attempt in $(seq 1 60); do
+                holder=$(kubectl -n kube-system get lease plndr-cp-lock -o jsonpath='{.spec.holderIdentity}' 2> /dev/null || true)
+                if [ -n "$holder" ] && kubectl get --raw /readyz > /dev/null 2>&1; then held=yes; break; fi
+                sleep 2
+              done
+              [ "$held" = yes ] || { echo "The control plane is up, but nothing announces the shared API address {{Address(shared)}}. Look at the kube-vip pod in kube-system on this machine." >&2; exit 1; }
+              """
+            : "";
+
+        return $$"""
+            {{FindTheNetworkCard(address, shared)}}
+            ctr -n k8s.io images pull --hosts-dir /etc/containerd/certs.d {{BareMetalPlan.KubeVipImage}} > /var/log/entkube-kube-vip.log 2>&1 || { tail -n 5 /var/log/entkube-kube-vip.log >&2; exit 1; }
+            ctr -n k8s.io run --rm --net-host {{BareMetalPlan.KubeVipImage}} entkube-kube-vip-manifest /kube-vip manifest pod               --interface "$CARD" --address {{Address(shared)}} --controlplane --arp --leaderElection               > /etc/kubernetes/entkube/kube-vip.yaml 2>> /var/log/entkube-kube-vip.log || { tail -n 5 /var/log/entkube-kube-vip.log >&2; exit 1; }
+            grep -q '^kind: Pod' /etc/kubernetes/entkube/kube-vip.yaml || { echo "kube-vip did not describe a pod for the kubelet to run." >&2; exit 1; }
+            install -m 0600 /etc/kubernetes/entkube/kube-vip.yaml /etc/kubernetes/manifests/kube-vip.yaml
+            {{untilItIsHeld}}
+            """;
+    }
 
     // etcd runs as a container kubeadm started, and its own tools are inside that container.
     private const string EtcdTool = """
@@ -275,7 +356,9 @@ public static partial class KubeadmScripts
         {{WaitForTheRuntime}}
         {{ControlPlaneFiles(encryptionKey)}}
         {{ClusterConfiguration(shape, address)}}
-        kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml > /var/log/entkube-kubeadm-init.log 2>&1 || { tail -n 25 /var/log/entkube-kubeadm-init.log >&2; exit 1; }
+        {{HoldTheSharedAddress(shape, address)}}
+        kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml > /var/log/entkube-kubeadm-init.log 2>&1 || { {{LetGoOfTheSharedAddress(shape)}} tail -n 25 /var/log/entkube-kubeadm-init.log >&2; exit 1; }
+        {{AnnounceTheSharedAddress(shape, address, first: true)}}
         echo "initialised=$(hostname | tr '[:upper:]' '[:lower:]')"
         """);
 
@@ -436,6 +519,7 @@ public static partial class KubeadmScripts
             : "";
 
         return Wrap("join-material", $$"""
+            {{WaitForTheApi}}
             {{certificates}}
             echo "token=$(kubeadm token create --ttl 30m)"
             echo "hash=sha256:$(openssl x509 -pubkey -noout -in /etc/kubernetes/pki/ca.crt | openssl pkey -pubin -outform der | openssl dgst -sha256 -hex | awk '{print $NF}')"
@@ -519,6 +603,8 @@ public static partial class KubeadmScripts
               tail -n 25 /var/log/entkube-kubeadm-join.log >&2
               exit 1
             fi
+
+            {{(asControlPlane ? AnnounceTheSharedAddress(shape, address, first: false) : "")}}
 
             echo "joined=$(hostname | tr '[:upper:]' '[:lower:]')"
             """);
@@ -666,7 +752,9 @@ public static partial class KubeadmScripts
         mv {{TransferDirectory}}/etcd /var/lib/etcd
         chmod 0700 /var/lib/etcd
 
-        kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml --ignore-preflight-errors=DirAvailable--var-lib-etcd > /var/log/entkube-kubeadm-init.log 2>&1 || { tail -n 25 /var/log/entkube-kubeadm-init.log >&2; exit 1; }
+        {{HoldTheSharedAddress(shape, address)}}
+        kubeadm init --config /etc/kubernetes/entkube/kubeadm.yaml --ignore-preflight-errors=DirAvailable--var-lib-etcd > /var/log/entkube-kubeadm-init.log 2>&1 || { {{LetGoOfTheSharedAddress(shape)}} tail -n 25 /var/log/entkube-kubeadm-init.log >&2; exit 1; }
+        {{AnnounceTheSharedAddress(shape, address, first: true)}}
         rm -rf {{TransferDirectory}}
         echo "rebuilt=$NODE"
         """);
@@ -675,11 +763,13 @@ public static partial class KubeadmScripts
 
     /// <summary>Run on a control plane: move a node's workloads elsewhere before the machine leaves.</summary>
     public static string Drain(string nodeName) => Wrap("drain", $"""
+        {WaitForTheApi}
         kubectl drain {NodeName(nodeName)} --ignore-daemonsets --delete-emptydir-data --force --timeout=180s > /dev/null 2>&1
         """);
 
     /// <summary>Run on a control plane: take a machine that has left out of the list of nodes.</summary>
     public static string DeleteNode(string nodeName) => Wrap("delete-node", $"""
+        {WaitForTheApi}
         kubectl delete node {NodeName(nodeName)} --ignore-not-found --timeout=60s > /dev/null
         """);
 
@@ -689,9 +779,11 @@ public static partial class KubeadmScripts
     /// firewall is left alone too: on a machine that drops by default, emptying it would cut
     /// EntKube off in the middle of the script.
     /// </summary>
-    public static string Reset() => Wrap("reset", $$"""
+    /// <param name="shape">The cluster the machine is leaving. When its control planes share the API address, the machine lets go of it too.</param>
+    public static string Reset(KubeadmShape? shape = null) => Wrap("reset", $$"""
         kubeadm reset -f > /var/log/entkube-kubeadm-reset.log 2>&1 || true
         rm -rf /etc/cni/net.d /etc/kubernetes/entkube /var/lib/etcd {{TransferDirectory}} /root/.kube
+        {{DropTheSharedAddress(shape)}}
 
         for link in cilium_host cilium_net cilium_vxlan flannel.1 cni0 kube-ipvs0; do
           ip link delete "$link" 2> /dev/null || true
@@ -699,6 +791,17 @@ public static partial class KubeadmScripts
 
         echo "reset=yes"
         """);
+
+    /// <summary>
+    /// What announced the shared address is stopped with everything else, and may not have had
+    /// the time to take the address off the machine. A machine that kept it would go on
+    /// answering for a cluster it has left.
+    /// </summary>
+    private static string DropTheSharedAddress(KubeadmShape? shape) => shape?.SharedAddress is not { } shared ? "" : $$"""
+        for card in $(ip -o -4 addr show | awk -v shared="{{Address(shared)}}" '{ split($4, parts, "/"); if (parts[1] == shared) print $2 }'); do
+          ip addr del {{Address(shared)}}/32 dev "$card" 2> /dev/null || true
+        done
+        """;
 
     // ──────── Checking what goes into a script ────────
 

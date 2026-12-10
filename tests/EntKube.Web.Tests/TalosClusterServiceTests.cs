@@ -545,6 +545,182 @@ public class TalosClusterServiceTests : IDisposable
         machines.Asked.First(a => a.Contains("gen") && a.Contains("config")).Should().NotContain("--config-patch");
     }
 
+    // ──────── The shared API address ────────
+
+    private const string SharedPatchOn = """{"apiVersion":"v1alpha1","kind":"Layer2VIPConfig","name":"10.0.0.10","link":""";
+
+    [Fact]
+    public async Task Create_WithASharedApiAddress_TellsTheFirstControlPlaneWhichOfItsCardsAnswersOnIt()
+    {
+        // Arrange — the operator set 10.0.0.10 aside for the cluster. This machine holds its
+        // own address on a card called eno1.
+        machines.Waiting("10.0.0.21", card: "eno1");
+
+        // Act
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true });
+
+        // Assert — the machine is told to answer on the shared address, on that card.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Patches["10.0.0.21"].Should().ContainSingle().Which.Should().Be(SharedPatchOn + "\"eno1\"}");
+        (await Stored(outcome.ClusterId!.Value)).SharedApiAddress.Should().BeTrue();
+
+        // And EntKube goes on talking to the machine at its own address, never the shared one:
+        // that address only exists while etcd works, which is exactly when it is not needed.
+        machines.Asked.Where(a => a.Contains("--nodes")).Should().OnlyContain(a => !a.Contains("10.0.0.10"));
+    }
+
+    [Fact]
+    public async Task Create_WithoutASharedApiAddress_AsksNoMachineAboutItsCardsAndAddsNothing()
+    {
+        machines.Waiting("10.0.0.21");
+
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, Request());
+
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Patches["10.0.0.21"].Should().BeEmpty();
+        machines.Asked.Should().NotContain(a => a.Contains("addresses"));
+        (await Stored(outcome.ClusterId!.Value)).SharedApiAddress.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("https://10.0.0.21:6443", "first machine's own")]
+    [InlineData("https://api.rack.example:6443", "IPv4 address")]
+    [InlineData("https://10.0.0.10:8443", "port 6443")]
+    public async Task Create_WithASharedApiAddressTheControlPlanesCannotShare_IsRefusedBeforeAnyMachineIsTouched(string endpoint, string because)
+    {
+        // Arrange
+        machines.Waiting("10.0.0.21");
+
+        // Act
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, Request() with { Endpoint = endpoint, SharedApiAddress = true });
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain(because);
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Create_WithASharedApiAddress_OnAMachineThatDoesNotListItsOwnAddress_FailsAndSaysWhy()
+    {
+        // Arrange — EntKube reaches the machine through an address that is not the machine's
+        // own, so there is no card to point at.
+        machines.Waiting("10.0.0.21", card: null);
+
+        // Act
+        BareMetalOutcome outcome = await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true });
+
+        // Assert — nothing was handed to the machine, and the operator is told what is in the way.
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("which of its network cards").And.Contain("10.0.0.10");
+        machines.Asked.Should().NotContain(a => a.Contains("apply-config"));
+    }
+
+    [Fact]
+    public async Task AddMachine_ToAClusterWithASharedApiAddress_TellsControlPlanesToAnswerOnItAndWorkersNothing()
+    {
+        // Arrange
+        machines.Waiting("10.0.0.21");
+        BareMetalOutcome created = await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true });
+        Guid clusterId = created.ClusterId!.Value;
+        (await Build().SetSnapshotDestinationAsync(tenantId, clusterId, storageLinkId)).Succeeded.Should().BeTrue();
+        machines.Waiting("10.0.0.22", card: "bond0");
+        machines.Waiting("10.0.0.31", card: "eno1");
+
+        // Act
+        BareMetalOutcome controlPlane = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.22", BareMetalMachineRole.ControlPlane, null);
+        BareMetalOutcome worker = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, null);
+
+        // Assert — every control plane helps hold the address, each on its own card. A worker
+        // never does: it could not serve the API if it won the address.
+        controlPlane.Succeeded.Should().BeTrue(controlPlane.Message);
+        worker.Succeeded.Should().BeTrue(worker.Message);
+        machines.Patches["10.0.0.22"].Should().ContainSingle().Which.Should().Be(SharedPatchOn + "\"bond0\"}");
+        machines.Patches["10.0.0.31"].Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AddMachine_AtTheSharedApiAddressItself_IsRefused()
+    {
+        // Arrange
+        machines.Waiting("10.0.0.21");
+        Guid clusterId = (await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true })).ClusterId!.Value;
+        machines.Asked.Clear();
+
+        // Act
+        BareMetalOutcome outcome = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.10", BareMetalMachineRole.Worker, null);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("address of its own");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restore_OfAClusterWithASharedApiAddress_TellsTheRebuiltControlPlaneToAnswerOnItAgain()
+    {
+        // Arrange — a cluster with a shared address loses its only control plane.
+        machines.Waiting("10.0.0.21");
+        Guid clusterId = (await Build().CreateAsync(tenantId, Request() with { SharedApiAddress = true })).ClusterId!.Value;
+        (await Build().SetSnapshotDestinationAsync(tenantId, clusterId, storageLinkId)).Succeeded.Should().BeTrue();
+        (await Build().TakeSnapshotAsync(tenantId, clusterId)).Succeeded.Should().BeTrue();
+        Guid snapshotId = (await Build().ListSnapshotsAsync(tenantId, clusterId, take: 1)).Single().Id;
+        machines.Dies("10.0.0.21");
+        machines.Waiting("10.0.0.41", card: "eno2");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestoreAsync(tenantId, clusterId, snapshotId, "10.0.0.41", null);
+
+        // Assert — without this the cluster would come back with nobody at its front door.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Patches["10.0.0.41"].Should().ContainSingle().Which.Should().Be(SharedPatchOn + "\"eno2\"}");
+    }
+
+    [Fact]
+    public async Task Create_WithASharedApiAddressSomethingAlreadyAnswersAt_IsRefusedBeforeAnyMachineIsTouched()
+    {
+        // Arrange — the address the operator typed is their own load balancer's.
+        machines.Waiting("10.0.0.21");
+        List<string> knockedAt = [];
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), (host, port, _) =>
+        {
+            knockedAt.Add($"{host}:{port}");
+            return Task.FromResult(true);
+        });
+
+        // Act
+        BareMetalOutcome outcome = await door.CreateAsync(tenantId, Request() with { SharedApiAddress = true });
+
+        // Assert — two things announcing one address would take turns being reached.
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("already answers at 10.0.0.10");
+        knockedAt.Should().Equal("10.0.0.10:6443");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Create_WithASharedApiAddressNobodyAnswersAt_GoesAhead_AndAnAddressThatIsNotSharedIsNeverKnockedAt()
+    {
+        // Arrange
+        machines.Waiting("10.0.0.21");
+        machines.Waiting("10.0.0.51");
+        int knocks = 0;
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), (_, _, _) =>
+        {
+            knocks++;
+            return Task.FromResult(false);
+        });
+
+        // Act
+        BareMetalOutcome shared = await door.CreateAsync(tenantId, Request() with { SharedApiAddress = true });
+        BareMetalOutcome provided = await door.CreateAsync(tenantId, Request(address: "10.0.0.51") with { Name = "rack-two", Endpoint = "https://10.0.0.11:6443" });
+
+        // Assert — a load balancer of the site's own is supposed to answer already.
+        shared.Succeeded.Should().BeTrue(shared.Message);
+        provided.Succeeded.Should().BeTrue(provided.Message);
+        knocks.Should().Be(1);
+    }
+
     /// <summary>The kubeadm side of the shared door. These tests are about Talos clusters, so it is never asked.</summary>
     private KubeadmClusterService NoKubeadm() =>
         new KubeadmClusterService(testDb.Factory, testDb.CreateVaultService(), new SilentMachines(), store,
@@ -1074,7 +1250,25 @@ public class TalosClusterServiceTests : IDisposable
         /// <summary>The content of the file etcd was last started from, when it was started from one.</summary>
         public string? RecoveredFrom { get; private set; }
 
-        public void Waiting(string address) => stage[address] = "maintenance";
+        public void Waiting(string address, string? card = "enp0s2")
+        {
+            stage[address] = "maintenance";
+
+            if (card is null)
+            {
+                CardOf.Remove(address);
+            }
+            else
+            {
+                CardOf[address] = card;
+            }
+        }
+
+        /// <summary>The network card each machine holds its own address on. A machine without one does not list its address.</summary>
+        public Dictionary<string, string> CardOf { get; } = [];
+
+        /// <summary>What each machine was handed on top of the configuration every machine of its role gets.</summary>
+        public Dictionary<string, List<string>> Patches { get; } = [];
 
         public void Running(string address) => stage[address] = "running";
 
@@ -1127,8 +1321,18 @@ public class TalosClusterServiceTests : IDisposable
                 return Ok($$"""{ "node": "{{node}}", "spec": { "stage": "{{current}}", "status": { "ready": true, "unmetConditions": [] } } }""");
             }
 
+            if (arguments.Contains("addresses"))
+            {
+                // One document per address, one after the other, the way talosctl prints them.
+
+                return Ok(
+                    """{ "spec": { "address": "127.0.0.1/8", "linkName": "lo" } }""" + "\n"
+                    + (CardOf.TryGetValue(node, out string? card) ? $$"""{ "spec": { "address": "{{node}}/24", "linkName": "{{card}}" } }""" : ""));
+            }
+
             if (arguments.Contains("apply-config"))
             {
+                Patches[node] = arguments.Where((_, i) => i > 0 && arguments[i - 1] == "--config-patch").ToList();
                 Applied[node] = await File.ReadAllTextAsync(After("--file"), ct);
                 stage[node] = "running";
 

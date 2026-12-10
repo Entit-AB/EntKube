@@ -75,6 +75,7 @@ public static partial class ModuleMap
         [typeof(EntKube.Web.Services.BareMetal.BareMetalEssentialsInstaller)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.TalosCommandRunner)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.NodeForgetter)] = Module.Fleet,
+        [typeof(EntKube.Web.Services.BareMetal.AddressProbe)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.S3SnapshotStore)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.EtcdSnapshotSchedule)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.EtcdSnapshotScheduleHost)] = Module.Fleet,

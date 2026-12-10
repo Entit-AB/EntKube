@@ -288,6 +288,55 @@ public static class BareMetalPlan
         "factory.talos.dev/metal-installer/" + ReplicatedVolumesSchematic + ":" + TalosVersion;
 
     /// <summary>
+    /// What announces a kubeadm cluster's shared API address: kube-vip, run by the kubelet of
+    /// every control plane. Talos needs nothing of the kind, it has this built in. Named by
+    /// version, so every control plane of every cluster runs the one that was tested.
+    /// </summary>
+    public const string KubeVipImage = "ghcr.io/kube-vip/kube-vip:v1.3.2";
+
+    /// <summary>
+    /// Should the control planes share the API address, when the operator left it to EntKube?
+    /// Yes when the address is a plain IP address that is not the first machine's own: then it
+    /// is an address set aside for the cluster, and somebody has to answer on it. A name is
+    /// answered by whatever the site's DNS points at, and the first machine's own address is
+    /// answered by that machine.
+    /// </summary>
+    public static bool SuggestsSharedApiAddress(string endpoint, string firstMachineAddress) =>
+        WhyNotShareable(endpoint, firstMachineAddress) is null;
+
+    /// <summary>
+    /// Why the control planes cannot share this API address, or null when they can. Checked
+    /// before the first machine is touched.
+    /// </summary>
+    public static string? WhyNotShareable(string endpoint, string firstMachineAddress)
+    {
+        string? host = Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? api) ? api.Host : null;
+
+        // Machines take an address over from each other by announcing it on their network.
+        // That works for an address, not for a name.
+
+        if (host is null || !KubeadmScripts.IsAddress(host) || host.Contains(':'))
+        {
+            return "The control planes can only share an IPv4 address, like https://10.0.0.10:6443. A name is answered by whatever your DNS points it at: choose that the address is answered by something of your own.";
+        }
+
+        // Whichever control plane holds the address answers with its own API server, and
+        // that listens where Kubernetes always does.
+
+        if (api!.Port != 6443)
+        {
+            return $"The control planes answer on port 6443, so an address they share has to be written as https://{host}:6443.";
+        }
+
+        if (host == firstMachineAddress.Trim())
+        {
+            return $"{host} is the first machine's own address, so the control planes cannot share it: it would go when that machine goes. Give a free address on the same network, or choose that the address is the machine's own.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// The volumes EntKube suggests for a new cluster. A cluster meant to have three control
     /// planes is meant to lose a machine and carry on, so its volumes are copied across
     /// machines. A cluster of one keeps them on the machine: there is nowhere to copy them to.

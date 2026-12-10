@@ -71,6 +71,14 @@ public class BareMetalCluster
     /// </summary>
     public required string Endpoint { get; set; }
 
+    /// <summary>
+    /// True when the control planes answer on <see cref="Endpoint"/> themselves: the address
+    /// is no machine's own, one control plane holds it at a time, and another takes it over
+    /// when that one goes. False when something of the site's answers there (a load balancer,
+    /// a DNS name), or when the address is simply the first machine's.
+    /// </summary>
+    public bool SharedApiAddress { get; set; }
+
     public required string KubernetesVersion { get; set; }
 
     /// <summary>How many control planes this cluster is meant to have: one, three or five.</summary>

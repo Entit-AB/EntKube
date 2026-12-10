@@ -11,7 +11,8 @@ namespace EntKube.Web.Services.BareMetal;
 /// <c>talosctl</c>) and a general-purpose Linux (kubeadm, over SSH). This class looks at what
 /// the cluster runs and hands the request to the service that knows how.
 /// </summary>
-public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService kubeadm, BareMetalEssentialsInstaller essentials)
+public class BareMetalClusters(
+    TalosClusterService talos, KubeadmClusterService kubeadm, BareMetalEssentialsInstaller essentials, AddressProbe? somethingAnswersAt = null)
 {
     // ──────── Creating a cluster, with what makes it usable ────────
 
@@ -30,6 +31,13 @@ public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService 
         if (flaw is not null)
         {
             return BareMetalOutcome.Refused(flaw);
+        }
+
+        string? taken = await WhyTheApiAddressIsNotFreeAsync(request.SharedApiAddress, request.Endpoint, ct);
+
+        if (taken is not null)
+        {
+            return BareMetalOutcome.Refused(taken);
         }
 
         // Replicated volumes speak iSCSI through the machine. An image the operator named is
@@ -59,6 +67,13 @@ public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService 
             return BareMetalOutcome.Refused(flaw);
         }
 
+        string? taken = await WhyTheApiAddressIsNotFreeAsync(request.SharedApiAddress, request.Endpoint, ct);
+
+        if (taken is not null)
+        {
+            return BareMetalOutcome.Refused(taken);
+        }
+
         BareMetalOutcome created = await kubeadm.CreateAsync(tenantId, request, ct);
 
         return await WithEssentialsAsync(tenantId, created, ct);
@@ -80,6 +95,28 @@ public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService 
         IReadOnlyList<string> problems = BareMetalPlan.Problems(serviceAddresses, volumes, inUse);
 
         return problems.Count == 0 ? null : string.Join(" ", problems);
+    }
+
+    /// <summary>
+    /// An address the control planes are to share must be free. If something answers there
+    /// already (the site's own load balancer, another cluster, a printer), the new cluster's
+    /// machines would announce the same address and the two would take turns being reached.
+    /// So we knock before the first machine is touched. Null when nobody is home.
+    /// </summary>
+    private async Task<string?> WhyTheApiAddressIsNotFreeAsync(bool shared, string endpoint, CancellationToken ct)
+    {
+        if (!shared || somethingAnswersAt is null || !Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? api))
+        {
+            return null;
+        }
+
+        if (!await somethingAnswersAt(api.Host, api.Port, ct))
+        {
+            return null;
+        }
+
+        return $"Something already answers at {api.Host}. The control planes can only share an address nobody else uses. "
+            + "If that is a load balancer of your own, choose that the API address is answered by something of yours; otherwise give a free address.";
     }
 
     /// <summary>
@@ -194,6 +231,46 @@ public class BareMetalClusters(TalosClusterService talos, KubeadmClusterService 
     {
         BareMetalCluster? cluster = await talos.FindAsync(tenantId, clusterId, ct);
         return cluster?.Base == BareMetalBase.Kubeadm;
+    }
+}
+
+/// <summary>
+/// Does anything answer at this address and port right now? A function, so that the door
+/// above can be tested without a network.
+/// </summary>
+public delegate Task<bool> AddressProbe(string host, int port, CancellationToken ct);
+
+/// <summary>Knocks on an address the way any program would: by trying to connect to it.</summary>
+public static class TcpKnock
+{
+    /// <summary>
+    /// True when a machine is there. One that accepts the connection is, and so is one that
+    /// refuses it: something had to be there to say no. Silence, or "no way to that address",
+    /// means the address is free as far as EntKube can see.
+    /// </summary>
+    public static async Task<bool> SomethingAnswersAsync(string host, int port, CancellationToken ct)
+    {
+        using System.Net.Sockets.Socket socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        using CancellationTokenSource patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        patience.CancelAfter(TimeSpan.FromSeconds(3));
+
+        try
+        {
+            await socket.ConnectAsync(host, port, patience.Token);
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException refused) when (refused.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused)
+        {
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 }
 

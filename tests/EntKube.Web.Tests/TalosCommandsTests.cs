@@ -254,4 +254,91 @@ public class TalosCommandsTests
         commands[6].Should().ContainInOrder("--nodes", "10.0.0.23", "etcd", "leave");
         commands[7].Should().ContainInOrder("--nodes", "10.0.0.21", "bootstrap", "--recover-from", "/w/etcd.snapshot");
     }
+
+    // ──────── The shared API address ────────
+
+    [Fact]
+    public void SharedApiAddressPatch_NamesTheAddressAndTheNetworkCardItGoesOn()
+    {
+        // Act
+        string patch = TalosCommands.SharedApiAddressPatch("10.0.0.10", "enp0s2");
+
+        // Assert — the document Talos 1.14 reads for a shared address, and nothing else.
+        patch.Should().Be("""{"apiVersion":"v1alpha1","kind":"Layer2VIPConfig","name":"10.0.0.10","link":"enp0s2"}""");
+    }
+
+    [Theory]
+    [InlineData("api.rack.example", "eth0")]
+    [InlineData("10.0.0.10\",\"x\":\"", "eth0")]
+    [InlineData("10.0.0.10", "")]
+    [InlineData("10.0.0.10", "eth0\",\"x\":\"")]
+    public void SharedApiAddressPatch_OfSomethingThatIsNotAnAddressOrACard_IsRefused(string address, string card)
+    {
+        // What goes in here ends up in a machine's configuration. A value that could add a
+        // field of its own must never get that far.
+
+        // Act
+        Action act = () => TalosCommands.SharedApiAddressPatch(address, card);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void ApplyToWaitingMachine_WithSomethingThatIsThisMachinesAlone_AddsItOnTopOfTheSharedConfiguration()
+    {
+        // Act
+        IReadOnlyList<string> withIts = TalosCommands.ApplyToWaitingMachine("10.0.0.21", "/w/cp.yaml", null, ["{\"a\":1}", "{\"b\":2}"]);
+        IReadOnlyList<string> without = TalosCommands.ApplyToWaitingMachine("10.0.0.21", "/w/cp.yaml", null);
+
+        // Assert
+        withIts.Should().ContainInOrder("--config-patch", "{\"a\":1}", "--config-patch", "{\"b\":2}");
+        without.Should().NotContain("--config-patch");
+    }
+
+    // What a waiting Talos 1.14 machine prints for "get addresses -o json": one document per
+    // address, one after the other, with nothing in between.
+    private const string AddressesOfAMachine = """
+        {
+            "metadata": { "namespace": "network", "type": "AddressStatuses.net.talos.dev", "id": "lo/127.0.0.1/8" },
+            "spec": { "address": "127.0.0.1/8", "local": "127.0.0.1", "linkIndex": 1, "linkName": "lo", "family": "inet4", "scope": "host" }
+        }
+        {
+            "metadata": { "namespace": "network", "type": "AddressStatuses.net.talos.dev", "id": "enp0s2/10.0.0.21/24" },
+            "spec": { "address": "10.0.0.21/24", "local": "10.0.0.21", "linkIndex": 4, "linkName": "enp0s2", "family": "inet4", "scope": "global" }
+        }
+        {
+            "metadata": { "namespace": "network", "type": "AddressStatuses.net.talos.dev", "id": "enp0s3/10.0.0.210/24" },
+            "spec": { "address": "10.0.0.210/24", "local": "10.0.0.210", "linkIndex": 5, "linkName": "enp0s3", "family": "inet4", "scope": "global" }
+        }
+        """;
+
+    [Fact]
+    public void ParseNetworkCardHolding_FindsTheCardWithExactlyThatAddress()
+    {
+        // 10.0.0.21 and 10.0.0.210 begin the same. Only the first is the address asked about.
+
+        // Act
+        string? card = TalosCommands.ParseNetworkCardHolding(AddressesOfAMachine, "10.0.0.21");
+
+        // Assert
+        card.Should().Be("enp0s2");
+    }
+
+    [Theory]
+    [InlineData("10.0.0.99")]
+    [InlineData("10.0.0.2")]
+    public void ParseNetworkCardHolding_OfAnAddressTheMachineDoesNotHave_IsNull(string address)
+    {
+        TalosCommands.ParseNetworkCardHolding(AddressesOfAMachine, address).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("rpc error: code = Unavailable desc = connection refused")]
+    [InlineData("[1, 2]")]
+    public void ParseNetworkCardHolding_OfSomethingThatIsNotAnAnswer_IsNull(string output)
+    {
+        TalosCommands.ParseNetworkCardHolding(output, "10.0.0.21").Should().BeNull();
+    }
 }

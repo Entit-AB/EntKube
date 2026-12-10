@@ -51,7 +51,8 @@ public sealed record NewTalosCluster(
     string? InstallImage = null,
     bool WorkloadsOnControlPlanes = false,
     string? ServiceAddresses = null,
-    BareMetalStorage Volumes = BareMetalStorage.None);
+    BareMetalStorage Volumes = BareMetalStorage.None,
+    bool SharedApiAddress = false);
 
 /// <summary>How a request ended, in words for the operator. A refusal changes nothing.</summary>
 public sealed record BareMetalOutcome(bool Succeeded, string Message, Guid? ClusterId = null)
@@ -167,6 +168,7 @@ public class TalosClusterService(
                 WorkloadsOnControlPlanes = request.WorkloadsOnControlPlanes,
                 ServiceAddresses = string.IsNullOrWhiteSpace(request.ServiceAddresses) ? null : request.ServiceAddresses.Trim(),
                 Volumes = request.Volumes,
+                SharedApiAddress = request.SharedApiAddress,
                 RegistryMirrors = request.RegistryMirrors.Count == 0 ? null : string.Join("\n", request.RegistryMirrors),
                 ChangeInProgress = "creating the cluster",
                 ChangeStartedAt = DateTime.UtcNow,
@@ -207,10 +209,14 @@ public class TalosClusterService(
             string kubeconfig = await WithConfigurationAsync(tenantId, clusterId, async files =>
             {
                 // Hand the first machine its configuration. It installs, restarts and then
-                // waits: a first control plane does not start etcd until it is told to.
+                // waits: a first control plane does not start etcd until it is told to. With a
+                // shared API address, nobody answers on that address until etcd is up either.
+
+                IReadOnlyList<string> itsOwn = await WhatIsThisMachinesAloneAsync(
+                    request.SharedApiAddress, request.Endpoint, request.FirstMachineAddress, isControlPlane: true, ct);
 
                 await MustAsync(
-                    TalosCommands.ApplyToWaitingMachine(request.FirstMachineAddress, files.ControlPlane, request.FirstMachineFingerprint),
+                    TalosCommands.ApplyToWaitingMachine(request.FirstMachineAddress, files.ControlPlane, request.FirstMachineFingerprint, itsOwn),
                     Slow, $"configure {request.FirstMachineAddress}", ct);
 
                 // Tell it. The machine needs a moment before it accepts the cluster's
@@ -282,6 +288,14 @@ public class TalosClusterService(
             return BareMetalOutcome.Refused($"{address} is already part of this cluster.");
         }
 
+        // The shared API address belongs to whichever control plane holds it at the moment.
+        // A machine that had it as its own would fight the others for it.
+
+        if (cluster.SharedApiAddress && HostOf(cluster.Endpoint) == address)
+        {
+            return BareMetalOutcome.Refused($"{address} is the address the control planes share for the cluster's API. A machine needs an address of its own.");
+        }
+
         string? notWaiting = await WhyNotWaitingAsync(address, ct);
 
         if (notWaiting is not null)
@@ -336,10 +350,13 @@ public class TalosClusterService(
             try
             {
                 // Hand over the configuration for its role. A joiner needs nothing else:
-                // it finds the cluster through the API address in its configuration.
+                // it finds the cluster through the API address in its configuration. A control
+                // plane of a cluster with a shared API address is also told to help answer on it.
+
+                IReadOnlyList<string> itsOwn = await WhatIsThisMachinesAloneAsync(cluster.SharedApiAddress, cluster.Endpoint, address, isControlPlane, ct);
 
                 await MustAsync(
-                    TalosCommands.ApplyToWaitingMachine(address, isControlPlane ? files.ControlPlane : files.Worker, fingerprint),
+                    TalosCommands.ApplyToWaitingMachine(address, isControlPlane ? files.ControlPlane : files.Worker, fingerprint, itsOwn),
                     Slow, $"configure {address}", ct);
 
                 await WaitUntilRunningAsync(files.TalosConfig, address, ct);
@@ -857,7 +874,9 @@ public class TalosClusterService(
 
                 rebuiltMachineId = await RememberMachineAsync(cluster.Id, address, BareMetalMachineRole.ControlPlane, fingerprint, ct);
 
-                await MustAsync(TalosCommands.ApplyToWaitingMachine(address, files.ControlPlane, fingerprint), Slow, $"configure {address}", ct);
+                IReadOnlyList<string> itsOwn = await WhatIsThisMachinesAloneAsync(cluster.SharedApiAddress, cluster.Endpoint, address, isControlPlane: true, ct);
+
+                await MustAsync(TalosCommands.ApplyToWaitingMachine(address, files.ControlPlane, fingerprint, itsOwn), Slow, $"configure {address}", ct);
 
                 await RetryAsync(
                     () => talosctl(TalosCommands.BootstrapFromSnapshot(files.TalosConfig, address, plainFile), Slow, ct),
@@ -1080,6 +1099,37 @@ public class TalosClusterService(
         return $"The machine at {address} is not waiting for a configuration. Boot it from the Talos image, check that EntKube can reach port 50000 on it, and that it does not already belong to a cluster.";
     }
 
+    /// <summary>
+    /// What one machine's configuration has that no other machine's has. Today that is one
+    /// thing: a control plane of a cluster with a shared API address is told which of its
+    /// network cards to put that address on, and for that we ask the machine which card holds
+    /// the address we reach it at. The shared address is then on the same network as the
+    /// machine's own, which is the only place the others can take it over.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> WhatIsThisMachinesAloneAsync(
+        bool sharedApiAddress, string endpoint, string address, bool isControlPlane, CancellationToken ct)
+    {
+        if (!sharedApiAddress || !isControlPlane)
+        {
+            return [];
+        }
+
+        TalosCommandResult answer = await talosctl(TalosCommands.AddressesOfWaitingMachine(address), Quick, ct);
+        string? networkCard = answer.Succeeded ? TalosCommands.ParseNetworkCardHolding(answer.Output, address) : null;
+
+        if (networkCard is null)
+        {
+            throw new InvalidOperationException(
+                $"The machine at {address} did not say which of its network cards holds that address, so it cannot be told where to answer on the shared API address {HostOf(endpoint)}. "
+                + "This happens when the machine is reached through an address that is not its own, for example behind address translation.");
+        }
+
+        return [TalosCommands.SharedApiAddressPatch(HostOf(endpoint)!, networkCard)];
+    }
+
+    private static string? HostOf(string endpoint) =>
+        Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? api) ? api.Host : null;
+
     private static string? WhatIsWrongWith(NewTalosCluster request)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
@@ -1102,6 +1152,13 @@ public class TalosClusterService(
         if (string.IsNullOrWhiteSpace(request.FirstMachineAddress))
         {
             return "Give the address of the first machine.";
+        }
+
+        string? notShareable = request.SharedApiAddress ? BareMetalPlan.WhyNotShareable(request.Endpoint, request.FirstMachineAddress) : null;
+
+        if (notShareable is not null)
+        {
+            return notShareable;
         }
 
         // A mirror is "registry=address". A line without the registry would only fail later,

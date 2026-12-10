@@ -232,4 +232,35 @@ public class BareMetalBaselineTests
         migration[column..migration.IndexOf(");", column, StringComparison.Ordinal)]
             .Should().Contain($"defaultValue: \"{nameof(BareMetalStorage.None)}\"");
     }
+
+    // ──────── The shared API address ────────
+
+    [Fact]
+    public void SharedApiAddress_IsSuggested_ForAnAddressSetAsideForTheCluster()
+    {
+        // A plain address that is not the first machine's: somebody has to answer on it.
+        BareMetalPlan.SuggestsSharedApiAddress("https://10.0.0.10:6443", "10.0.0.21").Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("https://10.0.0.21:6443", "10.0.0.21", "first machine's own")]
+    [InlineData("https://api.rack.example:6443", "10.0.0.21", "IPv4 address")]
+    [InlineData("https://[fd00::10]:6443", "10.0.0.21", "IPv4 address")]
+    [InlineData("https://10.0.0.10:8443", "10.0.0.21", "port 6443")]
+    [InlineData("not an address", "10.0.0.21", "IPv4 address")]
+    public void SharedApiAddress_IsNotSuggested_AndSaysWhy_WhenTheControlPlanesCouldNotShareIt(string endpoint, string firstMachine, string because)
+    {
+        // Act
+        string? why = BareMetalPlan.WhyNotShareable(endpoint, firstMachine);
+
+        // Assert
+        why.Should().Contain(because);
+        BareMetalPlan.SuggestsSharedApiAddress(endpoint, firstMachine).Should().BeFalse();
+    }
+
+    [Fact]
+    public void KubeVip_IsNamedByVersion_SoEveryControlPlaneRunsTheOneThatWasTried()
+    {
+        BareMetalPlan.KubeVipImage.Should().MatchRegex(@"^ghcr\.io/kube-vip/kube-vip:v\d+\.\d+\.\d+$");
+    }
 }

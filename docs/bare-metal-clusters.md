@@ -157,7 +157,8 @@ For machines that keep their operating system: Ubuntu 22.04 or 24.04, Debian 12 
   request to the Talos or the kubeadm service.
 - **A control plane's seat is always taken away by another control plane**, then waited for, and
   only then is the machine wiped (`kubeadm reset`). The packages stay; the machine is the customer's.
-- **A control plane whose own address is the cluster's API address cannot be removed.**
+- **A control plane whose own address is the cluster's API address cannot be removed.** A cluster
+  whose control planes share the address (see "The API address") has no such machine.
 - **Restore rebuilds the same cluster**: the certificate authorities and the encryption key come
   back from the vault, etcd's data is restored from the snapshot with `etcdutl` run from etcd's own
   image, and kubeadm starts a control plane on that data. Workers and kubeconfigs keep working.
@@ -170,8 +171,7 @@ Code: `KubeadmScripts` (the scripts, as text, and the reading of their answers),
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 renewing certificates (kubeadm's last a year and are renewed by an upgrade, which EntKube does not
-do yet), a shared API address (kube-vip or similar; today the operator provides the address), SSH
-keys with a passphrase, and reporting operating-system patches and drift.
+do yet), SSH keys with a passphrase, and reporting operating-system patches and drift.
 
 ## Why Talos first
 
@@ -315,6 +315,25 @@ Two things this run was needed to learn about Talos 1.14:
 This is also the first time EntKube installed Talos to a disk and wiped one. Upgrading a machine is
 still not built.
 
+## What sharing the API address showed
+
+Run 2026-12-10 through the wizard's own door on four virtual machines of each kind (three control
+planes and a worker), with `BareMetalSharedApiAddressLiveTests`. The address was free, on the
+machines' network, and given once at creation.
+
+| | Ubuntu 24.04, kubeadm 1.37.3, kube-vip 1.3.2 | Talos 1.14.7 |
+| --- | --- | --- |
+| API answers at the shared address with one control plane | yes | yes |
+| Two more control planes and a worker join through it | yes | yes |
+| A second cluster asked for at the same address | refused, nothing touched | same |
+| Power cut on the machine holding the address | another control plane answered there after 20 s | after 62 s |
+| The lost control plane removed afterwards, through that address | yes | yes |
+| Address free again after the cluster was taken down | yes | yes |
+| Whole run | 10 min | 6 min |
+
+The difference in takeover time is the two mechanisms' own patience: kube-vip's lease runs out in
+seconds, Talos waits for etcd to give the dead member up. Neither was tuned.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -358,19 +377,54 @@ out of sync between machines, and certificate expiry.
 
 ## The API address
 
-A control plane needs one address that outlives any single machine. Three ways, chosen per cluster:
+A control plane needs one address that outlives any single machine. The wizard asks for the address
+and for who answers on it:
 
-- **A shared address announced by the control planes themselves.** Talos has this built in for
-  machines on one layer-2 network. No extra component.
-- **A DNS name** with every control plane behind it. Works across networks; a dead machine stays in
-  the answer until the record changes.
-- **A load balancer the site already has.**
+- **The control planes share it.** The operator gives a free IPv4 address on the machines' own
+  network, written with port 6443. One control plane holds the address at a time, and another
+  takes it over when that one goes. Nothing else is needed: no load balancer, no DNS record.
+- **Something of the site's own answers on it**: a load balancer, a DNS name with every control
+  plane behind it, or simply the first machine. EntKube then announces nothing.
+
+Left alone, the wizard chooses the first when the address is a plain IPv4 address on port 6443 that
+is not the first machine's own, and the second otherwise. The choice is stored with the cluster
+(`BareMetalCluster.SharedApiAddress`) and every later control plane is told the same.
+
+How the address is shared differs, and the operator does not have to know:
+
+- **Talos** has it built in. Each control plane gets one more document in its configuration
+  (`Layer2VIPConfig`: the address, and the network card to put it on). The control planes agree
+  through etcd who holds it. EntKube asks each machine, while it waits for a configuration, which
+  card holds the address it is reached at, and names that card: cards are named differently from
+  machine to machine, so this cannot be in the configuration all control planes share.
+- **kubeadm** has nothing built in. Each control plane's kubelet runs kube-vip, pinned by version
+  (`BareMetalPlan.KubeVipImage`), which announces the address by ARP and agrees through a lease in
+  the cluster's own API who holds it. kube-vip writes its own pod description, so the description
+  always fits the version. Two things in the order of the steps are not obvious:
+  - *The first control plane holds the address by hand while kubeadm runs.* kubeadm reaches the
+    new cluster through its API address while it sets it up, and kube-vip cannot start before the
+    cluster exists. So the script puts the address on the machine, runs `kubeadm init`, starts
+    kube-vip, and reports success only when kube-vip holds the lease and the API answers.
+  - *A joining control plane gets kube-vip after it has joined.* kubeadm refuses to join a machine
+    whose folder of static pods is not empty.
+
+Rules, all checked before the first machine is touched:
+
+- A shared address is an IPv4 address, not a name, and not the first machine's own.
+- It is written with port 6443: whichever control plane holds it answers with its own API server.
+- **It must be free.** EntKube tries to connect to it first. If anything answers (the site's own
+  load balancer, another cluster), the request is refused: two things announcing one address take
+  turns being reached. A site that wants its own load balancer chooses the second way.
+- No machine may be added at the shared address itself.
+- The addresses for Services may not include it (it was already counted as in use).
+
+A machine that leaves a kubeadm cluster has the address taken off it explicitly: what announced it
+is killed with everything else and may not have tidied up. EntKube's own talk to Talos machines
+never goes through the shared address; that address only exists while etcd works, which is when it
+is least needed.
 
 Inside the cluster, Talos nodes do not depend on that address: each runs a local balancer over the
-control planes (KubePrism).
-
-A kubeadm cluster has neither built in: the operator provides the address, and a cluster whose API
-address is its first machine's own cannot lose that machine.
+control planes (KubePrism). kubeadm nodes do depend on it.
 
 This is separate from handing out load-balancer addresses to Services, which MetalLB does (see
 "What makes a cluster usable").
@@ -435,14 +489,18 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
 - kubeadm on Ubuntu 22.04 and on Debian 12 and 13: only Ubuntu 24.04 was run. Also not run on
   kubeadm machines: registry mirrors, a host key given beforehand, a machine reached as root, the
   hourly schedule (a snapshot asked for by hand was), and the local-path volume driver.
-- The built-in shared API address.
+- The shared API address, beyond the table in "What sharing the API address showed": on real
+  switches (some refuse a machine announcing an address that is not its own), with machines that
+  have several network cards or a bond, a restore of a cluster that shares its address, a site
+  with registry mirrors (kube-vip's image is pulled with `ctr`), and the wizard's own choice
+  between the two ways. The knock on the address before creation was run for real; an address
+  that is in use by a machine that drops every connection would look free to it.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.
 
 ## Open decisions
 
-- Is a shared API address announced by the control planes acceptable as the default?
 - Is powering machines on and off in scope, or is the standby pool operated by hand at first?
 - May EntKube require a route to port 50000 on every machine, or is a tunnel opened from the
   machine's side needed from the start?

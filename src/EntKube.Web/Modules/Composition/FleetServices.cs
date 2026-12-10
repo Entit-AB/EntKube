@@ -66,6 +66,7 @@ internal static class FleetServices
                 sp.GetRequiredService<CatalogComponentRegistrar>(),
                 sp.GetRequiredService<ComponentInstallOrchestrator>()).InstallAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.KubeadmClusterService>();
+        services.AddSingleton<EntKube.Web.Services.BareMetal.AddressProbe>(EntKube.Web.Services.BareMetal.TcpKnock.SomethingAnswersAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalClusters>();
         services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalEssentialsInstaller>();
         services.AddScoped<EntKube.Web.Services.BareMetal.EtcdSnapshotSchedule>();
