@@ -57,9 +57,20 @@ Phase 1, for Talos:
 - **The machine configuration is never stored.** It is produced from the secrets with `talosctl`
   into an owner-only folder for the length of one operation.
 - **The public discovery service is switched off** in every configuration.
+- **EntKube's own kubeconfig is renewed before it runs out.** Talos renews its machines'
+  certificates itself, but the kubeconfig it hands out carries a certificate that lasts a year,
+  and EntKube fetched one the day the cluster was made. The day it runs out the cluster runs on,
+  but EntKube can no longer see or change anything in it. Once a day EntKube reads the day off the
+  kubeconfig in the vault. When sixty days are left it fetches a new one from the first control
+  plane that answers and puts it in the vault; nothing on the machines changes. A kubeconfig is
+  replaced only by one that runs out later. One that somebody put in by hand and that carries no
+  certificate is left alone. The advisor speaks up at thirty days, and an operator can renew at
+  any time from the Machines panel. EntKube's way to the machines themselves (the Talos API) does
+  not run out: its credentials are made anew from the cluster's secrets for every operation.
 
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
-`SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`), `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
+`SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`),
+`Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
 
@@ -187,10 +198,10 @@ dates), `MachineShell` (SSH), `BareMetalClusters`.
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years. For Talos: the kubeconfig EntKube keeps for a Talos
-cluster carries a certificate that lasts a year and is **not** fetched again, and Talos renews a
-machine's own certificates only if its kubelet is restarted at least once a year (any upgrade or
-reboot does it). Neither is watched yet.
+certificate authorities, which last ten years. For Talos: its documentation says a machine's own
+certificates are renewed only if its kubelet is restarted at least once a year (any upgrade or
+reboot does it). EntKube does not watch for that, and nobody here has seen what happens when it
+is missed.
 
 ## Why Talos first
 
@@ -397,6 +408,41 @@ it is why the last steps go back to the real date. The second run stopped at the
 reason of the rig's (package sources left on that machine by the experiments by hand); the third
 passed from start to finish in seven minutes.
 
+## What renewing a Talos cluster's kubeconfig showed
+
+On 2026-12-10, on three Talos 1.14.7 machines run as containers (Kubernetes 1.37.1), first by hand
+and then through `TalosKubeconfigRenewalLiveTests`.
+
+By hand, on one control plane:
+
+- The kubeconfig Talos hands out carries a certificate that runs out **one year** after it was
+  fetched. Every fetch makes a new certificate.
+- To see one run out without waiting a year, the lifetime was cut to ninety seconds
+  (`cluster.adminKubeconfig.certLifetime` in the machine configuration). A kubeconfig fetched
+  then listed the nodes at once and was answered **401 Unauthorized** a hundred seconds later.
+  That is what EntKube would have met on a cluster's first birthday.
+- The kubeconfig fetched before, with a year to run, went on working, and one fetched after
+  worked. Fetching cancels nothing.
+- The credentials for the Talos API that `talosctl gen config` writes also last a year. EntKube
+  never keeps those: it makes them from the cluster's secrets for each operation, so they are
+  always new.
+
+Through the service, on three control planes:
+
+| Step | What happened |
+| --- | --- |
+| The kubeconfig from creation | Ran out a year off, and the day was written on the vault entry |
+| The schedule on the day the cluster was built | Read the day, wrote it on the cluster, fetched nothing |
+| The schedule told it was 320 days later | Fetched a new kubeconfig and put it in the vault; it listed the three nodes |
+| The kubeconfig from before | Still listed the nodes |
+| The schedule the next day, by the real calendar | Looked, and left the new kubeconfig alone |
+| The first control plane destroyed, then renewed by hand | The new kubeconfig came from the second control plane, and the cluster accepted it at that machine's own address |
+
+The whole test took three minutes, most of it building the cluster. Its first run failed at
+the "next day" step for a reason of the test's own: the pretend pass had written a day of
+looking ten months ahead, so the next pass thought it had just looked. The test now looks once
+by the real date in between, as the kubeadm test does.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -567,6 +613,15 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   finding's rule is tested; the finding as the advisor lists it, and the block in the Machines
   panel, were not looked at. The kubelet's own serving certificate is self-signed, lasts a year and
   is not renewed by this; the API server does not check it.
+- Renewing a Talos cluster's kubeconfig, beyond the table in "What renewing a Talos cluster's
+  kubeconfig showed": the machines were containers, not installed to disk; a control plane with a
+  wrong clock (refusing a kubeconfig that runs out no later is decided in unit tests only); a
+  cluster whose kubeconfig had already run out when EntKube renewed it (it should work, because
+  the fetch goes through the Talos API and not through Kubernetes, but it was not tried through
+  the service); and the hourly timer itself. The advisor finding and the block in the Machines
+  panel were not looked at. A cluster whose kubeconfig an operator replaced with one that carries
+  no certificate is left alone by the schedule, but the advisor still goes by the cluster's age
+  for it and will warn a year after it was made.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

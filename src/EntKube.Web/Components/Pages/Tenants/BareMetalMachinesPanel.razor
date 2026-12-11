@@ -132,59 +132,90 @@
                 }
             </div>
 
-            @* kubeadm's certificates last a year and nothing on the machines renews them. EntKube
-               does; this shows where that stands and lets an operator do it now. Talos renews
-               its machines' certificates itself, so a Talos cluster shows nothing here. *@
-            @if (cluster.Base == BareMetalBase.Kubeadm)
-            {
+            @* What runs out after a year, where that stands, and a way to renew it now. On a
+               kubeadm cluster it is the control planes' certificates, which nothing on the
+               machines renews. Talos renews its machines' certificates itself; there it is the
+               kubeconfig EntKube holds for the cluster. *@
+            @{
+                bool kubeadm = cluster.Base == BareMetalBase.Kubeadm;
                 DateTime runsOut = CertificateWatch.RunsOut(cluster);
                 bool late = CertificateWatch.NeedsAPerson(cluster, DateTime.UtcNow);
+            }
 
-                <div class="border rounded p-3 mb-3">
-                    <div class="fw-semibold mb-1"><i class="bi bi-patch-check me-1"></i>Certificates</div>
-                    <div class="small text-muted mb-2">
-                        The control planes' certificates last a year. EntKube looks at them every day and renews them
-                        when @((int)CertificateWatch.RenewBefore.TotalDays) days are left, one control plane at a time.
-                        @if (cluster.CertificatesCheckedAt is not null)
-                        {
-                            <span>
-                                The first one runs out on <strong>@runsOut.ToString("yyyy-MM-dd")</strong>
-                                (looked at @cluster.CertificatesCheckedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC).
-                            </span>
-                        }
-                        else
-                        {
-                            <span>EntKube has not looked at them yet; by the cluster's age the first one runs out around @runsOut.ToString("yyyy-MM-dd").</span>
-                        }
-                    </div>
-                    @if (late)
+            <div class="border rounded p-3 mb-3">
+                <div class="fw-semibold mb-1"><i class="bi bi-patch-check me-1"></i>@(kubeadm ? "Certificates" : "EntKube's access")</div>
+                <div class="small text-muted mb-2">
+                    @if (kubeadm)
                     {
-                        <div class="alert alert-danger py-2 mb-2">
-                            <i class="bi bi-exclamation-triangle me-1"></i>
-                            These certificates should have been renewed by now. When they run out the cluster's API stops.
-                            Renew them here; the answer names the machine that stands in the way.
-                        </div>
+                        <span>
+                            The control planes' certificates last a year. EntKube looks at them every day and renews them
+                            when @((int)CertificateWatch.RenewBefore.TotalDays) days are left, one control plane at a time.
+                        </span>
                     }
-                    @if (CanManage)
+                    else
                     {
-                        @if (confirmRenew)
-                        {
-                            <span class="small me-2">
-                                Each control plane is restarted in turn; EntKube waits for one to answer before it goes on.
-                                @(cluster.Machines.Count(m => m.Role == BareMetalMachineRole.ControlPlane) == 1
-                                    ? "This cluster has one control plane, so its API is away for about a minute."
-                                    : "The cluster's API can be away for some seconds at a time while the control plane that answers on its address restarts.")
-                            </span>
-                            <button class="btn btn-sm btn-primary me-1" disabled="@busy" @onclick="RenewCertificates">Yes, renew</button>
-                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = false">Cancel</button>
-                        }
-                        else
-                        {
-                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = true">Renew now…</button>
-                        }
+                        <span>
+                            Talos renews its machines' certificates itself. The kubeconfig EntKube reaches the cluster with
+                            lasts a year; EntKube looks at it every day and fetches a new one when
+                            @((int)CertificateWatch.RenewBefore.TotalDays) days are left. Nothing on the machines changes.
+                        </span>
+                    }
+                    @if (cluster.CertificatesCheckedAt is not null)
+                    {
+                        <span>
+                            @(kubeadm ? "The first one runs out on" : "It runs out on") <strong>@runsOut.ToString("yyyy-MM-dd")</strong>
+                            (looked at @cluster.CertificatesCheckedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC).
+                        </span>
+                    }
+                    else
+                    {
+                        <span>EntKube has not looked yet; by the cluster's age @(kubeadm ? "the first one" : "it") runs out around @runsOut.ToString("yyyy-MM-dd").</span>
                     }
                 </div>
-            }
+                @if (late)
+                {
+                    <div class="alert alert-danger py-2 mb-2">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        @if (kubeadm)
+                        {
+                            <span>
+                                These certificates should have been renewed by now. When they run out the cluster's API stops.
+                                Renew them here; the answer names the machine that stands in the way.
+                            </span>
+                        }
+                        else
+                        {
+                            <span>
+                                This kubeconfig should have been renewed by now. When it runs out the cluster keeps running,
+                                but EntKube can no longer see or change anything in it. Renew it here; the answer names the
+                                control planes that were asked.
+                            </span>
+                        }
+                    </div>
+                }
+                @if (CanManage)
+                {
+                    @if (!kubeadm)
+                    {
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="RenewCertificates">Renew now</button>
+                    }
+                    else if (confirmRenew)
+                    {
+                        <span class="small me-2">
+                            Each control plane is restarted in turn; EntKube waits for one to answer before it goes on.
+                            @(cluster.Machines.Count(m => m.Role == BareMetalMachineRole.ControlPlane) == 1
+                                ? "This cluster has one control plane, so its API is away for about a minute."
+                                : "The cluster's API can be away for some seconds at a time while the control plane that answers on its address restarts.")
+                        </span>
+                        <button class="btn btn-sm btn-primary me-1" disabled="@busy" @onclick="RenewCertificates">Yes, renew</button>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = false">Cancel</button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = true">Renew now…</button>
+                    }
+                }
+            </div>
 
             <table class="table table-sm align-middle mb-3">
                 <thead>
@@ -544,8 +575,10 @@
     }
 
     /// <summary>
-    /// Give the control planes a new year of certificates now. It restarts each control plane
-    /// in turn, so it takes the cluster's top level and a second press.
+    /// Renew now what runs out after a year. On a kubeadm cluster that gives the control planes
+    /// new certificates and restarts each in turn, so it takes a second press. On a Talos
+    /// cluster it only fetches a new kubeconfig for EntKube, which changes nothing on the
+    /// machines. Either way it takes the cluster's top level.
     /// </summary>
     private async Task RenewCertificates()
     {
@@ -555,7 +588,9 @@
         }
 
         busy = true;
-        busyText = "Renewing certificates, one control plane at a time. Each takes about a minute.";
+        busyText = cluster?.Base == BareMetalBase.Kubeadm
+            ? "Renewing certificates, one control plane at a time. Each takes about a minute."
+            : "Fetching a new kubeconfig for EntKube.";
         confirmRenew = false;
 
         try

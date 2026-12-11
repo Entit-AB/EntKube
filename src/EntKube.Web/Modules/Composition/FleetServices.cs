@@ -73,6 +73,8 @@ internal static class FleetServices
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.EtcdSnapshotScheduleHost>();
         services.AddScoped<EntKube.Web.Services.BareMetal.KubeadmCertificateSchedule>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.KubeadmCertificateScheduleHost>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.TalosKubeconfigSchedule>();
+        services.AddSingletonWork<EntKube.Web.Services.BareMetal.TalosKubeconfigScheduleHost>();
         services.AddScoped<RemediationService>();
         services.AddScoped<EntKube.Web.Services.Dr.VeleroService>();
         services.AddSingleton<EntKube.Web.Services.Dr.DrScanCache>();

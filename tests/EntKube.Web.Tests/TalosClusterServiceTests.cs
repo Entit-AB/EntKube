@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using EntKube.Web.Data;
 using EntKube.Web.Services;
 using EntKube.Web.Services.BareMetal;
@@ -1156,6 +1159,272 @@ public class TalosClusterServiceTests : IDisposable
         outcome.Message.Should().Contain("still listed in Kubernetes").And.Contain("the API server did not answer");
     }
 
+    // ──────── EntKube's own kubeconfig, which lasts a year ────────
+
+    private TalosKubeconfigSchedule KubeconfigSchedule() =>
+        new TalosKubeconfigSchedule(testDb.Factory, Build(), NullLogger<TalosKubeconfigSchedule>.Instance);
+
+    /// <summary>The kubeconfig EntKube holds for the cluster right now, as the vault has it.</summary>
+    private async Task<KubeconfigBundle> OurKubeconfig(Guid clusterId)
+    {
+        BareMetalCluster stored = await Stored(clusterId);
+        KubeconfigBundle? ours = await testDb.CreateVaultService().GetKubeconfigBundleByIdAsync(tenantId, stored.Cluster.KubeconfigSecretId!.Value);
+        return ours!;
+    }
+
+    private async Task AControlPlaneMore(Guid clusterId, string address)
+    {
+        machines.Waiting(address);
+        BareMetalOutcome added = await Build().AddMachineAsync(tenantId, clusterId, address, BareMetalMachineRole.ControlPlane, fingerprint: null);
+        added.Succeeded.Should().BeTrue(added.Message);
+        machines.Asked.Clear();
+    }
+
+    [Fact]
+    public async Task Create_WritesDownWhenItsKubeconfigRunsOut()
+    {
+        // Arrange & Act
+        Guid clusterId = await ACluster(controlPlanes: 1);
+
+        // Assert — so the advisor's warning about credentials that run out covers this one.
+        (await OurKubeconfig(clusterId)).ExpiresAt.Should().Be(PretendMachines.BornWith);
+    }
+
+    [Fact]
+    public async Task RenewKubeconfig_FetchesANewOneAndKeepsItInTheVault()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+        DateTime now = PretendMachines.BornWith.AddDays(-50);
+
+        // Act
+        BareMetalOutcome outcome = await Build().RenewKubeconfigAsync(tenantId, clusterId, now);
+
+        // Assert — the vault holds the new one, and the cluster's row says when that runs out.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("10.0.0.21").And.Contain(PretendMachines.RenewedUntil.ToString("yyyy-MM-dd"));
+        KubeconfigBundle ours = await OurKubeconfig(clusterId);
+        CertificateWatch.KubeconfigRunsOut(ours.ConfigYaml).Should().Be(PretendMachines.RenewedUntil);
+        ours.ExpiresAt.Should().Be(PretendMachines.RenewedUntil);
+        ours.ApiServerUrl.Should().Be("https://10.0.0.10:6443");
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.CertificatesExpireAt.Should().Be(PretendMachines.RenewedUntil);
+        stored.CertificatesCheckedAt.Should().Be(now);
+    }
+
+    [Fact]
+    public async Task RenewKubeconfig_ChangesNothingOnAnyMachine()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+
+        // Act
+        await Build().RenewKubeconfigAsync(tenantId, clusterId, PretendMachines.BornWith.AddDays(-50));
+
+        // Assert — one question to one control plane, and the configuration made to ask it with.
+        machines.Asked.Where(a => !a.Contains("gen")).Should().ContainSingle().Which.Should().Contain("kubeconfig");
+    }
+
+    [Fact]
+    public async Task RenewKubeconfig_WhenAControlPlaneDoesNotAnswer_AsksTheNext()
+    {
+        // Arrange
+        Guid clusterId = await ACluster();
+        await AControlPlaneMore(clusterId, "10.0.0.22");
+        machines.Dies("10.0.0.21");
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RenewKubeconfigAsync(tenantId, clusterId, PretendMachines.BornWith.AddDays(-50));
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("10.0.0.22");
+        CertificateWatch.KubeconfigRunsOut((await OurKubeconfig(clusterId)).ConfigYaml).Should().Be(PretendMachines.RenewedUntil);
+    }
+
+    [Fact]
+    public async Task RenewKubeconfig_WhenNoControlPlaneAnswers_KeepsTheOneItHasAndNamesTheMachines()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.Dies("10.0.0.21");
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RenewKubeconfigAsync(tenantId, clusterId, PretendMachines.BornWith.AddDays(-50));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.21").And.Contain("connection refused");
+        CertificateWatch.KubeconfigRunsOut((await OurKubeconfig(clusterId)).ConfigYaml).Should().Be(PretendMachines.BornWith);
+        (await Stored(clusterId)).CertificatesExpireAt.Should().BeNull("nothing new was learnt");
+    }
+
+    [Fact]
+    public async Task RenewKubeconfig_WhenWhatAMachineHandsOutRunsOutNoLater_KeepsTheOneItHas()
+    {
+        // Arrange — a machine whose clock is far behind makes certificates that are already old.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.BornWith.AddDays(-5);
+
+        // Act
+        BareMetalOutcome outcome = await Build().RenewKubeconfigAsync(tenantId, clusterId, PretendMachines.BornWith.AddDays(-50));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.21").And.Contain("no later than the one EntKube holds");
+        CertificateWatch.KubeconfigRunsOut((await OurKubeconfig(clusterId)).ConfigYaml).Should().Be(PretendMachines.BornWith);
+    }
+
+    [Fact]
+    public async Task RenewKubeconfig_OfAnotherTenantsCluster_IsRefusedAsIfItDidNotExist()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RenewKubeconfigAsync(Guid.NewGuid(), clusterId, PretendMachines.BornWith.AddDays(-50));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Be("Bare-metal cluster not found.");
+        machines.Asked.Should().BeEmpty();
+        CertificateWatch.KubeconfigRunsOut((await OurKubeconfig(clusterId)).ConfigYaml).Should().Be(PretendMachines.BornWith);
+    }
+
+    [Fact]
+    public async Task TheSharedDoor_AskedToRenewATalosCluster_RenewsEntKubesKubeconfig()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+
+        // Act
+        BareMetalOutcome outcome = await door.RenewCertificatesAsync(tenantId, clusterId);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        CertificateWatch.KubeconfigRunsOut((await OurKubeconfig(clusterId)).ConfigYaml).Should().Be(PretendMachines.RenewedUntil);
+    }
+
+    [Fact]
+    public async Task TheKubeconfigSchedule_LooksOnceADay_WhileTheKubeconfigHasLongToRun()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        DateTime first = PretendMachines.TheDayItWasBuilt;
+
+        // Act & Assert — three passes in one day, then one the day after.
+        await KubeconfigSchedule().RunOnceAsync(first);
+        await KubeconfigSchedule().RunOnceAsync(first.AddHours(1));
+        await KubeconfigSchedule().RunOnceAsync(first.AddHours(23));
+        (await Stored(clusterId)).CertificatesCheckedAt.Should().Be(first);
+
+        await KubeconfigSchedule().RunOnceAsync(first.AddHours(25));
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.CertificatesCheckedAt.Should().Be(first.AddHours(25));
+        stored.CertificatesExpireAt.Should().Be(PretendMachines.BornWith);
+        machines.Asked.Should().NotContain(a => a.Contains("kubeconfig"));
+    }
+
+    [Theory]
+    [InlineData(61, false)]
+    [InlineData(60, true)]
+    [InlineData(3, true)]
+    [InlineData(-10, true)]
+    public async Task TheKubeconfigSchedule_RenewsWhenSixtyDaysAreLeft(int daysLeft, bool renews)
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+
+        // Act
+        await KubeconfigSchedule().RunOnceAsync(PretendMachines.BornWith.AddDays(-daysLeft));
+
+        // Assert
+        DateTime expected = renews ? PretendMachines.RenewedUntil : PretendMachines.BornWith;
+        CertificateWatch.KubeconfigRunsOut((await OurKubeconfig(clusterId)).ConfigYaml).Should().Be(expected);
+        (await Stored(clusterId)).CertificatesExpireAt.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task TheKubeconfigSchedule_WhenARenewalDidNotWork_TriesAgainOnTheNextPass_NotTheNextDay()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+        DateTime due = PretendMachines.BornWith.AddDays(-50);
+        machines.Dies("10.0.0.21");
+        await KubeconfigSchedule().RunOnceAsync(due);
+        machines.Revives("10.0.0.21");
+
+        // Act — an hour later.
+        await KubeconfigSchedule().RunOnceAsync(due.AddHours(1));
+
+        // Assert
+        (await Stored(clusterId)).CertificatesExpireAt.Should().Be(PretendMachines.RenewedUntil);
+    }
+
+    [Fact]
+    public async Task TheKubeconfigSchedule_AfterARenewal_DoesNotRenewAgain()
+    {
+        // Arrange
+        await ACluster(controlPlanes: 1);
+        machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
+        DateTime due = PretendMachines.BornWith.AddDays(-50);
+
+        // Act
+        await KubeconfigSchedule().RunOnceAsync(due);
+        await KubeconfigSchedule().RunOnceAsync(due.AddHours(1));
+        await KubeconfigSchedule().RunOnceAsync(due.AddDays(2));
+
+        // Assert
+        machines.Asked.Count(a => a.Contains("kubeconfig")).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task TheKubeconfigSchedule_LeavesAKubeconfigSomebodyPutInByHandAlone()
+    {
+        // Arrange — an operator replaced EntKube's kubeconfig with one that carries a token.
+        // It has no day to go by, and it is not EntKube's to overwrite.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        (bool replaced, string? why, _) = await testDb.CreateVaultService().SetClusterKubeconfigAsync(
+            tenantId, clusterId,
+            new KubeconfigBundle { ConfigYaml = PretendMachines.TokenKubeconfig, ApiServerUrl = "https://10.0.0.10:6443", ContextName = null },
+            updatedBy: "an operator");
+        replaced.Should().BeTrue(why);
+
+        // Act — long after a year has passed.
+        await KubeconfigSchedule().RunOnceAsync(PretendMachines.BornWith.AddDays(40));
+
+        // Assert
+        machines.Asked.Should().NotContain(a => a.Contains("kubeconfig"));
+        (await OurKubeconfig(clusterId)).ConfigYaml.Should().Be(PretendMachines.TokenKubeconfig);
+    }
+
+    [Theory]
+    [InlineData(31, false)]
+    [InlineData(30, true)]
+    [InlineData(-1, true)]
+    public void CertificateWatch_TellsAPersonAboutATalosClusterWhenThirtyDaysAreLeft(int daysLeft, bool tells)
+    {
+        // Arrange — EntKube renews its kubeconfig at sixty. At thirty it has failed every hour for a month.
+        DateTime now = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        BareMetalCluster cluster = new BareMetalCluster
+        {
+            Base = BareMetalBase.Talos, Endpoint = "https://10.0.0.10:6443", KubernetesVersion = "1.37.1",
+            CertificatesExpireAt = now.AddDays(daysLeft),
+        };
+
+        // Act & Assert
+        CertificateWatch.NeedsAPerson(cluster, now).Should().Be(tells);
+    }
+
     // ──────── Taking a whole cluster down ────────
 
     [Fact]
@@ -1214,7 +1483,17 @@ public class TalosClusterServiceTests : IDisposable
         public const string WorkerConfig = "machine:\n  type: worker\n";
         public const string EtcdDatabase = "etcd-database-with-every-secret-in-the-cluster";
 
-        private const string Kubeconfig = """
+        /// <summary>The day the pretend cluster is made.</summary>
+        public static readonly DateTime TheDayItWasBuilt = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
+
+        /// <summary>The day the kubeconfig fetched at creation runs out: a year on, as Talos issues them.</summary>
+        public static readonly DateTime BornWith = TheDayItWasBuilt.AddYears(1);
+
+        /// <summary>The day a kubeconfig fetched at renewal runs out.</summary>
+        public static readonly DateTime RenewedUntil = BornWith.AddDays(305);
+
+        /// <summary>A kubeconfig somebody put in by hand: it carries a token and no certificate.</summary>
+        public const string TokenKubeconfig = """
             apiVersion: v1
             kind: Config
             clusters:
@@ -1232,6 +1511,40 @@ public class TalosClusterServiceTests : IDisposable
               user:
                 token: t
             """;
+
+        /// <summary>The day the certificate runs out in every kubeconfig the machines hand out from now on.</summary>
+        public DateTime HandsOutKubeconfigsUntil { get; set; } = BornWith;
+
+        /// <summary>
+        /// The administrator's kubeconfig as Talos hands it out: every one carries a certificate
+        /// made for the occasion, and that certificate lasts a year.
+        /// </summary>
+        public static string KubeconfigUntil(DateTime runsOut)
+        {
+            using ECDsa key = ECDsa.Create();
+            CertificateRequest request = new CertificateRequest("CN=admin", key, HashAlgorithmName.SHA256);
+            using X509Certificate2 certificate = request.CreateSelfSigned(runsOut.AddYears(-1), runsOut);
+            string inside = Convert.ToBase64String(Encoding.ASCII.GetBytes(certificate.ExportCertificatePem()));
+
+            return $"""
+                apiVersion: v1
+                kind: Config
+                clusters:
+                - name: rack-one
+                  cluster:
+                    server: https://10.0.0.10:6443
+                contexts:
+                - name: admin@rack-one
+                  context:
+                    cluster: rack-one
+                    user: admin@rack-one
+                current-context: admin@rack-one
+                users:
+                - name: admin@rack-one
+                  user:
+                    client-certificate-data: {inside}
+                """;
+        }
 
         private readonly Dictionary<string, string> stage = [];
         private readonly HashSet<string> silentAfterApply = [];
@@ -1275,6 +1588,8 @@ public class TalosClusterServiceTests : IDisposable
         public void NeverComesUp(string address) => silentAfterApply.Add(address);
 
         public void Dies(string address) => dead.Add(address);
+
+        public void Revives(string address) => dead.Remove(address);
 
         public static string MemberIdOf(string address) => $"id{address.Replace(".", "")}";
 
@@ -1359,7 +1674,7 @@ public class TalosClusterServiceTests : IDisposable
 
             if (arguments.Contains("kubeconfig"))
             {
-                await File.WriteAllTextAsync(arguments[arguments.ToList().IndexOf("kubeconfig") + 1], Kubeconfig, ct);
+                await File.WriteAllTextAsync(arguments[arguments.ToList().IndexOf("kubeconfig") + 1], KubeconfigUntil(HandsOutKubeconfigsUntil), ct);
                 return Ok();
             }
 
