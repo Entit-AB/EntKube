@@ -532,6 +532,131 @@ public class TalosClusterService(
         }, ct);
     }
 
+    // ──────── Restarting a machine ────────
+
+    /// <summary>
+    /// An operator wants a machine restarted: because its kubelet's certificate is about to
+    /// run out, or because it is misbehaving. The machine keeps its disks, its configuration
+    /// and its place in the cluster. What runs on it stops with it and starts again with it:
+    /// on a real machine Talos was seen not to move anything elsewhere first.
+    ///
+    /// EntKube's part is to say no when the restart would stop the cluster, to make sure
+    /// nothing else is changing meanwhile, and to stay until it has seen the machine back.
+    /// </summary>
+    public async Task<BareMetalOutcome> RestartMachineAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+        BareMetalMachine? machine = cluster?.Machines.FirstOrDefault(m => m.Id == machineId);
+
+        if (cluster is null || machine is null || cluster.Base != BareMetalBase.Talos)
+        {
+            return BareMetalOutcome.Refused("Machine not found in this cluster.");
+        }
+
+        if (machine.State != BareMetalMachineState.Member)
+        {
+            // A machine that is still joining, or on its way out, is in the middle of
+            // something else. Restarting it now would break that off halfway.
+
+            return BareMetalOutcome.Refused($"{machine.Address} is not a settled member of this cluster, so it is not restarted from here. Let what is happening to it finish, or remove it and add it again.");
+        }
+
+        bool holdsASeat = machine.Role == BareMetalMachineRole.ControlPlane;
+
+        return await WithConfigurationAsync(tenantId, clusterId, async files =>
+        {
+            if (holdsASeat)
+            {
+                // A control plane is one of the machines etcd needs in order to agree. The
+                // rules look at who is answering right now and decide whether it can be spared.
+
+                ControlPlaneView view = await ObserveAsync(cluster, files.TalosConfig, ct);
+                EtcdMember? seat = view.Members.FirstOrDefault(m => m.Address == machine.Address);
+
+                if (seat is not null)
+                {
+                    ControlPlaneDecision decision = ControlPlaneRules.MayRestart(view.Members, seat.Id, cluster.HasChangeRunning(DateTime.UtcNow));
+
+                    if (!decision.Allowed)
+                    {
+                        return BareMetalOutcome.Refused(decision.Reason);
+                    }
+                }
+
+                // When no control plane answered at all, or this one holds no seat, there is
+                // no agreement left to protect, and a restart may be the repair. We go on.
+            }
+
+            // One thing at a time happens to a cluster's machines, workers included: a
+            // restart in the middle of an add or a restore is how a change goes wrong.
+
+            if (cluster.HasChangeRunning(DateTime.UtcNow) || !await TryClaimChangeAsync(cluster.Id, $"restarting {machine.Address}", ct))
+            {
+                return BareMetalOutcome.Refused(OneAtATime);
+            }
+
+            try
+            {
+                // Before the order is given we note which start this is. That is how we
+                // later tell "it is back" from "it has not gone down yet": a machine told
+                // to restart keeps answering for some seconds while it winds down.
+
+                TalosCommandResult before = await talosctl(TalosCommands.ReadBootId(files.TalosConfig, machine.Address), Quick, ct);
+
+                if (!before.Succeeded || before.Output.Trim().Length == 0)
+                {
+                    return BareMetalOutcome.Refused(
+                        $"{machine.Address} does not answer, so it cannot be asked to restart. Restart it by its power switch or from its management console; it rejoins the cluster by itself.", clusterId);
+                }
+
+                TalosCommandResult told = await talosctl(TalosCommands.Reboot(files.TalosConfig, machine.Address), Quick, ct);
+
+                if (!told.Succeeded)
+                {
+                    return BareMetalOutcome.Refused($"{machine.Address} did not take the order to restart: {told.Said}", clusterId);
+                }
+
+                await WaitUntilStartedAnewAsync(files.TalosConfig, machine.Address, before.Output.Trim(), ct);
+
+                if (holdsASeat)
+                {
+                    // The machine is up, but a control plane is not back until its etcd
+                    // serves again. Coming back sooner would invite the next restart too early.
+
+                    await WaitUntilSeatAnswersAsync(cluster, files.TalosConfig, machine.Address, ct);
+                }
+
+                // A restart is what gives the kubelet a new certificate. We read it now, so
+                // that the advisor stops asking for a restart that has just been done.
+
+                TalosCommandResult read = await talosctl(TalosCommands.ReadKubeletCertificate(files.TalosConfig, machine.Address), Quick, ct);
+                DateTime? runsOut = read.Succeeded ? CertificateWatch.CertificateRunsOut(read.Output) : null;
+
+                if (runsOut is not null)
+                {
+                    await records.SetKubeletCertificateAsync(machine.Id, runsOut.Value, now, ct);
+                }
+
+                string certificate = runsOut is null ? "" : $" Its kubelet's certificate now runs until {runsOut.Value:yyyy-MM-dd}.";
+
+                return BareMetalOutcome.Done($"{machine.Address} was restarted and is running again.{certificate}", clusterId);
+            }
+            catch (TimeoutException ex)
+            {
+                // The machine keeps its state as a member: it was told to restart, not
+                // taken out, and it is still counted when the control plane is looked at.
+
+                logger.LogWarning(ex, "Restarting {Address} of bare-metal cluster {ClusterId} was not seen to finish", machine.Address, clusterId);
+                return BareMetalOutcome.Refused(ex.Message, clusterId);
+            }
+            finally
+            {
+                await ReleaseChangeAsync(cluster.Id, ct);
+            }
+        }, ct);
+    }
+
     /// <summary>
     /// The machine is out; now its node in Kubernetes. If that cannot be removed the machine
     /// is still gone, so this never fails the removal: it returns a sentence to add to the
@@ -1211,6 +1336,50 @@ public class TalosClusterService(
         }
 
         throw new TimeoutException($"{address} took its configuration but did not come up. Look at the machine's console for the reason.");
+    }
+
+    /// <summary>
+    /// Wait for a machine that was told to restart: until it answers with another start than
+    /// the one it had, and says that everything on it is running.
+    /// </summary>
+    private async Task WaitUntilStartedAnewAsync(string talosConfig, string address, string startBefore, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            TalosCommandResult start = await talosctl(TalosCommands.ReadBootId(talosConfig, address), Quick, ct);
+            bool startedAnew = start.Succeeded && start.Output.Trim().Length > 0 && start.Output.Trim() != startBefore;
+
+            if (startedAnew)
+            {
+                TalosCommandResult stage = await talosctl(TalosCommands.StageOfMachine(talosConfig, address, address), Quick, ct);
+
+                if (stage.Succeeded && TalosCommands.ParseMachineStage(stage.Output) == TalosMachineStage.Running)
+                {
+                    return;
+                }
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{address} was told to restart and has not come back yet. Give it a few minutes and look at the machine list again; if it stays away, look at the machine's console.");
+    }
+
+    private async Task WaitUntilSeatAnswersAsync(BareMetalCluster cluster, string talosConfig, string address, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ControlPlaneView view = await ObserveAsync(cluster, talosConfig, ct);
+
+            if (view.Members.Any(m => m.Address == address && m.IsHealthy && !m.IsLearner))
+            {
+                return;
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{address} is running again, but its etcd has not answered yet. It keeps trying; check the control plane again before restarting another machine.");
     }
 
     private async Task WaitUntilWaitingAsync(string address, CancellationToken ct)

@@ -830,7 +830,7 @@ public class OperationsAdvisorService(
                 ScopeLabel = $"Cluster: {b.Cluster.Name}",
                 TimingText = DueText(first, now),
                 DueAt = first,
-                Remediation = "Restart the machines named here, one at a time, and wait for each to be Ready before the next: a reboot or a Talos upgrade both do it. Restarting only the kubelet does not. EntKube looks again within the hour and the finding goes away.",
+                Remediation = "Restart the machines named here, one at a time: the restart button beside each machine on the cluster's Machines tab does it and waits until the machine is back. A Talos upgrade does it too. Restarting only the kubelet does not. A restart from EntKube clears this at once; after one done elsewhere EntKube looks again within the hour.",
                 LinkSection = "nodes",
                 ClusterId = b.ClusterId,
                 Source = "certificate",
