@@ -27,6 +27,26 @@ public delegate Task<TalosCommandResult> TalosCommandRunner(IReadOnlyList<string
 /// </summary>
 public delegate Task<string?> NodeForgetter(Guid tenantId, Guid clusterId, string address, CancellationToken ct);
 
+/// <summary>
+/// What came of asking Kubernetes to move the work off a machine's node. The node is first
+/// closed to new work and then emptied. <c>WasAlreadyClosed</c> says that somebody had closed
+/// it before we came, which means it is not ours to open again. <c>Problem</c> is null when
+/// the node is empty, and otherwise why it is not.
+/// </summary>
+public sealed record NodeEmptied(bool WasAlreadyClosed, string? Problem);
+
+/// <summary>
+/// Closes the Kubernetes node of the machine at an address to new work and moves what runs
+/// on it to other machines. A function, for the same reason as <see cref="NodeForgetter"/>.
+/// </summary>
+public delegate Task<NodeEmptied> NodeEmptier(Guid tenantId, Guid clusterId, string address, CancellationToken ct);
+
+/// <summary>
+/// Opens the Kubernetes node of the machine at an address to new work again. Returns null
+/// when it is open, and otherwise why it is not.
+/// </summary>
+public delegate Task<string?> NodeReopener(Guid tenantId, Guid clusterId, string address, CancellationToken ct);
+
 /// <summary>How patiently EntKube waits for a machine: how often it looks, and how many times.</summary>
 public sealed record TalosPacing(TimeSpan Interval, int Attempts)
 {
@@ -83,6 +103,8 @@ public class TalosClusterService(
     TalosCommandRunner talosctl,
     ISnapshotStore snapshots,
     NodeForgetter forgetNode,
+    NodeEmptier emptyNode,
+    NodeReopener reopenNode,
     ILogger<TalosClusterService> logger,
     TalosPacing? pacing = null)
 {
@@ -537,14 +559,20 @@ public class TalosClusterService(
     /// <summary>
     /// An operator wants a machine restarted: because its kubelet's certificate is about to
     /// run out, or because it is misbehaving. The machine keeps its disks, its configuration
-    /// and its place in the cluster. What runs on it stops with it and starts again with it:
-    /// on a real machine Talos was seen not to move anything elsewhere first.
+    /// and its place in the cluster.
     ///
-    /// EntKube's part is to say no when the restart would stop the cluster, to make sure
-    /// nothing else is changing meanwhile, and to stay until it has seen the machine back.
+    /// Left to itself, a Talos machine ends what runs on it as it goes down, and Kubernetes
+    /// starts replacements on other machines afterwards, whether or not the workload had
+    /// said it may be interrupted. So EntKube asks Kubernetes to move the work first, unless
+    /// the operator says not to: the machine's node is closed to new work and what runs on
+    /// it is moved while the machine is still up, as far as each workload allows. When
+    /// something may not be moved the machine is not restarted, and the operator reads why.
+    ///
+    /// EntKube's other part is to say no when the restart would stop the cluster, to make
+    /// sure nothing else is changing meanwhile, and to stay until it has seen the machine back.
     /// </summary>
     public async Task<BareMetalOutcome> RestartMachineAsync(
-        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, CancellationToken ct = default)
+        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, bool withoutMovingWork = false, CancellationToken ct = default)
     {
         BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
         BareMetalMachine? machine = cluster?.Machines.FirstOrDefault(m => m.Id == machineId);
@@ -610,51 +638,127 @@ public class TalosClusterService(
                         $"{machine.Address} does not answer, so it cannot be asked to restart. Restart it by its power switch or from its management console; it rejoins the cluster by itself.", clusterId);
                 }
 
-                TalosCommandResult told = await talosctl(TalosCommands.Reboot(files.TalosConfig, machine.Address), Quick, ct);
+                // Now the work on the machine. With only one machine there is nowhere to
+                // move it to, so nothing is asked of Kubernetes then.
 
-                if (!told.Succeeded)
+                bool hasSomewhereToGo = cluster.Machines.Count(m => m.State == BareMetalMachineState.Member) > 1;
+                bool openItAfterwards = false;
+                string moved = "";
+
+                if (!withoutMovingWork && hasSomewhereToGo)
                 {
-                    return BareMetalOutcome.Refused($"{machine.Address} did not take the order to restart: {told.Said}", clusterId);
+                    NodeEmptied emptied = await emptyNode(tenantId, clusterId, machine.Address, ct);
+
+                    if (emptied.Problem is not null)
+                    {
+                        // Something on the machine could not be moved: it may not be
+                        // interrupted, or nothing else has room for it. The machine stays up.
+                        // The node was closed on the way, so we open it again, unless it
+                        // was somebody else who had closed it.
+
+                        string stillClosed = emptied.WasAlreadyClosed ? "" : await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct);
+
+                        return BareMetalOutcome.Refused(
+                            $"What runs on {machine.Address} could not be moved to other machines, so it was not restarted: {emptied.Problem.TrimEnd('.')}.{stillClosed}{WithoutMovingWorkHint}", clusterId);
+                    }
+
+                    openItAfterwards = !emptied.WasAlreadyClosed;
+
+                    moved = emptied.WasAlreadyClosed
+                        ? " What ran on it was moved to other machines first. Its node was closed to new work before the restart and was left closed."
+                        : " What ran on it was moved to other machines first.";
                 }
 
-                await WaitUntilStartedAnewAsync(files.TalosConfig, machine.Address, before.Output.Trim(), ct);
+                BareMetalOutcome outcome = await RestartAndStayAsync(cluster, machine, files.TalosConfig, before.Output.Trim(), now, ct);
 
-                if (holdsASeat)
-                {
-                    // The machine is up, but a control plane is not back until its etcd
-                    // serves again. Coming back sooner would invite the next restart too early.
+                // However the restart went, a node we closed is opened again: a machine that
+                // comes back later, by itself or by hand, should take work without anybody
+                // having to remember that it was closed.
 
-                    await WaitUntilSeatAnswersAsync(cluster, files.TalosConfig, machine.Address, ct);
-                }
+                string leftClosed = openItAfterwards ? await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct) : "";
 
-                // A restart is what gives the kubelet a new certificate. We read it now, so
-                // that the advisor stops asking for a restart that has just been done.
-
-                TalosCommandResult read = await talosctl(TalosCommands.ReadKubeletCertificate(files.TalosConfig, machine.Address), Quick, ct);
-                DateTime? runsOut = read.Succeeded ? CertificateWatch.CertificateRunsOut(read.Output) : null;
-
-                if (runsOut is not null)
-                {
-                    await records.SetKubeletCertificateAsync(machine.Id, runsOut.Value, now, ct);
-                }
-
-                string certificate = runsOut is null ? "" : $" Its kubelet's certificate now runs until {runsOut.Value:yyyy-MM-dd}.";
-
-                return BareMetalOutcome.Done($"{machine.Address} was restarted and is running again.{certificate}", clusterId);
-            }
-            catch (TimeoutException ex)
-            {
-                // The machine keeps its state as a member: it was told to restart, not
-                // taken out, and it is still counted when the control plane is looked at.
-
-                logger.LogWarning(ex, "Restarting {Address} of bare-metal cluster {ClusterId} was not seen to finish", machine.Address, clusterId);
-                return BareMetalOutcome.Refused(ex.Message, clusterId);
+                return outcome with { Message = outcome.Message + (outcome.Succeeded ? moved : "") + leftClosed };
             }
             finally
             {
                 await ReleaseChangeAsync(cluster.Id, ct);
             }
         }, ct);
+    }
+
+    /// <summary>
+    /// Give the order, and stay until the machine has been seen back: started anew, running,
+    /// and for a control plane with its etcd answering. Then read its kubelet's new certificate.
+    /// </summary>
+    private async Task<BareMetalOutcome> RestartAndStayAsync(
+        BareMetalCluster cluster, BareMetalMachine machine, string talosConfig, string startBefore, DateTime now, CancellationToken ct)
+    {
+        try
+        {
+            TalosCommandResult told = await talosctl(TalosCommands.Reboot(talosConfig, machine.Address), Quick, ct);
+
+            if (!told.Succeeded)
+            {
+                return BareMetalOutcome.Refused($"{machine.Address} did not take the order to restart: {told.Said}", cluster.ClusterId);
+            }
+
+            await WaitUntilStartedAnewAsync(talosConfig, machine.Address, startBefore, ct);
+
+            if (machine.Role == BareMetalMachineRole.ControlPlane)
+            {
+                // The machine is up, but a control plane is not back until its etcd
+                // serves again. Coming back sooner would invite the next restart too early.
+
+                await WaitUntilSeatAnswersAsync(cluster, talosConfig, machine.Address, ct);
+            }
+
+            // A restart is what gives the kubelet a new certificate. We read it now, so
+            // that the advisor stops asking for a restart that has just been done.
+
+            TalosCommandResult read = await talosctl(TalosCommands.ReadKubeletCertificate(talosConfig, machine.Address), Quick, ct);
+            DateTime? runsOut = read.Succeeded ? CertificateWatch.CertificateRunsOut(read.Output) : null;
+
+            if (runsOut is not null)
+            {
+                await records.SetKubeletCertificateAsync(machine.Id, runsOut.Value, now, ct);
+            }
+
+            string certificate = runsOut is null ? "" : $" Its kubelet's certificate now runs until {runsOut.Value:yyyy-MM-dd}.";
+
+            return BareMetalOutcome.Done($"{machine.Address} was restarted and is running again.{certificate}", cluster.ClusterId);
+        }
+        catch (TimeoutException ex)
+        {
+            // The machine keeps its state as a member: it was told to restart, not
+            // taken out, and it is still counted when the control plane is looked at.
+
+            logger.LogWarning(ex, "Restarting {Address} of bare-metal cluster {ClusterId} was not seen to finish", machine.Address, cluster.ClusterId);
+            return BareMetalOutcome.Refused(ex.Message, cluster.ClusterId);
+        }
+    }
+
+    /// <summary>
+    /// Open a machine's node to new work again. The cluster's API can be away for a moment
+    /// right after a control plane restarted, so it is asked for up to a minute. Returns a
+    /// sentence for the operator when the node is still closed, and nothing when it is open.
+    /// </summary>
+    private async Task<string> OpenNodeAgainAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct)
+    {
+        string? why = null;
+
+        for (int attempt = 0; attempt < Math.Min(pace.Attempts, 12); attempt++)
+        {
+            why = await reopenNode(tenantId, clusterId, address, ct);
+
+            if (why is null)
+            {
+                return "";
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        return $" Its node is still closed to new work ({why}). Open it on the cluster's Nodes tab with Uncordon.";
     }
 
     /// <summary>
@@ -749,6 +853,8 @@ public class TalosClusterService(
     // ──────── Snapshots of etcd ────────
 
     private static readonly string OneAtATime = ControlPlaneRules.MayAdd([], 1, anotherChangeIsRunning: true).Reason;
+
+    private const string WithoutMovingWorkHint = " You can choose to restart it without moving anything first; what runs on it is then ended as the machine goes down and started on other machines afterwards, whatever its disruption budget says.";
 
     private const string WithoutSnapshotHint = " Nothing was changed. You can choose to go on without a snapshot.";
 

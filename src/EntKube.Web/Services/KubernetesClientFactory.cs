@@ -508,13 +508,29 @@ public class KubernetesClientFactory : IKubernetesClientFactory
                     deleteEmptyDirData, kubeconfigPath),
                 ct);
 
-            string output = string.IsNullOrWhiteSpace(stdout) ? stderr : stdout;
-            return new HelmExecutionResult { Success = code == 0, Output = output.TrimEnd() };
+            return new HelmExecutionResult { Success = code == 0, Output = DrainOutput(code, stdout, stderr) };
         }
         finally
         {
             File.Delete(kubeconfigPath);
         }
+    }
+
+    /// <summary>
+    /// What a drain said, for a person to read. kubectl prints the pods it moved on its
+    /// ordinary output and the reason it gave up on its error output. A drain that failed
+    /// has usually printed both, and the reason is the part that matters: so when it failed,
+    /// both are kept, the reason last. Seen on a real cluster: keeping only the ordinary
+    /// output left a blocked drain with no reason at all.
+    /// </summary>
+    public static string DrainOutput(int exitCode, string stdout, string stderr)
+    {
+        if (exitCode == 0)
+        {
+            return (string.IsNullOrWhiteSpace(stdout) ? stderr : stdout).TrimEnd();
+        }
+
+        return string.Join("\n", new[] { stdout.TrimEnd(), stderr.TrimEnd() }.Where(part => part.Length > 0));
     }
 
     /// <summary>

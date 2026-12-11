@@ -86,9 +86,24 @@ Phase 1, for Talos:
   restart is allowed, and the operator is told before confirming that the cluster's API is away
   until the machine is back. Nothing else can change the cluster's machines during a restart, and
   a restart does not begin while something else is changing them. A machine that does not answer
-  is not told anything; EntKube says so, and it has to be restarted by its power switch. What
-  runs on the machine stops and starts again with it: nothing is moved to other machines first.
+  is not told anything; EntKube says so, and it has to be restarted by its power switch.
   See "What restarting a Talos machine showed".
+
+- **What runs on the machine is moved to other machines before it restarts.** Left to itself a
+  Talos machine ends its pods as it goes down, and Kubernetes starts replacements elsewhere
+  afterwards, whether or not a workload had said it may be interrupted. So EntKube first has
+  Kubernetes close the machine's node to new work and move what runs on it while the machine is
+  still up (`kubectl drain`: each pod gets the time to stop that it asked for,
+  pods that belong to every machine stay, scratch directories go with their pods). Then the
+  machine restarts, and when it is back the node is opened again. Nothing moves back by itself;
+  Kubernetes places new work there as it comes. If something may not be interrupted (a
+  disruption budget, or a pod nobody would start again), nothing more is moved after five
+  minutes, the node is opened again, the machine is **not** restarted, and the operator reads
+  what stopped it. The operator can untick "Move what runs on it to other machines first" and
+  restart anyway; then the machine ends what runs on it as it goes down, whatever a disruption
+  budget says. A node that
+  somebody had already closed is emptied and left closed. A cluster of one machine has nowhere
+  to move anything, so nothing is moved there. See "What moving the work before a restart showed".
 
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
@@ -221,9 +236,8 @@ dates), `MachineShell` (SSH), `BareMetalClusters`.
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years. For both: moving workloads off a machine before it
-is restarted, restarting every machine in turn with one click, and for kubeadm a restart from
-EntKube at all.
+certificate authorities, which last ten years. For both: restarting every machine in turn with one
+click, and for kubeadm a restart from EntKube at all.
 
 ## Why Talos first
 
@@ -541,13 +555,13 @@ First by hand, a control plane and a worker, looked at every two seconds:
 | The worker, told `talosctl reboot --wait=false` | Kept answering for some seconds as "rebooting", was silent for about ten, answered again with a new start, and was running with its node Ready about twenty seconds after the order |
 | The only control plane, told the same | Silent for about forty seconds; running and Ready about a hundred seconds after the order; etcd whole afterwards |
 | The kubelet's certificate | A new one on both machines when they were back |
-| The pods on the worker | The same pods before and after. Talos did not mark the node unschedulable and did not move anything away first |
+| The pods on the worker | Talos did not mark the node unschedulable and moved nothing away before going down. (The list of pods on the worker had the same names before and after. That was first read as "the pods stayed"; it was wrong. The later test showed the old pods are ended and stay listed, and replacements start elsewhere.) |
 | Which start this is (`/proc/sys/kernel/random/boot_id`) | Another value after the restart, the same value while the machine was still winding down |
 
 Two things in how the button works follow from that. A machine told to restart goes on answering
 for a while, so "it answers" does not mean "it is back": EntKube notes which start it is before
-giving the order and waits for another one. And Talos does not drain, so EntKube's text does not
-say it does.
+giving the order and waits for another one. And Talos does not drain, so EntKube does it; see
+"What moving the work before a restart showed".
 
 Then through `TalosMachineRestartLiveTests`, three control planes and a worker:
 
@@ -561,6 +575,43 @@ Then through `TalosMachineRestartLiveTests`, three control planes and a worker:
 | A restart of the machine that was switched off | Refused at once: it does not answer, so it cannot be asked |
 
 The test passed on its first run, in eight and a half minutes including building the cluster.
+
+## What moving the work before a restart showed
+
+On the same kind of virtual machines, a control plane and two workers, through
+`TalosRestartDrainLiveTests`, with the application's own way to Kubernetes (the node service and
+the real `kubectl`). One small workload of one pod was put in the cluster.
+
+| Step | What happened |
+| --- | --- |
+| The worker the pod ran on, restarted from EntKube | Back after about 15 seconds. The workload was then running as another pod on the other worker, and the restarted machine's node was open to new work |
+| The workload given a disruption budget that never lets its one pod be interrupted, and its machine asked to restart | Refused after five minutes and one second, with kubectl's reason. Same pod on the same machine, the node open again, the machine not restarted (it kept its kubelet certificate) |
+| The same machine restarted with "move first" unticked | Restarted in 12 seconds, budget or not. The pod was ended by the machine going down (it stays listed as "Succeeded") and Kubernetes started another on the other worker |
+
+So the difference the step makes is not "moved or not moved". Without it the work is cut off when
+the machine goes down and replaced afterwards, and a disruption budget is not asked. With it the
+work is moved while the machine is still up, only as far as each workload allows, and a machine
+whose work may not be moved stays up.
+
+The test passed on its fifth run and again on a sixth, and each failed one taught something the unit tests had wrong:
+
+- **The reason is printed as an error, the progress is not.** EntKube's drain kept only the
+  ordinary output when there was any, so a blocked drain came back with no reason at all ("kubectl
+  did not say why"). A failed drain now keeps both. This also mends the Drain button on the
+  Nodes tab, which had the same blind spot.
+- **kubectl says the reason every five seconds and ends on a bare timeout.** The last lines of a
+  blocked drain are "There are pending nodes to be drained" and "global timeout reached: 5m0s";
+  the disruption budget is named sixty lines further up. A repeated line is now told once, and
+  the lines kubectl marks as errors are told from the first one, so the cause and the timeout
+  both reach the operator. Getting that right took two of the runs.
+- **A pod does not "stop and start again with its machine".** That is what EntKube's text said
+  for a restart without moving, from the by-hand look above. The test expected the same pod on
+  the same machine and found it ended, with a new one elsewhere. The texts were corrected.
+
+Not looked at: a workload with a volume that can only be attached to one machine at a time (the
+pod is moved, whether its volume follows is the storage's business), a node with hundreds of pods,
+a cluster too full to take the moved work (the pods then wait, and come back when the node is
+opened), and a control plane with ordinary work on it.
 
 ## Keeping etcd recoverable
 
@@ -754,7 +805,8 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   says so and lets go of the cluster), a control plane whose etcd does not
   come back (unit tests only), a cluster of one control plane through the service (by hand it
   was back in about a hundred seconds), real hardware, where a restart takes minutes of firmware
-  and not seconds, and a machine with workloads that keep state on its disks. During a restart
+  and not seconds, and a machine with workloads that keep state on its disks. The checkbox for
+  moving the work first was not looked at on the page either. During a restart
   the browser waits on the page; closing the page was not tried.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.

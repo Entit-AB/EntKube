@@ -61,7 +61,8 @@ public sealed class TalosKubeletCertificateLiveTests(ITestOutputHelper output) :
 
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, vault, TalosProcess.RunAsync, new InMemorySnapshotStore(),
-            (_, _, _, _) => Task.FromResult<string?>(null), NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
+            (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         TalosKubeletCertificateWatch watch = new TalosKubeletCertificateWatch(testDb.Factory, talos, NullLogger<TalosKubeletCertificateWatch>.Instance);
 

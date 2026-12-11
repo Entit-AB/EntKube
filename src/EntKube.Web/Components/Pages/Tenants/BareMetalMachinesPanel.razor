@@ -312,6 +312,19 @@
                                     @* What a restart costs depends on the machine: a worker takes its
                                        workloads down with it, a control plane may take the API with it. *@
                                     <span class="small me-2">@RestartQuestion(machine, seat)</span>
+
+                                    @* With one machine there is nowhere to move anything to, so the choice is not offered. *@
+                                    @if (cluster.Machines.Count(m => m.State == BareMetalMachineState.Member) > 1)
+                                    {
+                                        <span class="form-check form-check-inline small me-2">
+                                            <input class="form-check-input" type="checkbox" id="bm-restart-move-@machine.Id" @bind="moveWorkFirst" disabled="@busy" />
+                                            <label class="form-check-label" for="bm-restart-move-@machine.Id"
+                                                   title="EntKube closes the machine's node to new work and has Kubernetes move what runs on it to other machines while the machine is still up, then restarts it and opens the node again. If something may not be interrupted, the machine is not restarted and you are told why. Unticked, the machine ends what runs on it as it goes down, whatever a disruption budget says.">
+                                                Move what runs on it to other machines first
+                                            </label>
+                                        </span>
+                                    }
+
                                     <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="() => RestartMachine(machine.Id)">Restart</button>
                                     <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRestartId = null">Cancel</button>
                                 }
@@ -320,7 +333,7 @@
                                     @if (cluster.Base == BareMetalBase.Talos && machine.State == BareMetalMachineState.Member)
                                     {
                                         <button class="btn btn-sm @(restartSoon.Contains(machine.Id) ? "btn-warning" : "btn-outline-secondary") me-1" disabled="@busy"
-                                                title="Restart this machine" @onclick="() => confirmRestartId = machine.Id">
+                                                title="Restart this machine" @onclick="() => AskAboutRestart(machine.Id)">
                                             <i class="bi bi-arrow-clockwise"></i>
                                         </button>
                                     }
@@ -536,6 +549,7 @@
     private ControlPlaneView? view;
     private Guid? confirmRemoveId;
     private Guid? confirmRestartId;
+    private bool moveWorkFirst = true;
     private string newAddress = "";
     private BareMetalMachineRole newRole = BareMetalMachineRole.Worker;
     private string newFingerprint = "";
@@ -839,7 +853,7 @@
     {
         if (machine.Role == BareMetalMachineRole.Worker)
         {
-            return "Restart this worker? What runs on it stops and starts again with it; nothing is moved elsewhere first. It takes a minute or two.";
+            return "Restart this worker? It takes a minute or two, and longer when there is much to move first. Without moving, what runs on it is ended as the machine goes down and started elsewhere afterwards.";
         }
 
         if (view is not null && seat is not null)
@@ -864,6 +878,16 @@
             : "Restart this control plane? EntKube checks first that the others can carry on without it. It takes a few minutes.";
     }
 
+    /// <summary>
+    /// Every time the question is opened it starts from the careful choice: move the work
+    /// first. Having unticked it for one machine should not carry over to the next.
+    /// </summary>
+    private void AskAboutRestart(Guid machineId)
+    {
+        moveWorkFirst = true;
+        confirmRestartId = machineId;
+    }
+
     private async Task RestartMachine(Guid machineId)
     {
         if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
@@ -872,12 +896,14 @@
         }
 
         busy = true;
-        busyText = "Restarting the machine and waiting for it to come back.";
+        busyText = moveWorkFirst
+            ? "Moving what runs on the machine to other machines, restarting it and waiting for it to come back."
+            : "Restarting the machine and waiting for it to come back.";
         confirmRestartId = null;
 
         try
         {
-            await ShowAsync(await Clusters.RestartMachineAsync(TenantId, ClusterId, machineId));
+            await ShowAsync(await Clusters.RestartMachineAsync(TenantId, ClusterId, machineId, withoutMovingWork: !moveWorkFirst));
         }
         finally
         {

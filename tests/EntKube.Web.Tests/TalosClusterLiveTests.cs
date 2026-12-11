@@ -52,7 +52,8 @@ public sealed class TalosClusterLiveTests : IDisposable
 
         TalosClusterService sut = new TalosClusterService(
             testDb.Factory, testDb.CreateVaultService(), TalosProcess.RunAsync, store,
-            (_, _, _, _) => Task.FromResult<string?>(null), NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
+            (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         // Act 1 — the first machine becomes a cluster.
         BareMetalOutcome created = await sut.CreateAsync(tenantId, new NewTalosCluster(
@@ -136,7 +137,8 @@ public sealed class TalosClusterLiveTests : IDisposable
 
         TalosClusterService sut = new TalosClusterService(
             testDb.Factory, testDb.CreateVaultService(), TalosProcess.RunAsync, store,
-            (_, _, _, _) => Task.FromResult<string?>(null), NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
+            (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         BareMetalOutcome created = await sut.CreateAsync(tenantId, new NewTalosCluster(
             environmentId, "restore-rig", $"https://{Machines[4]}:6443", "1.37.1", ControlPlanes: 1,
