@@ -107,7 +107,11 @@ public class TalosKubeconfigSchedule(
     }
 }
 
-/// <summary>Runs the kubeconfig schedule every hour for as long as EntKube is up.</summary>
+/// <summary>
+/// Runs the kubeconfig schedule every hour for as long as EntKube is up, and after it the
+/// watch over the machines' kubelet certificates. Each has its own try: one failing does not
+/// keep the other from running.
+/// </summary>
 public class TalosKubeconfigScheduleHost(IServiceScopeFactory scopeFactory, ILogger<TalosKubeconfigScheduleHost> logger) : BackgroundService
 {
     private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(6);
@@ -125,11 +129,21 @@ public class TalosKubeconfigScheduleHost(IServiceScopeFactory scopeFactory, ILog
                 {
                     using IServiceScope scope = scopeFactory.CreateScope();
                     using IDisposable unattended = scope.DeclareUnattended("talos-kubeconfig-schedule");
-                    await scope.ServiceProvider.GetRequiredService<TalosKubeconfigSchedule>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
+
+                    try
+                    {
+                        await scope.ServiceProvider.GetRequiredService<TalosKubeconfigSchedule>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogError(ex, "The Talos kubeconfig schedule could not run");
+                    }
+
+                    await scope.ServiceProvider.GetRequiredService<TalosKubeletCertificateWatch>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    logger.LogError(ex, "The Talos kubeconfig schedule could not run");
+                    logger.LogError(ex, "The Talos kubelet certificate watch could not run");
                 }
 
                 await Task.Delay(Pause, stoppingToken);

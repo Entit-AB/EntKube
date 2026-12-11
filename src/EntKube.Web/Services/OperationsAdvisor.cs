@@ -202,6 +202,7 @@ public class OperationsAdvisorService(
         findings.AddRange(await BuildSloFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildBackupFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildControlPlaneCertificateFindingsAsync(tenantId, now, ct));
+        findings.AddRange(await BuildKubeletCertificateFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildSearchFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildPostureFindingsAsync(tenantId, ct));
         findings.AddRange(await BuildCapacityFindingsAsync(tenantId, now, ct));
@@ -769,6 +770,67 @@ public class OperationsAdvisorService(
                 Remediation = kubeadm
                     ? "On the cluster's Nodes tab, under Machines, renew the certificates now. The answer names the machine that stands in the way."
                     : "On the cluster's Nodes tab, under Machines, renew EntKube's kubeconfig now. The answer names the control planes that were asked and what each said.",
+                LinkSection = "nodes",
+                ClusterId = b.ClusterId,
+                Source = "certificate",
+            });
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Talos machines that have run for close to a year without a restart. The certificate a
+    /// machine's kubelet answers with lasts a year and Talos has a new one made only when the
+    /// machine starts again; EntKube cannot renew it, so a person is asked to restart the
+    /// machine. One finding per cluster, naming the machines, the most urgent first.
+    ///
+    /// It stays a warning even when the day has passed: on a cluster as EntKube builds it,
+    /// nothing that goes through the API server was seen to stop, because the API server does
+    /// not check this certificate. The finding says so rather than promise an outage.
+    /// </summary>
+    private async Task<List<OperationsFinding>> BuildKubeletCertificateFindingsAsync(
+        Guid tenantId, DateTime now, CancellationToken ct)
+    {
+        List<OperationsFinding> result = new List<OperationsFinding>();
+
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        List<BareMetalCluster> clusters = await db.BareMetalClusters
+            .Where(b => b.TenantId == tenantId && b.Base == BareMetalBase.Talos)
+            .Include(b => b.Cluster)
+            .Include(b => b.Machines)
+            .ToListAsync(ct);
+
+        foreach (BareMetalCluster b in clusters)
+        {
+            IReadOnlyList<BareMetalMachine> machines = EntKube.Web.Services.BareMetal.CertificateWatch.KubeletsThatNeedARestart(b, now);
+
+            if (machines.Count == 0)
+            {
+                continue;
+            }
+
+            DateTime first = machines[0].KubeletCertificateExpiresAt!.Value;
+            bool ranOut = first <= now;
+            string which = string.Join(", ", machines.Select(m => $"{m.Address} ({m.KubeletCertificateExpiresAt:yyyy-MM-dd})"));
+
+            string title = machines.Count == 1
+                ? $"A machine of cluster “{b.Cluster.Name}” has run for almost a year without a restart"
+                : $"{machines.Count} machines of cluster “{b.Cluster.Name}” have run for almost a year without a restart";
+
+            result.Add(new OperationsFinding
+            {
+                Id = $"kubelet-certificates:{b.Id}",
+                Category = AdvisorCategory.Security,
+                Severity = AdvisorSeverity.Warning,
+                Horizon = HorizonFor(first, now, alreadyBreached: ranOut),
+                Title = title,
+                Detail = $"The certificate a machine's kubelet answers with lasts a year, and Talos has a new one made only when the machine starts again. It runs out on: {which}. Nothing that goes through the cluster's API was seen to stop when it has run out, but anything that checks a kubelet's certificate itself will be refused.",
+                ScopeLabel = $"Cluster: {b.Cluster.Name}",
+                TimingText = DueText(first, now),
+                DueAt = first,
+                Remediation = "Restart the machines named here, one at a time, and wait for each to be Ready before the next: a reboot or a Talos upgrade both do it. Restarting only the kubelet does not. EntKube looks again within the hour and the finding goes away.",
                 LinkSection = "nodes",
                 ClusterId = b.ClusterId,
                 Source = "certificate",

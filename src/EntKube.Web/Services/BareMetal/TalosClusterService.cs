@@ -1119,6 +1119,58 @@ public class TalosClusterService(
         }
     }
 
+    // ──────── The kubelet's own certificate ────────
+
+    /// <summary>
+    /// Read off each machine when the certificate its kubelet answers with runs out, and
+    /// write that day down on the machine. Nothing is changed on any machine.
+    ///
+    /// Only the machines that are due for a look are asked: once a day, and every time for a
+    /// machine a person has been told to restart. A machine that does not answer, or answers
+    /// with something that is no certificate, keeps what was known about it and stays due.
+    ///
+    /// Returns how many machines' days were written down.
+    /// </summary>
+    public async Task<int> LookAtKubeletCertificatesAsync(Guid tenantId, Guid clusterId, DateTime now, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null || cluster.Base != BareMetalBase.Talos)
+        {
+            return 0;
+        }
+
+        List<BareMetalMachine> due = cluster.Machines
+            .Where(m => m.State == BareMetalMachineState.Member && CertificateWatch.KubeletLookIsDue(m, now))
+            .ToList();
+
+        if (due.Count == 0)
+        {
+            return 0;
+        }
+
+        return await WithConfigurationAsync(tenantId, clusterId, async files =>
+        {
+            int seen = 0;
+
+            foreach (BareMetalMachine machine in due)
+            {
+                TalosCommandResult read = await talosctl(TalosCommands.ReadKubeletCertificate(files.TalosConfig, machine.Address), Quick, ct);
+                DateTime? runsOut = read.Succeeded ? CertificateWatch.CertificateRunsOut(read.Output) : null;
+
+                if (runsOut is null)
+                {
+                    continue;
+                }
+
+                await records.SetKubeletCertificateAsync(machine.Id, runsOut.Value, now, ct);
+                seen++;
+            }
+
+            return seen;
+        }, ct);
+    }
+
     /// <summary>When the certificate in the kubeconfig EntKube holds for this cluster runs out, if it carries one.</summary>
     private async Task<DateTime?> OurKubeconfigRunsOutAsync(Guid tenantId, BareMetalCluster cluster, CancellationToken ct)
     {

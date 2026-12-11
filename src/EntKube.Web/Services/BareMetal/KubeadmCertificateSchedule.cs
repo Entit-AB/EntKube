@@ -74,6 +74,62 @@ public static partial class CertificateWatch
         }
     }
 
+    /// <summary>
+    /// When the first of the certificates in a file runs out, or null when the text holds
+    /// none that can be read: an error message, or nothing.
+    /// </summary>
+    public static DateTime? CertificateRunsOut(string? file)
+    {
+        try
+        {
+            X509Certificate2Collection certificates = [];
+            certificates.ImportFromPem(file ?? "");
+
+            DateTime? first = certificates.Count == 0 ? null : certificates.Min(c => c.NotAfter.ToUniversalTime());
+
+            foreach (X509Certificate2 certificate in certificates)
+            {
+                certificate.Dispose();
+            }
+
+            return first;
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // ──────── The kubelet's own certificate on a Talos machine ────────
+
+    /// <summary>How long a look at a machine's kubelet certificate stays good while it has long to run.</summary>
+    public static readonly TimeSpan KubeletLookEvery = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Is it time to read a machine's kubelet certificate again? Once a day, and every time
+    /// for a machine a person has been told about: they restart it, and the advisor should
+    /// stop saying so within the hour, not the next day.
+    /// </summary>
+    public static bool KubeletLookIsDue(BareMetalMachine machine, DateTime now) =>
+        machine.KubeletCertificateCheckedAt is null
+        || now - machine.KubeletCertificateCheckedAt.Value >= KubeletLookEvery
+        || KubeletNeedsARestart(machine, now);
+
+    /// <summary>
+    /// The machines of a Talos cluster a person should restart, the most urgent first: those
+    /// whose kubelet certificate was seen to run out within <see cref="WarnBefore"/>. A machine
+    /// EntKube has never managed to look at has no day to go by and is not named.
+    /// </summary>
+    public static IReadOnlyList<BareMetalMachine> KubeletsThatNeedARestart(BareMetalCluster cluster, DateTime now) =>
+        cluster.Base != BareMetalBase.Talos
+            ? []
+            : cluster.Machines.Where(m => KubeletNeedsARestart(m, now)).OrderBy(m => m.KubeletCertificateExpiresAt).ToList();
+
+    private static bool KubeletNeedsARestart(BareMetalMachine machine, DateTime now) =>
+        machine.State == BareMetalMachineState.Member
+        && machine.KubeletCertificateExpiresAt is { } runsOut
+        && runsOut - now <= WarnBefore;
+
     [GeneratedRegex(@"client-certificate-data:\s*([A-Za-z0-9+/=]+)")]
     private static partial Regex ClientCertificate();
 }

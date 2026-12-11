@@ -98,7 +98,7 @@ public class SweepTenancyRatchetTests
         ["ScrapeMonitorReconcileService"] = ["ScrapeMonitorService"],
         ["EtcdSnapshotScheduleHost"] = ["EtcdSnapshotSchedule"],
         ["KubeadmCertificateScheduleHost"] = ["KubeadmCertificateSchedule"],
-        ["TalosKubeconfigScheduleHost"] = ["TalosKubeconfigSchedule"],
+        ["TalosKubeconfigScheduleHost"] = ["TalosKubeconfigSchedule", "TalosKubeletCertificateWatch"],
     };
 
     /// <summary>Sweeps with no tenant-scoped work to do, and why.</summary>
