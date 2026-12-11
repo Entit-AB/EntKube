@@ -96,6 +96,16 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
         await db.SaveChangesAsync(ct);
     }
 
+    /// <summary>Write down when the first certificate runs out, and when that was seen.</summary>
+    public async Task SetCertificatesAsync(Guid bareMetalClusterId, DateTime runsOut, DateTime seenAt, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId)
+            .ExecuteUpdateAsync(set => set.SetProperty(b => b.CertificatesExpireAt, runsOut).SetProperty(b => b.CertificatesCheckedAt, seenAt), ct);
+    }
+
     /// <summary>Stop remembering a machine that has left.</summary>
     public async Task ForgetMachineAsync(Guid machineId, CancellationToken ct)
     {

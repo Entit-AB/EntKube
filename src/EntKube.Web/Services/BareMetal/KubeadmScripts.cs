@@ -29,6 +29,19 @@ public sealed record KubeadmMachineFacts(
 public sealed record KubeadmJoinMaterial(string Token, string CaHash, string? CertificateKey);
 
 /// <summary>
+/// One certificate a control plane holds and the moment it stops being accepted. An authority
+/// is one of the cluster's three certificate authorities: they sign the others, last ten
+/// years and are not renewed. Everything else lasts a year.
+/// </summary>
+public sealed record KubeadmCertificate(string Name, DateTime ExpiresAt, bool IsAuthority);
+
+/// <summary>
+/// What a control plane said after its certificates were renewed: whether its API answered
+/// before, whether it answers again now, and the dates its certificates carry now.
+/// </summary>
+public sealed record KubeadmRenewal(bool WasReady, bool IsReady, IReadOnlyList<KubeadmCertificate> Certificates);
+
+/// <summary>
 /// The scripts EntKube runs on a machine to make it part of a kubeadm cluster, and the reading
 /// of what they print. Nothing here talks to a machine: each method returns the text of a
 /// script, so every one of them can be read and tested as text.
@@ -802,6 +815,137 @@ public static partial class KubeadmScripts
           ip addr del {{Address(shared)}}/32 dev "$card" 2> /dev/null || true
         done
         """;
+
+    // ──────── Certificates ────────
+
+    // Print one line per certificate on this control plane: what it is, its name, and the
+    // second it runs out. The ones in files are read as they are; the four kubeconfigs carry
+    // theirs inside. Only reads.
+    private const string PrintTheCertificateDates = """
+        runs_out() { date -u -d "$(openssl x509 -noout -enddate | cut -d= -f2)" +%s; }
+
+        for file in $(find /etc/kubernetes/pki -name '*.crt' | sort); do
+          case "$file" in
+            */ca.crt|*/front-proxy-ca.crt) kind=authority ;;
+            *) kind=certificate ;;
+          esac
+          echo "$kind ${file#/etc/kubernetes/} $(runs_out < "$file")"
+        done
+
+        for name in admin super-admin controller-manager scheduler; do
+          [ -e "/etc/kubernetes/$name.conf" ] || continue
+          echo "certificate $name.conf $(awk '/client-certificate-data:/{print $2}' "/etc/kubernetes/$name.conf" | base64 -d | runs_out)"
+        done
+        """;
+
+    /// <summary>
+    /// Run on a control plane: when does each of its certificates run out? kubeadm gives them
+    /// a year. Nothing is changed on the machine.
+    /// </summary>
+    public static string CertificateDates() => Wrap("certificate-dates", PrintTheCertificateDates);
+
+    /// <summary>
+    /// Read what <see cref="CertificateDates"/> printed. A line that is not exactly a
+    /// certificate and its date is left out: what could not be read is not known.
+    /// </summary>
+    public static IReadOnlyList<KubeadmCertificate> ReadCertificates(string output)
+    {
+        List<KubeadmCertificate> certificates = [];
+
+        foreach (string line in output.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] words = line.Split(' ');
+            bool isOne = words.Length == 3 && words[0] is "certificate" or "authority";
+
+            if (isOne && long.TryParse(words[2], out long second) && second > 0)
+            {
+                certificates.Add(new KubeadmCertificate(words[1], DateTimeOffset.FromUnixTimeSeconds(second).UtcDateTime, words[0] == "authority"));
+            }
+        }
+
+        return certificates;
+    }
+
+    /// <summary>
+    /// The day the first of these certificates runs out, or null when there is none to go by.
+    /// The authorities do not count: renewing does nothing for them.
+    /// </summary>
+    public static DateTime? SoonestExpiry(IEnumerable<KubeadmCertificate> certificates)
+    {
+        List<DateTime> dates = certificates.Where(c => !c.IsAuthority).Select(c => c.ExpiresAt).ToList();
+        return dates.Count == 0 ? null : dates.Min();
+    }
+
+    /// <summary>
+    /// Run on a control plane: give it a new year of certificates, and have what runs the
+    /// control plane on it start using them.
+    ///
+    /// kubeadm writes the new certificates from the authorities' keys on the machine; it does
+    /// not need the cluster's API for that (tried with the API server stopped). The API
+    /// server, etcd, the controller manager and the scheduler read their certificates when
+    /// they start, so each is stopped, and the kubelet starts it again within seconds. On the
+    /// test machines a control plane answered again about a minute after it was stopped.
+    ///
+    /// The script says whether this machine's own API server answered before, and whether it
+    /// answers again afterwards. Whoever runs this on one control plane after the other
+    /// decides from that whether to go on.
+    /// </summary>
+    public static string RenewCertificates(KubeadmShape shape, string address)
+    {
+        // What announces a shared API address signs in with the administrator's certificate.
+        // It read that when it started, like the others.
+
+        string restarted = "etcd kube-apiserver kube-controller-manager kube-scheduler" + (shape.SharedAddress is null ? "" : " kube-vip");
+
+        return Wrap("renew-certificates", $$"""
+            {{WaitForTheRuntime}}
+
+            # Ask this machine itself, not the cluster's API address: behind that, another
+            # control plane would answer for it.
+            ready() { kubectl --server "https://{{Address(address)}}:6443" --request-timeout=5s get --raw /readyz > /dev/null 2>&1; }
+
+            if ready; then echo "was-ready=yes"; else echo "was-ready=no"; fi
+
+            kubeadm certs renew all > /var/log/entkube-kubeadm-renew.log 2>&1 || { tail -n 25 /var/log/entkube-kubeadm-renew.log >&2; exit 1; }
+            echo "renewed=yes"
+
+            # Stop them together. Each gets twenty seconds to finish what it is doing.
+            for name in {{restarted}}; do
+              for id in $(crictl ps --name "^$name\$" -q); do
+                crictl stop --timeout 20 "$id" > /dev/null 2>&1 &
+              done
+            done
+            wait
+
+            all_running() {
+              for name in {{restarted}}; do
+                [ -n "$(crictl ps --name "^$name\$" --state Running -q)" ] || return 1
+              done
+            }
+
+            came_back=no
+            for attempt in $(seq 1 90); do
+              if all_running && ready; then came_back=yes; break; fi
+              sleep 2
+            done
+            echo "ready=$came_back"
+
+            {{PrintTheCertificateDates}}
+            """);
+    }
+
+    /// <summary>
+    /// Read what <see cref="RenewCertificates"/> printed. Only a plain "yes" counts as one:
+    /// an answer that was cut short reads as a machine that did not come back.
+    /// </summary>
+    public static KubeadmRenewal ReadRenewal(string output)
+    {
+        Dictionary<string, string> said = ReadPairs(output);
+
+        bool Yes(string key) => said.TryGetValue(key, out string? value) && value == "yes";
+
+        return new KubeadmRenewal(Yes("was-ready"), Yes("ready"), ReadCertificates(output));
+    }
 
     // ──────── Checking what goes into a script ────────
 

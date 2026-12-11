@@ -132,6 +132,60 @@
                 }
             </div>
 
+            @* kubeadm's certificates last a year and nothing on the machines renews them. EntKube
+               does; this shows where that stands and lets an operator do it now. Talos renews
+               its machines' certificates itself, so a Talos cluster shows nothing here. *@
+            @if (cluster.Base == BareMetalBase.Kubeadm)
+            {
+                DateTime runsOut = CertificateWatch.RunsOut(cluster);
+                bool late = CertificateWatch.NeedsAPerson(cluster, DateTime.UtcNow);
+
+                <div class="border rounded p-3 mb-3">
+                    <div class="fw-semibold mb-1"><i class="bi bi-patch-check me-1"></i>Certificates</div>
+                    <div class="small text-muted mb-2">
+                        The control planes' certificates last a year. EntKube looks at them every day and renews them
+                        when @((int)CertificateWatch.RenewBefore.TotalDays) days are left, one control plane at a time.
+                        @if (cluster.CertificatesCheckedAt is not null)
+                        {
+                            <span>
+                                The first one runs out on <strong>@runsOut.ToString("yyyy-MM-dd")</strong>
+                                (looked at @cluster.CertificatesCheckedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC).
+                            </span>
+                        }
+                        else
+                        {
+                            <span>EntKube has not looked at them yet; by the cluster's age the first one runs out around @runsOut.ToString("yyyy-MM-dd").</span>
+                        }
+                    </div>
+                    @if (late)
+                    {
+                        <div class="alert alert-danger py-2 mb-2">
+                            <i class="bi bi-exclamation-triangle me-1"></i>
+                            These certificates should have been renewed by now. When they run out the cluster's API stops.
+                            Renew them here; the answer names the machine that stands in the way.
+                        </div>
+                    }
+                    @if (CanManage)
+                    {
+                        @if (confirmRenew)
+                        {
+                            <span class="small me-2">
+                                Each control plane is restarted in turn; EntKube waits for one to answer before it goes on.
+                                @(cluster.Machines.Count(m => m.Role == BareMetalMachineRole.ControlPlane) == 1
+                                    ? "This cluster has one control plane, so its API is away for about a minute."
+                                    : "The cluster's API can be away for some seconds at a time while the control plane that answers on its address restarts.")
+                            </span>
+                            <button class="btn btn-sm btn-primary me-1" disabled="@busy" @onclick="RenewCertificates">Yes, renew</button>
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = false">Cancel</button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = true">Renew now…</button>
+                        }
+                    }
+                </div>
+            }
+
             <table class="table table-sm align-middle mb-3">
                 <thead>
                     <tr>
@@ -420,6 +474,7 @@
     private string restoreFingerprint = "";
     private bool confirmRestore;
     private bool confirmDecommission;
+    private bool confirmRenew;
     private bool withoutSnapshot;
     private bool essentialsPrefilled;
     private string essentialsRange = "";
@@ -481,6 +536,31 @@
         try
         {
             await ShowAsync(await Clusters.DecommissionAsync(TenantId, ClusterId, withoutSnapshot), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>
+    /// Give the control planes a new year of certificates now. It restarts each control plane
+    /// in turn, so it takes the cluster's top level and a second press.
+    /// </summary>
+    private async Task RenewCertificates()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Renewing certificates, one control plane at a time. Each takes about a minute.";
+        confirmRenew = false;
+
+        try
+        {
+            await ShowAsync(await Clusters.RenewCertificatesAsync(TenantId, ClusterId));
         }
         finally
         {

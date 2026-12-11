@@ -201,6 +201,7 @@ public class OperationsAdvisorService(
         findings.AddRange(await BuildJitFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildSloFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildBackupFindingsAsync(tenantId, now, ct));
+        findings.AddRange(await BuildControlPlaneCertificateFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildSearchFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildPostureFindingsAsync(tenantId, ct));
         findings.AddRange(await BuildCapacityFindingsAsync(tenantId, now, ct));
@@ -716,6 +717,52 @@ public class OperationsAdvisorService(
             EvaluateScheduledBackup(result, now, "etcd", "etcd", b.Id, b.Cluster.Name, b.ClusterId, "nodes",
                 scheduleConfigured: true, hasDestination: true,
                 b.Snapshots.Count > 0 ? b.Snapshots.Max(x => x.TakenAt) : null, null, null);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The certificates of kubeadm clusters EntKube built. It renews them by itself with sixty
+    /// days to spare, so a cluster shows up here only when that has not worked for a month:
+    /// its machines cannot be reached, or one of them refuses. Then a person has to look,
+    /// and the day the cluster's API stops is the deadline.
+    /// </summary>
+    private async Task<List<OperationsFinding>> BuildControlPlaneCertificateFindingsAsync(
+        Guid tenantId, DateTime now, CancellationToken ct)
+    {
+        List<OperationsFinding> result = new List<OperationsFinding>();
+
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        List<BareMetalCluster> clusters = await db.BareMetalClusters
+            .Where(b => b.TenantId == tenantId)
+            .Include(b => b.Cluster)
+            .ToListAsync(ct);
+
+        foreach (BareMetalCluster b in clusters.Where(b => EntKube.Web.Services.BareMetal.CertificateWatch.NeedsAPerson(b, now)))
+        {
+            DateTime runsOut = EntKube.Web.Services.BareMetal.CertificateWatch.RunsOut(b);
+            bool ranOut = runsOut <= now;
+
+            result.Add(new OperationsFinding
+            {
+                Id = $"control-plane-certificates:{b.Id}",
+                Category = AdvisorCategory.Security,
+                Severity = ranOut || runsOut - now <= TimeSpan.FromDays(7) ? AdvisorSeverity.Critical : AdvisorSeverity.Warning,
+                Horizon = HorizonFor(runsOut, now, alreadyBreached: ranOut),
+                Title = ranOut
+                    ? $"The control-plane certificates of cluster “{b.Cluster.Name}” have run out"
+                    : $"The control-plane certificates of cluster “{b.Cluster.Name}” run out {DueText(runsOut, now)}",
+                Detail = "EntKube renews these by itself sixty days ahead and has not managed to. When they run out the control planes stop trusting each other and the cluster's API stops.",
+                ScopeLabel = $"Cluster: {b.Cluster.Name}",
+                TimingText = DueText(runsOut, now),
+                DueAt = runsOut,
+                Remediation = "On the cluster's Nodes tab, under Machines, renew the certificates now. The answer names the machine that stands in the way.",
+                LinkSection = "nodes",
+                ClusterId = b.ClusterId,
+                Source = "certificate",
+            });
         }
 
         return result;

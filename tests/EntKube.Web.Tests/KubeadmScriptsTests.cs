@@ -614,4 +614,147 @@ public class KubeadmScriptsTests
         string firstQuestion = step == "join-material" ? "kubeadm certs certificate-key" : "kubectl d";
         Where(script, "kubectl get --raw /readyz").Should().BeLessThan(Where(script, firstQuestion));
     }
+
+    // ──────── Certificates ────────
+
+    // What a control plane answered on the day its cluster was made (10 December 2026).
+    private const string ACertificateAnswer = """
+        certificate pki/apiserver-etcd-client.crt 1828444810
+        certificate pki/apiserver-kubelet-client.crt 1828444810
+        certificate pki/apiserver.crt 1828444810
+        authority pki/ca.crt 2112268810
+        authority pki/etcd/ca.crt 2112268810
+        certificate pki/etcd/healthcheck-client.crt 1828444810
+        certificate pki/etcd/peer.crt 1828444810
+        certificate pki/etcd/server.crt 1828444810
+        authority pki/front-proxy-ca.crt 2112268810
+        certificate pki/front-proxy-client.crt 1828444810
+        certificate admin.conf 1828444859
+        certificate super-admin.conf 1828444810
+        certificate controller-manager.conf 1828444810
+        certificate scheduler.conf 1828444810
+        """;
+
+    [Fact]
+    public void CertificateDates_OnlyReads()
+    {
+        // Looking is done every day on every control plane. It must change nothing there.
+
+        // Act
+        string script = KubeadmScripts.CertificateDates();
+
+        // Assert
+        script.Should().StartWith("# entkube: certificate-dates\n");
+        script.Should().Contain("openssl x509 -noout -enddate");
+        script.Should().NotContain("renew").And.NotContain("crictl stop");
+    }
+
+    [Fact]
+    public void ReadCertificates_TellsTheCertificatesThatLastAYearFromTheAuthoritiesThatLastTen()
+    {
+        // Act
+        IReadOnlyList<KubeadmCertificate> certificates = KubeadmScripts.ReadCertificates(ACertificateAnswer);
+
+        // Assert
+        certificates.Should().HaveCount(14);
+        certificates.Where(c => c.IsAuthority).Select(c => c.Name).Should().BeEquivalentTo("pki/ca.crt", "pki/etcd/ca.crt", "pki/front-proxy-ca.crt");
+
+        KubeadmCertificate api = certificates.Single(c => c.Name == "pki/apiserver.crt");
+        api.ExpiresAt.Should().Be(new DateTime(2027, 12, 10, 13, 20, 10, DateTimeKind.Utc));
+        api.ExpiresAt.Kind.Should().Be(DateTimeKind.Utc);
+    }
+
+    [Fact]
+    public void SoonestExpiry_IsTheFirstCertificateToRunOut_AndNeverAnAuthority()
+    {
+        // The authorities are not renewed by this, so they must not decide when it is done.
+
+        // Arrange
+        string answer = ACertificateAnswer.Replace("authority pki/ca.crt 2112268810", "authority pki/ca.crt 1000000000");
+
+        // Act
+        DateTime? soonest = KubeadmScripts.SoonestExpiry(KubeadmScripts.ReadCertificates(answer));
+
+        // Assert
+        soonest.Should().Be(new DateTime(2027, 12, 10, 13, 20, 10, DateTimeKind.Utc));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("certificate pki/apiserver.crt soon\n")]
+    [InlineData("sudo: a password is required\n")]
+    public void ReadCertificates_OfAnAnswerThatIsNotOne_FindsNoCertificates(string answer)
+    {
+        // Nothing read means "not known", which never counts as "still valid for a long time".
+        KubeadmScripts.SoonestExpiry(KubeadmScripts.ReadCertificates(answer)).Should().BeNull();
+    }
+
+    [Fact]
+    public void RenewCertificates_RenewsFirst_ThenStopsWhatStillHoldsTheOldOnes_ThenWaitsForThisMachine()
+    {
+        // Act
+        string script = KubeadmScripts.RenewCertificates(Shape, "10.8.0.12");
+
+        // Assert — in that order. What runs the control plane read its certificates when it
+        // started, and the kubelet starts each of them again by itself once it is stopped.
+        int renewed = Where(script, "kubeadm certs renew all");
+        int stopped = Where(script, "crictl stop");
+        int waited = Where(script, "came_back=yes");
+        renewed.Should().BeLessThan(stopped);
+        stopped.Should().BeLessThan(waited);
+
+        script.Should().Contain("for name in etcd kube-apiserver kube-controller-manager kube-scheduler; do");
+
+        // The question "is it back" is put to this machine itself, not to the cluster's API
+        // address, behind which another control plane would answer for it.
+        script.Should().Contain("--server \"https://10.8.0.12:6443\"");
+    }
+
+    [Fact]
+    public void RenewCertificates_NeverMovesWhatTheKubeletStartsTheControlPlaneFrom()
+    {
+        // The other way to restart a control plane is to move its pod descriptions away and
+        // back. A connection that drops in between would leave the machine without a control
+        // plane. Stopping a container cannot: the kubelet starts it again whatever happens to us.
+        string script = KubeadmScripts.RenewCertificates(Shape, "10.8.0.12");
+
+        script.Should().NotContain("/etc/kubernetes/manifests");
+    }
+
+    [Fact]
+    public void RenewCertificates_OfAClusterWithASharedApiAddress_AlsoRestartsWhatAnnouncesTheAddress()
+    {
+        // kube-vip signs in to the cluster with the administrator's certificate, which it read
+        // when it started. Left running, it would lose the address the day the old one runs out.
+        string script = KubeadmScripts.RenewCertificates(Shared, "10.8.0.12");
+
+        script.Should().Contain("for name in etcd kube-apiserver kube-controller-manager kube-scheduler kube-vip; do");
+    }
+
+    [Fact]
+    public void ReadRenewal_OfAControlPlaneThatCameBack_SaysSoAndGivesItsNewDates()
+    {
+        // Arrange
+        string answer = "was-ready=yes\nrenewed=yes\nready=yes\n" + ACertificateAnswer;
+
+        // Act
+        KubeadmRenewal renewal = KubeadmScripts.ReadRenewal(answer);
+
+        // Assert
+        renewal.WasReady.Should().BeTrue();
+        renewal.IsReady.Should().BeTrue();
+        renewal.Certificates.Should().HaveCount(14);
+    }
+
+    [Theory]
+    [InlineData("was-ready=yes\nrenewed=yes\nready=no\n", true, false)]
+    [InlineData("was-ready=no\nrenewed=yes\nready=no\n", false, false)]
+    [InlineData("", false, false)]
+    public void ReadRenewal_BelievesOnlyWhatWasSaid(string answer, bool wasReady, bool isReady)
+    {
+        KubeadmRenewal renewal = KubeadmScripts.ReadRenewal(answer);
+
+        renewal.WasReady.Should().Be(wasReady);
+        renewal.IsReady.Should().Be(isReady);
+    }
 }

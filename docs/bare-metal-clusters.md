@@ -162,16 +162,35 @@ For machines that keep their operating system: Ubuntu 22.04 or 24.04, Debian 12 
 - **Restore rebuilds the same cluster**: the certificate authorities and the encryption key come
   back from the vault, etcd's data is restored from the snapshot with `etcdutl` run from etcd's own
   image, and kubeadm starts a control plane on that data. Workers and kubeconfigs keep working.
+- **Certificates are renewed before they run out.** kubeadm gives a control plane certificates
+  that last a year, and nothing on the machine renews them; the day they run out the control
+  planes stop trusting each other and the API stops. Once a day EntKube asks every control plane
+  when its certificates run out. When sixty days are left it renews them, one control plane at a
+  time: `kubeadm certs renew all`, then the API server, etcd, the controller manager, the
+  scheduler and kube-vip are stopped so the kubelet starts them again with the new certificates,
+  and the next machine is not touched until this one answers. A control plane that answered before
+  and does not answer after stops the round. Workers need nothing: a kubelet renews its own
+  certificate. An operator can renew at any time from the Machines panel.
+- **EntKube's own kubeconfig is renewed with them.** It carries a certificate of the same kind, so
+  it is fetched again after every renewal, and also when it alone is about to run out (a cluster
+  whose every control plane was replaced since). The day it runs out is written on it, so the
+  advisor's warning about credentials covers it.
+- **The advisor speaks up at thirty days.** By then the schedule has tried every hour for a month.
+  For a cluster EntKube has never managed to look at, the day is a year after it was made.
 - **Scripts travel on the SSH connection's input**, never on a command line, wrapped in one shell
   function whose own input is closed. Every value written into one is checked first.
 
 Code: `KubeadmScripts` (the scripts, as text, and the reading of their answers),
-`KubeadmClusterService`, `MachineShell` (SSH), `BareMetalClusters`.
+`KubeadmClusterService`, `KubeadmCertificateSchedule` (with `CertificateWatch`, the rules about
+dates), `MachineShell` (SSH), `BareMetalClusters`.
 
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
-renewing certificates (kubeadm's last a year and are renewed by an upgrade, which EntKube does not
-do yet), SSH keys with a passphrase, and reporting operating-system patches and drift.
+SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
+certificate authorities, which last ten years. For Talos: the kubeconfig EntKube keeps for a Talos
+cluster carries a certificate that lasts a year and is **not** fetched again, and Talos renews a
+machine's own certificates only if its kubelet is restarted at least once a year (any upgrade or
+reboot does it). Neither is watched yet.
 
 ## Why Talos first
 
@@ -334,6 +353,50 @@ machines' network, and given once at creation.
 The difference in takeover time is the two mechanisms' own patience: kube-vip's lease runs out in
 seconds, Talos waits for etcd to give the dead member up. Neither was tuned.
 
+## What renewing certificates showed
+
+First by hand on one Ubuntu 24.04 machine with kubeadm 1.37.3, to learn what the scripts could rely
+on, then on 2026-12-10 through `KubeadmCertificateRenewalLiveTests` on four virtual machines: three
+control planes that share the API address (kube-vip 1.3.2) and a worker.
+
+By hand:
+
+- `kubeadm certs renew all` gave every certificate a new year, and also worked **with the API
+  server stopped**: it then says it falls back to its default configuration and renews from the
+  authorities' keys on the machine. So a control plane whose API is down can still be renewed.
+- The API server and etcd **serve** their new certificates at once, without a restart. The
+  certificates they sign in to each other with are only read at start, which is why kubeadm says to
+  restart, and why EntKube does.
+- kubeadm's documented way to restart is to move the pod descriptions out of
+  `/etc/kubernetes/manifests` and back. EntKube stops the containers instead (`crictl stop`) and the
+  kubelet starts them again. A connection that drops halfway then leaves nothing undone; with the
+  other way it would leave a machine without a control plane.
+- The API server does not finish by itself when asked to stop; it is ended when its patience runs
+  out. Stopped one after the other with thirty seconds each, the four parts took 38 seconds.
+  Stopped together with twenty seconds each: 21 seconds, and that single machine answered again 58
+  seconds after the first stop. With three control planes each took about half a minute.
+
+On the four machines:
+
+| Step | What happened |
+| --- | --- |
+| The schedule, on the day the cluster was built | Looked at all three control planes, wrote down a day a year off, restarted nothing |
+| The schedule, told it was 320 days later | Renewed all three, one at a time; the whole pass took about a minute and a half (1:29 to 1:33 in three runs) |
+| The cluster's shared address while that ran, asked once a second | Answered most of the time. Of about 65 questions, 10 to 14 went unanswered, and the longest silence was 13, 13 and 17 seconds in the three runs: the moments when the control plane holding the address was itself restarting |
+| Afterwards on each control plane | New certificates (other serial numbers), and every part of the control plane, kube-vip included, had been started again |
+| EntKube's own kubeconfig | Replaced in the vault; the new one opened the cluster at the shared address |
+| etcd | Three members, all answering |
+| The schedule the next day, by the real calendar | Looked, and left the new certificates alone |
+| A worker added after the renewal | Joined; four nodes |
+| Renewed again by hand | All three renewed again; four nodes listed afterwards |
+
+The first run of this test also taught something about testing it: on the pretend day,
+certificates the machines had just written by the real clock still looked due, so a second pass
+on that day renewed them again. That is the test's doing and cannot happen on a real calendar, but
+it is why the last steps go back to the real date. The second run stopped at the worker for a
+reason of the rig's (package sources left on that machine by the experiments by hand); the third
+passed from start to finish in seven minutes.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -460,8 +523,8 @@ interface must be read from the autoscaler's current `externalgrpc.proto` before
 ## kubeadm over SSH
 
 For machines that keep their operating system. Built; see "What is built › kubeadm over SSH".
-What Talos does by construction has to be done and kept true here, and two parts of that are still
-open: certificates are not yet renewed before they expire, and operating-system patching and drift
+What Talos does by construction has to be done and kept true here. Certificates are renewed (see
+"What renewing certificates showed"). One part is still open: operating-system patching and drift
 are not yet reported. Whether EntKube should also apply patches is an open question.
 
 ## Phases
@@ -495,6 +558,15 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   with registry mirrors (kube-vip's image is pulled with `ctr`), and the wizard's own choice
   between the two ways. The knock on the address before creation was run for real; an address
   that is in use by a machine that drops every connection would look free to it.
+- Renewing certificates, beyond the table in "What renewing certificates showed": a cluster whose
+  certificates had really run out (only "the API server is stopped" was tried, by hand), a renewal
+  with one control plane already down (three then lose etcd's majority for the seconds the second
+  one restarts; decided in unit tests only), a cluster with one control plane through the service
+  (by hand it was back in about a minute), a control plane that does not come back (unit tests
+  only), and the hourly timer itself (the test called the schedule's pass directly). The advisor
+  finding's rule is tested; the finding as the advisor lists it, and the block in the Machines
+  panel, were not looked at. The kubelet's own serving certificate is self-signed, lasts a year and
+  is not renewed by this; the API server does not check it.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

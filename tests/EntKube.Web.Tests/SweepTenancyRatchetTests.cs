@@ -97,6 +97,7 @@ public class SweepTenancyRatchetTests
         ["RedisUserReconcileService"] = ["RedisService"],
         ["ScrapeMonitorReconcileService"] = ["ScrapeMonitorService"],
         ["EtcdSnapshotScheduleHost"] = ["EtcdSnapshotSchedule"],
+        ["KubeadmCertificateScheduleHost"] = ["KubeadmCertificateSchedule"],
     };
 
     /// <summary>Sweeps with no tenant-scoped work to do, and why.</summary>
