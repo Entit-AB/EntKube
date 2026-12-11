@@ -106,7 +106,7 @@ public class NodeManagementService(
             Kubernetes client = cluster!.GetPooledSdkClient();
 
             V1NodeList nodes = await client.CoreV1.ListNodeAsync(cancellationToken: ct);
-            V1Node? node = nodes.Items.FirstOrDefault(n => n.Status?.Addresses?.Any(a => a.Address == address) == true);
+            V1Node? node = NodeAt(nodes.Items, address);
 
             if (node is null)
             {
@@ -121,6 +121,142 @@ public class NodeManagementService(
             await client.CoreV1.DeleteNodeAsync(node.Metadata.Name, cancellationToken: ct);
             logger.LogInformation("Node {Node} deleted after its machine {Address} was removed", node.Metadata.Name, address);
             return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>The node that runs on the machine with this address, if the cluster lists one.</summary>
+    public static V1Node? NodeAt(IEnumerable<V1Node> nodes, string address) =>
+        nodes.FirstOrDefault(n => n.Status?.Addresses?.Any(a => a.Address == address) == true);
+
+    // ── Moving the work off a machine before it restarts ─────────────────────
+
+    /// <summary>
+    /// A machine of a cluster EntKube built is about to restart. This finds the node on that
+    /// machine, closes it to new work and moves what runs on it to other machines, the way
+    /// <c>kubectl drain</c> does: pods that belong to every machine stay, and a pod that may
+    /// not be interrupted right now stops the whole thing.
+    ///
+    /// The answer says whether the node was already closed when we came, so that the caller
+    /// knows whether it is theirs to open again.
+    /// </summary>
+    public async Task<BareMetal.NodeEmptied> EmptyNodeAtAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct)
+    {
+        (EntKube.Web.Services.Clusters.IClusterClient? cluster, KubernetesOperationResult? err) =
+            await LoadClusterAsync(tenantId, clusterId, ct);
+
+        if (err is not null)
+        {
+            return new BareMetal.NodeEmptied(WasAlreadyClosed: false, err.Error ?? "the cluster could not be reached");
+        }
+
+        try
+        {
+            // Not disposed: pooled per credential and shared across callers.
+            Kubernetes client = cluster!.GetPooledSdkClient();
+
+            V1NodeList nodes = await client.CoreV1.ListNodeAsync(cancellationToken: ct);
+            V1Node? node = NodeAt(nodes.Items, address);
+
+            if (node is null)
+            {
+                return new BareMetal.NodeEmptied(WasAlreadyClosed: false, $"Kubernetes lists no node with the address {address}.");
+            }
+
+            bool wasAlreadyClosed = node.Spec?.Unschedulable == true;
+
+            // Each pod is given the time to stop that it asked for itself (-1), and what a
+            // pod kept in a scratch directory goes with it: almost every cluster has such
+            // pods, and without that the node could never be emptied.
+
+            HelmExecutionResult drained = await cluster.DrainNodeAsync(
+                node.Metadata.Name, gracePeriodSeconds: -1, ignoreDaemonSets: true, deleteEmptyDirData: true,
+                $"Drain Node/{node.Metadata.Name} before the machine at {address} restarts", ct);
+
+            if (!drained.Success)
+            {
+                logger.LogWarning("Node {Node} could not be emptied before a restart: {Output}", node.Metadata.Name, drained.Output);
+            }
+
+            return new BareMetal.NodeEmptied(wasAlreadyClosed, drained.Success ? null : WhyNotEmptied(drained.Output));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new BareMetal.NodeEmptied(WasAlreadyClosed: false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// What to tell a person when a node could not be emptied. kubectl prints a line for
+    /// every pod it moved before it says what stopped it. It tries again every five seconds
+    /// until its time is up, printing the same line each time and a bare "timeout" last: so
+    /// a line is counted once, however often it was said, and the lines it marks as errors
+    /// are told from the first one, because that is where the cause is.
+    /// </summary>
+    public static string WhyNotEmptied(string output)
+    {
+        List<string> lines = output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => !line.StartsWith("evicting pod", StringComparison.OrdinalIgnoreCase)
+                && !line.StartsWith("pod/", StringComparison.OrdinalIgnoreCase)
+                && !line.StartsWith("node/", StringComparison.OrdinalIgnoreCase)
+                && !line.StartsWith("Warning: ignoring DaemonSet", StringComparison.OrdinalIgnoreCase))
+            .Distinct()
+            .ToList();
+
+        if (lines.Count == 0)
+        {
+            return "kubectl did not say why.";
+        }
+
+        // What kubectl marks as an error is what stopped it. The first such lines name the
+        // pods and the cause; the last one is how it ended. The lines in between ("there
+        // are pending nodes", the node's name) add nothing a person can act on.
+
+        List<string> errors = lines.Where(line => line.StartsWith("error", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        List<string> told = errors.Count == 0
+            ? lines.TakeLast(3).ToList()
+            : errors.Take(3).Append(errors[^1]).Distinct().ToList();
+
+        string reason = string.Join(" ", told);
+
+        return reason.Length <= 500 ? reason : reason[..500] + "…";
+    }
+
+    /// <summary>
+    /// Open the node on the machine with this address to new work again. Returns null when it
+    /// is open (or the cluster lists no such node), and otherwise why it is not.
+    /// </summary>
+    public async Task<string?> ReopenNodeAtAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct)
+    {
+        (EntKube.Web.Services.Clusters.IClusterClient? cluster, KubernetesOperationResult? err) =
+            await LoadClusterAsync(tenantId, clusterId, ct);
+
+        if (err is not null)
+        {
+            return err.Error ?? "the cluster could not be reached";
+        }
+
+        try
+        {
+            // Not disposed: pooled per credential and shared across callers.
+            Kubernetes client = cluster!.GetPooledSdkClient();
+
+            V1NodeList nodes = await client.CoreV1.ListNodeAsync(cancellationToken: ct);
+            V1Node? node = NodeAt(nodes.Items, address);
+
+            if (node is null)
+            {
+                return null;
+            }
+
+            KubernetesOperationResult opened = await UncordonNodeAsync(tenantId, clusterId, node.Metadata.Name, "restart", ct);
+
+            return opened.IsSuccess ? null : opened.Error;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

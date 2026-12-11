@@ -732,7 +732,7 @@ public class KubeadmClusterServiceTests : IDisposable
                 talosAsked.Add(arguments);
                 return Task.FromResult(new TalosCommandResult(1, "", "not a Talos machine"));
             },
-            store, (_, _, _, _) => Task.FromResult<string?>(null),
+            store, (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
 
         BareMetalClusters door = new BareMetalClusters(talos, Build(), Essentials());
@@ -866,7 +866,7 @@ public class KubeadmClusterServiceTests : IDisposable
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, testDb.CreateVaultService(),
             (_, _, _) => Task.FromResult(new TalosCommandResult(1, "", "not a Talos machine")),
-            store, (_, _, _, _) => Task.FromResult<string?>(null),
+            store, (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
 
         return new BareMetalClusters(talos, Build(), Essentials());

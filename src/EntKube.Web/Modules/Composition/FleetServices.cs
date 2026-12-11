@@ -59,6 +59,8 @@ internal static class FleetServices
         services.AddSingleton<EntKube.Web.Services.BareMetal.TalosCommandRunner>(EntKube.Web.Services.BareMetal.TalosProcess.RunAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.ISnapshotStore, EntKube.Web.Services.BareMetal.S3SnapshotStore>();
         services.AddScoped<EntKube.Web.Services.BareMetal.NodeForgetter>(sp => sp.GetRequiredService<NodeManagementService>().ForgetNodeAtAsync);
+        services.AddScoped<EntKube.Web.Services.BareMetal.NodeEmptier>(sp => sp.GetRequiredService<NodeManagementService>().EmptyNodeAtAsync);
+        services.AddScoped<EntKube.Web.Services.BareMetal.NodeReopener>(sp => sp.GetRequiredService<NodeManagementService>().ReopenNodeAtAsync);
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosClusterService>();
         services.AddSingleton<EntKube.Web.Services.BareMetal.IMachineShell, EntKube.Web.Services.BareMetal.SshMachineShell>();
         services.AddScoped<EntKube.Web.Services.BareMetal.PodNetworkInstaller>(sp =>

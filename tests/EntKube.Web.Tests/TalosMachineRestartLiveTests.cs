@@ -63,7 +63,8 @@ public sealed class TalosMachineRestartLiveTests(ITestOutputHelper output) : IDi
 
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, testDb.CreateVaultService(), TalosProcess.RunAsync, new InMemorySnapshotStore(),
-            (_, _, _, _) => Task.FromResult<string?>(null), NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
+            (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         // ── Three control planes and a worker, installed to their disks.
 
@@ -95,7 +96,7 @@ public sealed class TalosMachineRestartLiveTests(ITestOutputHelper output) : IDi
             BareMetalMachine before = await MachineAsync(clusterId, address);
             Stopwatch took = Stopwatch.StartNew();
 
-            BareMetalOutcome restarted = await talos.RestartMachineAsync(tenantId, clusterId, before.Id, today);
+            BareMetalOutcome restarted = await talos.RestartMachineAsync(tenantId, clusterId, before.Id, today, withoutMovingWork: true);
 
             output.WriteLine($"{address} ({before.Role}): {restarted.Message} [{took.Elapsed:m\\:ss}]");
             restarted.Succeeded.Should().BeTrue(restarted.Message);
@@ -146,7 +147,7 @@ public sealed class TalosMachineRestartLiveTests(ITestOutputHelper output) : IDi
         limping.Members.Count(m => !m.IsHealthy).Should().Be(1, "the machine that was switched off is seen as not answering");
 
         BareMetalMachine second = await MachineAsync(clusterId, Machines[1]);
-        BareMetalOutcome refused = await talos.RestartMachineAsync(tenantId, clusterId, second.Id, today);
+        BareMetalOutcome refused = await talos.RestartMachineAsync(tenantId, clusterId, second.Id, today, withoutMovingWork: true);
 
         output.WriteLine($"{Machines[1]} while {Machines[2]} is off: {refused.Message}");
         refused.Succeeded.Should().BeFalse();

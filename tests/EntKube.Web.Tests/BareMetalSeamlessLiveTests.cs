@@ -137,7 +137,7 @@ public sealed class BareMetalSeamlessLiveTests : IDisposable
 
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, vault, TalosProcess.RunAsync, store,
-            (_, _, _, _) => Task.FromResult<string?>(null),
+            (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         BareMetalClusters door = new BareMetalClusters(

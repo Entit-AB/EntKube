@@ -68,7 +68,8 @@ public sealed class TalosKubeconfigRenewalLiveTests(ITestOutputHelper output) : 
 
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, vault, TalosProcess.RunAsync, new InMemorySnapshotStore(),
-            (_, _, _, _) => Task.FromResult<string?>(null), NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
+            (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         TalosKubeconfigSchedule schedule = new TalosKubeconfigSchedule(testDb.Factory, talos, NullLogger<TalosKubeconfigSchedule>.Instance);
 
