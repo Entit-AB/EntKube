@@ -1365,6 +1365,16 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(4000)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RestartAllNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RestartAllStartedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("RestartAllWithoutMovingWork")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("ServiceAddresses")
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
@@ -1436,6 +1446,9 @@ namespace EntKube.Web.Data.Migrations.Sqlite
 
                     b.Property<string>("NodeName")
                         .HasMaxLength(253)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Role")

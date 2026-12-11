@@ -125,6 +125,7 @@ internal static class FleetModel
             entity.Property(b => b.Volumes).HasConversion<string>().HasMaxLength(20);
             entity.Ignore(b => b.HasEssentialsPlanned);
             entity.Property(b => b.ChangeInProgress).HasMaxLength(200);
+            entity.Property(b => b.RestartAllNote).HasMaxLength(2000);
             entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
 
             entity.HasOne(b => b.Cluster)

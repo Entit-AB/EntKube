@@ -78,6 +78,8 @@ internal static class FleetServices
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosKubeconfigSchedule>();
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosKubeletCertificateWatch>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.TalosKubeconfigScheduleHost>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.TalosRollingRestart>();
+        services.AddSingletonWork<EntKube.Web.Services.BareMetal.TalosRollingRestartHost>();
         services.AddScoped<RemediationService>();
         services.AddScoped<EntKube.Web.Services.Dr.VeleroService>();
         services.AddSingleton<EntKube.Web.Services.Dr.DrScanCache>();

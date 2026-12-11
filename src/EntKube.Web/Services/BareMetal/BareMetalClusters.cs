@@ -238,7 +238,21 @@ public class BareMetalClusters(
         Guid tenantId, Guid clusterId, Guid machineId, bool withoutMovingWork = false, CancellationToken ct = default) =>
         await RunsKubeadmAsync(tenantId, clusterId, ct)
             ? BareMetalOutcome.Refused("Restarting a machine from EntKube is built only for Talos clusters. Restart this server with your own tools; the cluster's rules about one control plane at a time still apply.")
-            : await talos.RestartMachineAsync(tenantId, clusterId, machineId, DateTime.UtcNow, withoutMovingWork, ct);
+            : await talos.RestartMachineAsync(tenantId, clusterId, machineId, DateTime.UtcNow, withoutMovingWork, ct: ct);
+
+    /// <summary>
+    /// Restart every machine of a cluster, one at a time, in the background. Talos only, for
+    /// the same reason as restarting one machine.
+    /// </summary>
+    public async Task<BareMetalOutcome> RestartAllMachinesAsync(
+        Guid tenantId, Guid clusterId, bool withoutMovingWork, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? BareMetalOutcome.Refused("Restarting machines from EntKube is built only for Talos clusters. Restart these servers with your own tools, one control plane at a time.")
+            : await talos.RestartAllAsync(tenantId, clusterId, withoutMovingWork, DateTime.UtcNow, ct);
+
+    /// <summary>Stop a restart of all machines that is under way. What was not yet restarted is left alone.</summary>
+    public Task<BareMetalOutcome> StopRestartingAllMachinesAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        talos.StopRestartingAllAsync(tenantId, clusterId, ct);
 
     public async Task<ControlPlaneView> ObserveControlPlaneAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
         await RunsKubeadmAsync(tenantId, clusterId, ct)

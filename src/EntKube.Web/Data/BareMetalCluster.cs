@@ -155,6 +155,23 @@ public class BareMetalCluster
     public DateTime? CertificatesCheckedAt { get; set; }
 
     /// <summary>
+    /// When an operator asked for every machine to be restarted, one at a time, or null when
+    /// no such restart is running. EntKube works through the machines in the background;
+    /// each machine that still waits carries <see cref="BareMetalMachine.RestartQueuedAt"/>.
+    /// </summary>
+    public DateTime? RestartAllStartedAt { get; set; }
+
+    /// <summary>The operator's choice for that restart: not to move the work off each machine first.</summary>
+    public bool RestartAllWithoutMovingWork { get; set; }
+
+    /// <summary>
+    /// How the last restart of all machines ended, for the operator to read: that every
+    /// machine was restarted, or where it stopped, why, and which machines were left.
+    /// Null while one is running and before the first.
+    /// </summary>
+    public string? RestartAllNote { get; set; }
+
+    /// <summary>
     /// What is being done to the control plane right now, in a few words, or null when
     /// nothing is. Control-plane changes run one at a time; this is the marker that says so.
     /// </summary>
@@ -253,6 +270,13 @@ public class BareMetalMachine
 
     /// <summary>When EntKube last read that day off the machine.</summary>
     public DateTime? KubeletCertificateCheckedAt { get; set; }
+
+    /// <summary>
+    /// Set while this machine waits for its turn in a restart of all the cluster's machines,
+    /// to when that restart was asked for. Null once the machine has been restarted, and for
+    /// every machine when no such restart is running.
+    /// </summary>
+    public DateTime? RestartQueuedAt { get; set; }
 
     public BareMetalCluster BareMetalCluster { get; set; } = null!;
 }

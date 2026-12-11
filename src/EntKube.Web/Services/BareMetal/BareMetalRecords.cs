@@ -116,6 +116,73 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
             .ExecuteUpdateAsync(set => set.SetProperty(m => m.KubeletCertificateExpiresAt, runsOut).SetProperty(m => m.KubeletCertificateCheckedAt, seenAt), ct);
     }
 
+    /// <summary>
+    /// Begin a restart of all machines: mark the cluster, and put every settled member in
+    /// line. The cluster is marked in one statement, so that two requests arriving together
+    /// cannot both begin one. Returns how many machines are in line, or null when a restart
+    /// of all machines was already running.
+    /// </summary>
+    public async Task<int?> QueueRestartOfAllAsync(Guid bareMetalClusterId, bool withoutMovingWork, DateTime now, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        int begun = await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId && b.RestartAllStartedAt == null)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(b => b.RestartAllStartedAt, now)
+                .SetProperty(b => b.RestartAllWithoutMovingWork, withoutMovingWork)
+                .SetProperty(b => b.RestartAllNote, (string?)null), ct);
+
+        if (begun == 0)
+        {
+            return null;
+        }
+
+        return await db.BareMetalMachines
+            .Where(m => m.BareMetalClusterId == bareMetalClusterId && m.State == BareMetalMachineState.Member)
+            .ExecuteUpdateAsync(set => set.SetProperty(m => m.RestartQueuedAt, now), ct);
+    }
+
+    /// <summary>
+    /// End a restart of all machines, however it ended: nobody waits in line any more, and
+    /// the note says what happened. Returns false when none was running, so that two who
+    /// end it at the same moment do not both write their note.
+    /// </summary>
+    public async Task<bool> EndRestartOfAllAsync(Guid bareMetalClusterId, string note, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        int ended = await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId && b.RestartAllStartedAt != null)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(b => b.RestartAllStartedAt, (DateTime?)null)
+                .SetProperty(b => b.RestartAllNote, note.Length <= 2000 ? note : note.Substring(0, 2000)), ct);
+
+        await db.BareMetalMachines
+            .Where(m => m.BareMetalClusterId == bareMetalClusterId && m.RestartQueuedAt != null)
+            .ExecuteUpdateAsync(set => set.SetProperty(m => m.RestartQueuedAt, (DateTime?)null), ct);
+
+        return ended == 1;
+    }
+
+    /// <summary>Is this machine still waiting for its turn in a restart of all machines?</summary>
+    public async Task<bool> IsQueuedForRestartAsync(Guid machineId, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        return await db.BareMetalMachines.AnyAsync(m => m.Id == machineId && m.RestartQueuedAt != null, ct);
+    }
+
+    /// <summary>The machine has been restarted: it no longer waits for its turn.</summary>
+    public async Task UnqueueRestartAsync(Guid machineId, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        await db.BareMetalMachines
+            .Where(m => m.Id == machineId && m.RestartQueuedAt != null)
+            .ExecuteUpdateAsync(set => set.SetProperty(m => m.RestartQueuedAt, (DateTime?)null), ct);
+    }
+
     /// <summary>Stop remembering a machine that has left.</summary>
     public async Task ForgetMachineAsync(Guid machineId, CancellationToken ct)
     {

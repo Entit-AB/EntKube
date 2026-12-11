@@ -57,6 +57,8 @@ public class ClusterPageWriteGuardTests
         new(Machines, "AddMachine", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "RemoveMachine", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "RestartMachine", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "RestartAllMachines", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "StopRestartingAll", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "SetSnapshotDestination", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "TakeSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "RestoreFromSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
