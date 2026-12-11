@@ -200,6 +200,121 @@ public class ControlPlaneRulesTests
         decision.Reason.Should().Contain("one at a time");
     }
 
+    // ──────── Restarting a control plane ────────
+
+    [Fact]
+    public void MayRestart_AHealthyMemberOfAHealthyThree_IsAllowedWithNothingToWarnAbout()
+    {
+        // Arrange — two stay up while the third restarts, and two of three can agree.
+        List<EtcdMember> members = [Healthy("cp1"), Healthy("cp2"), Healthy("cp3")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp2", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeTrue();
+        decision.Caution.Should().BeNull();
+    }
+
+    [Fact]
+    public void MayRestart_AHealthyMemberWhileAnotherIsDead_IsRefusedWithTheArithmetic()
+    {
+        // Arrange — three members, one dead. With a second one restarting, one of three is left.
+        List<EtcdMember> members = [Healthy("cp1"), Healthy("cp2"), Dead("cp3")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp2", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeFalse();
+        decision.Reason.Should().Contain("1 of 3").And.Contain("cp3");
+    }
+
+    [Fact]
+    public void MayRestart_WhileAnotherMemberIsStillJoining_IsRefused()
+    {
+        // Arrange
+        List<EtcdMember> members = [Healthy("cp1"), Healthy("cp2"), Learner("cp3")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp1", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeFalse();
+        decision.Reason.Should().Contain("cp3").And.Contain("still joining");
+    }
+
+    [Fact]
+    public void MayRestart_TheMemberThatIsNotAnswering_IsAllowed()
+    {
+        // Arrange — a restart may be what brings it back, and it takes nothing away that is still there.
+        List<EtcdMember> members = [Healthy("cp1"), Healthy("cp2"), Dead("cp3")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp3", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeTrue();
+    }
+
+    [Fact]
+    public void MayRestart_OneOfTwoMembersThatAreNotAnswering_IsAllowed()
+    {
+        // Arrange — etcd has already stopped agreeing. Restarting a machine that is down takes
+        // nothing more away, and it is how an operator tries to get the cluster back.
+        List<EtcdMember> members = [Healthy("cp1"), Dead("cp2"), Dead("cp3")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp3", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeTrue(decision.Reason);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void MayRestart_InAControlPlaneTooSmallToSpareOne_IsAllowedButSaysTheApiWillBeAway(int size)
+    {
+        // Arrange
+        List<EtcdMember> members = Enumerable.Range(1, size).Select(i => Healthy($"cp{i}")).ToList();
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp1", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeTrue();
+        decision.Caution.Should().Contain("API").And.Contain("until it is back");
+    }
+
+    [Fact]
+    public void MayRestart_WhileAnotherChangeIsRunning_IsRefused()
+    {
+        // Arrange
+        List<EtcdMember> members = [Healthy("cp1"), Healthy("cp2"), Healthy("cp3")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp1", anotherChangeIsRunning: true);
+
+        // Assert
+        decision.Allowed.Should().BeFalse();
+        decision.Reason.Should().Contain("one at a time");
+    }
+
+    [Fact]
+    public void MayRestart_AMachineWithoutASeat_IsRefused()
+    {
+        // Arrange
+        List<EtcdMember> members = [Healthy("cp1")];
+
+        // Act
+        ControlPlaneDecision decision = ControlPlaneRules.MayRestart(members, "id-cp9", anotherChangeIsRunning: false);
+
+        // Assert
+        decision.Allowed.Should().BeFalse();
+        decision.Reason.Should().Contain("not a member");
+    }
+
     [Theory]
     [InlineData(1, 1)]
     [InlineData(2, 2)]

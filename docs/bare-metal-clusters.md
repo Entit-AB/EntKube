@@ -72,10 +72,23 @@ Phase 1, for Talos:
   a machine's kubelet answers with lasts a year, and Talos has a new one made only when the
   machine starts again. Once a day EntKube reads the day off every machine. The Machines panel
   shows it per machine ("Restart before"), and when thirty days are left the advisor names the
-  machines to restart. EntKube restarts nothing itself, and it has no button for it yet: the
-  operator reboots the machine. A machine somebody was told about is looked at every hour, so the
-  warning goes away soon after the restart. See "What the kubelet's yearly restart on Talos is
-  about" for why this is a warning and not an alarm.
+  machines to restart. EntKube restarts nothing by itself: a person decides when. A machine
+  somebody was told about is looked at every hour, so the warning goes away soon after a restart
+  done elsewhere. See "What the kubelet's yearly restart on Talos is about" for why this is a
+  warning and not an alarm.
+
+- **A Talos machine can be restarted from the Machines panel.** Each machine has a restart button.
+  EntKube tells the machine to restart and stays until it has seen it back: started anew, running,
+  and for a control plane with its etcd answering again. Then it reads the kubelet's new
+  certificate, so the advisor's warning about that machine goes away at once. A control plane is
+  restarted only when the others can agree without it for those minutes: with three, never while
+  another is down or still joining. A control plane of one or two cannot spare a machine; the
+  restart is allowed, and the operator is told before confirming that the cluster's API is away
+  until the machine is back. Nothing else can change the cluster's machines during a restart, and
+  a restart does not begin while something else is changing them. A machine that does not answer
+  is not told anything; EntKube says so, and it has to be restarted by its power switch. What
+  runs on the machine stops and starts again with it: nothing is moved to other machines first.
+  See "What restarting a Talos machine showed".
 
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
@@ -208,9 +221,9 @@ dates), `MachineShell` (SSH), `BareMetalClusters`.
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years. For Talos: a way to restart a machine from EntKube.
-The advisor asks for a restart once a year (see "What the kubelet's yearly restart on Talos is
-about") and the operator has to do it with their own tools.
+certificate authorities, which last ten years. For both: moving workloads off a machine before it
+is restarted, restarting every machine in turn with one click, and for kubeadm a restart from
+EntKube at all.
 
 ## Why Talos first
 
@@ -489,8 +502,9 @@ server notices. Something that talks to a kubelet directly and checks its certif
 refused, but it would be refused from the first day too: the certificate is signed by a
 certificate authority the machine makes up for itself.
 
-What EntKube does about it: it watches and tells, and restarts nothing
-(`TalosKubeletCertificateWatch`). The day is read off each machine with `talosctl read` of the
+What EntKube does about it: it watches and tells, and restarts nothing by itself
+(`TalosKubeletCertificateWatch`). The restart is a button a person presses; see "What restarting
+a Talos machine showed". The day is read off each machine with `talosctl read` of the
 certificate file; the key beside it is never read. Through `TalosKubeletCertificateLiveTests`, on a
 control plane and a worker:
 
@@ -508,10 +522,45 @@ That the warning follows the stored day is decided in unit tests.
 Because nothing was seen to stop, the advisor's finding is a warning and stays one after the day
 has passed, and its text says what was and was not seen to break.
 
-Not looked at: a machine installed to disk and really rebooted, a cluster where the kubelet is
+A machine installed to disk and really rebooted was looked at later, for the restart button: it
+has a new certificate when it is back. Not looked at: a cluster where the kubelet is
 set to ask the cluster for its serving certificate (`serverTLSBootstrap`; then it is a different
 certificate, renewed by the kubelet), and whether Talos renews the API server's own certificates
 in time on a machine that is never restarted.
+
+## What restarting a Talos machine showed
+
+Tried on Talos 1.14.7 with Kubernetes 1.37.1, on virtual machines that boot the Talos image,
+install to an empty disk and restart for real (the container rig cannot: `talosctl reboot` is
+refused there).
+
+First by hand, a control plane and a worker, looked at every two seconds:
+
+| What was looked at | What was seen |
+| --- | --- |
+| The worker, told `talosctl reboot --wait=false` | Kept answering for some seconds as "rebooting", was silent for about ten, answered again with a new start, and was running with its node Ready about twenty seconds after the order |
+| The only control plane, told the same | Silent for about forty seconds; running and Ready about a hundred seconds after the order; etcd whole afterwards |
+| The kubelet's certificate | A new one on both machines when they were back |
+| The pods on the worker | The same pods before and after. Talos did not mark the node unschedulable and did not move anything away first |
+| Which start this is (`/proc/sys/kernel/random/boot_id`) | Another value after the restart, the same value while the machine was still winding down |
+
+Two things in how the button works follow from that. A machine told to restart goes on answering
+for a while, so "it answers" does not mean "it is back": EntKube notes which start it is before
+giving the order and waits for another one. And Talos does not drain, so EntKube's text does not
+say it does.
+
+Then through `TalosMachineRestartLiveTests`, three control planes and a worker:
+
+| Step | What happened |
+| --- | --- |
+| The worker restarted from EntKube | Back and running after 12 seconds, with a later last day on its kubelet's certificate |
+| The second control plane | Back after 20 seconds; etcd had three healthy voting members again when EntKube returned |
+| The first control plane, the one the cluster's address names | Back after 1 minute 51 seconds; EntKube watched etcd through the other two meanwhile |
+| The third control plane, never restarted | Kept the certificate it had |
+| The third switched off, then a restart of the second asked for | Refused: it "would leave 1 of 3 control planes answering". The machine was not touched |
+| A restart of the machine that was switched off | Refused at once: it does not answer, so it cannot be asked |
+
+The test passed on its first run, in eight and a half minutes including building the cluster.
 
 ## Keeping etcd recoverable
 
@@ -698,6 +747,15 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   many machines (they are read one after the other, up to thirty seconds for each that does not
   answer), and the hourly timer itself. The advisor finding as the advisor lists it, and the
   column in the Machines panel, were not looked at.
+- Restarting a Talos machine, beyond the tables in "What restarting a Talos machine showed": the
+  button and its question in the Machines panel (the service behind it was run, the page was not
+  opened), a machine that takes the order and never comes back (unit tests only; EntKube then
+  asks it 120 times, which is ten minutes and more when each question itself goes unanswered, then
+  says so and lets go of the cluster), a control plane whose etcd does not
+  come back (unit tests only), a cluster of one control plane through the service (by hand it
+  was back in about a hundred seconds), real hardware, where a restart takes minutes of firmware
+  and not seconds, and a machine with workloads that keep state on its disks. During a restart
+  the browser waits on the page; closing the page was not tried.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

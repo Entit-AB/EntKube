@@ -229,6 +229,16 @@ public class BareMetalClusters(
             ? await kubeadm.RenewCertificatesAsync(tenantId, clusterId, everything: true, DateTime.UtcNow, ct)
             : await talos.RenewKubeconfigAsync(tenantId, clusterId, DateTime.UtcNow, ct);
 
+    /// <summary>
+    /// Restart one machine of a cluster and stay until it is back. Built for Talos, where a
+    /// restart is also what renews the kubelet's certificate. A kubeadm machine is a server
+    /// with a shell; EntKube leaves restarting it to the people who look after the server.
+    /// </summary>
+    public async Task<BareMetalOutcome> RestartMachineAsync(Guid tenantId, Guid clusterId, Guid machineId, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? BareMetalOutcome.Refused("Restarting a machine from EntKube is built only for Talos clusters. Restart this server with your own tools; the cluster's rules about one control plane at a time still apply.")
+            : await talos.RestartMachineAsync(tenantId, clusterId, machineId, DateTime.UtcNow, ct);
+
     public async Task<ControlPlaneView> ObserveControlPlaneAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
         await RunsKubeadmAsync(tenantId, clusterId, ct)
             ? await kubeadm.ObserveControlPlaneAsync(tenantId, clusterId, ct)

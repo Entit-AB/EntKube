@@ -152,6 +152,71 @@ public static class ControlPlaneRules
         return ControlPlaneDecision.Yes(caution);
     }
 
+    /// <summary>
+    /// An operator wants to restart a control plane. Its seat in etcd is kept, but for a few
+    /// minutes it does not vote. So the question is the same as for a removal, asked about
+    /// those few minutes: can the others still agree while this one is away?
+    /// </summary>
+    public static ControlPlaneDecision MayRestart(IReadOnlyList<EtcdMember> members, string memberId, bool anotherChangeIsRunning)
+    {
+        if (anotherChangeIsRunning)
+        {
+            return ControlPlaneDecision.No(OneAtATime);
+        }
+
+        EtcdMember? target = members.FirstOrDefault(m => m.Id == memberId);
+
+        if (target is null)
+        {
+            return ControlPlaneDecision.No("That machine is not a member of this cluster's control plane.");
+        }
+
+        // A machine whose etcd is not answering takes nothing away by restarting, and the
+        // restart may be what brings it back.
+
+        if (!target.IsHealthy)
+        {
+            return ControlPlaneDecision.Yes();
+        }
+
+        // A machine that joined a moment ago is still copying the data from the others.
+        // Taking one of them away now is a second change on top of an unfinished one.
+
+        EtcdMember? learner = members.FirstOrDefault(m => m.IsLearner && m.Id != target.Id);
+
+        if (learner is not null)
+        {
+            return ControlPlaneDecision.No(
+                $"Control plane {learner.Hostname} is still joining. Wait until it has caught up before restarting another.");
+        }
+
+        List<EtcdMember> voters = members.Where(m => !m.IsLearner).ToList();
+        int aliveMeanwhile = voters.Count(m => m.IsHealthy && m.Id != target.Id);
+
+        if (aliveMeanwhile >= Majority(voters.Count))
+        {
+            return ControlPlaneDecision.Yes();
+        }
+
+        // The others cannot agree without this one. If that is because one of them is
+        // already down, the restart would stop a cluster that is still answering: refuse,
+        // and name the machine to deal with first.
+
+        EtcdMember? deadOther = voters.FirstOrDefault(m => !m.IsHealthy);
+
+        if (deadOther is not null)
+        {
+            return ControlPlaneDecision.No(
+                $"Restarting {target.Hostname} would leave {aliveMeanwhile} of {voters.Count} control planes answering, because {deadOther.Hostname} is not answering. Bring {deadOther.Hostname} back or remove it first.");
+        }
+
+        // Everyone is well; the control plane is simply too small to spare a machine. There
+        // is no other way to restart it, so it is allowed, and the operator is told the price.
+
+        return ControlPlaneDecision.Yes(
+            $"This cluster has {voters.Count} control plane{(voters.Count == 1 ? "" : "s")}, which cannot spare one. While {target.Hostname} restarts the cluster's API does not answer, and nothing can be deployed or changed until it is back. What already runs keeps running.");
+    }
+
     private const string OneAtATime =
         "Another change to this cluster's control plane is still running. Control-plane changes run one at a time.";
 }

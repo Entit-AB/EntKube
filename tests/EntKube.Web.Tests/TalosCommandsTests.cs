@@ -38,6 +38,30 @@ public class TalosCommandsTests
     }
 
     [Fact]
+    public void Reboot_TellsTheOneMachineAndDoesNotWaitForIt()
+    {
+        // Act — talosctl would wait by itself; EntKube watches the machine come back in its own way.
+        IReadOnlyList<string> arguments = TalosCommands.Reboot("/work/talosconfig", "10.0.0.31");
+
+        // Assert
+        arguments.Should().Equal(
+            "--talosconfig", "/work/talosconfig", "--endpoints", "10.0.0.31", "--nodes", "10.0.0.31",
+            "reboot", "--wait=false");
+    }
+
+    [Fact]
+    public void ReadBootId_AsksTheMachineForWhatIsNewEveryTimeItStarts()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.ReadBootId("/work/talosconfig", "10.0.0.31");
+
+        // Assert
+        arguments.Should().Equal(
+            "--talosconfig", "/work/talosconfig", "--endpoints", "10.0.0.31", "--nodes", "10.0.0.31",
+            "read", "/proc/sys/kernel/random/boot_id");
+    }
+
+    [Fact]
     public void ParseEtcdMembers_ReadsEveryMemberWithTheAddressOfItsOwnMachine()
     {
         // Act

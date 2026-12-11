@@ -250,6 +250,26 @@ public static class TalosCommands
         [.. Enrolled(talosconfig, address, address), "read", KubeletCertificateFile];
 
     /// <summary>
+    /// Where a machine says which start this is. Linux makes up a new value every time it
+    /// starts, so two different answers mean the machine has restarted in between.
+    /// </summary>
+    public const string BootIdFile = "/proc/sys/kernel/random/boot_id";
+
+    /// <summary>Ask a machine which start this is.</summary>
+    public static IReadOnlyList<string> ReadBootId(string talosconfig, string address) =>
+        [.. Enrolled(talosconfig, address, address), "read", BootIdFile];
+
+    /// <summary>
+    /// Tell a machine to restart. It keeps its disks, its configuration and its place in the
+    /// cluster. Asked of the machine itself, so that it can be restarted while others are away.
+    ///
+    /// We do not wait here. talosctl would follow the machine's console for as long as it
+    /// takes; EntKube watches the machine come back in its own way and says what it saw.
+    /// </summary>
+    public static IReadOnlyList<string> Reboot(string talosconfig, string address) =>
+        [.. Enrolled(talosconfig, address, address), "reboot", "--wait=false"];
+
+    /// <summary>
     /// Wipe a machine and send it back to waiting for a configuration. A graceful reset
     /// drains the node and, on a control plane, gives up its etcd seat first.
     ///

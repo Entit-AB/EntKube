@@ -286,7 +286,7 @@
                                     }
                                     else if (restartSoon.Contains(machine.Id))
                                     {
-                                        <span class="text-warning" title="Restart this machine: its kubelet's certificate runs out on this day. A reboot or a Talos upgrade does it; restarting only the kubelet does not.">
+                                        <span class="text-warning" title="Restart this machine: its kubelet's certificate runs out on this day. The restart button on this row does it, and so does a Talos upgrade; restarting only the kubelet does not.">
                                             <i class="bi bi-exclamation-triangle me-1"></i>@machine.KubeletCertificateExpiresAt.Value.ToString("yyyy-MM-dd")
                                         </span>
                                     }
@@ -307,8 +307,24 @@
                                     <button class="btn btn-sm btn-danger me-1" disabled="@busy" @onclick="() => RemoveMachine(machine.Id)">Remove</button>
                                     <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRemoveId = null">Cancel</button>
                                 }
+                                else if (CanManage && confirmRestartId == machine.Id)
+                                {
+                                    @* What a restart costs depends on the machine: a worker takes its
+                                       workloads down with it, a control plane may take the API with it. *@
+                                    <span class="small me-2">@RestartQuestion(machine, seat)</span>
+                                    <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="() => RestartMachine(machine.Id)">Restart</button>
+                                    <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRestartId = null">Cancel</button>
+                                }
                                 else if (CanManage)
                                 {
+                                    @if (cluster.Base == BareMetalBase.Talos && machine.State == BareMetalMachineState.Member)
+                                    {
+                                        <button class="btn btn-sm @(restartSoon.Contains(machine.Id) ? "btn-warning" : "btn-outline-secondary") me-1" disabled="@busy"
+                                                title="Restart this machine" @onclick="() => confirmRestartId = machine.Id">
+                                            <i class="bi bi-arrow-clockwise"></i>
+                                        </button>
+                                    }
+
                                     <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => confirmRemoveId = machine.Id">
                                         <i class="bi bi-trash"></i>
                                     </button>
@@ -519,6 +535,7 @@
     private BareMetalCluster? cluster;
     private ControlPlaneView? view;
     private Guid? confirmRemoveId;
+    private Guid? confirmRestartId;
     private string newAddress = "";
     private BareMetalMachineRole newRole = BareMetalMachineRole.Worker;
     private string newFingerprint = "";
@@ -806,6 +823,61 @@
         try
         {
             await ShowAsync(await Clusters.RemoveMachineAsync(TenantId, ClusterId, machineId, withoutSnapshot));
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>
+    /// What the operator reads before confirming a restart. For a control plane whose etcd
+    /// has been looked at, the rules already know the answer, so it is shown here instead of
+    /// after the click.
+    /// </summary>
+    private string RestartQuestion(BareMetalMachine machine, EtcdMember? seat)
+    {
+        if (machine.Role == BareMetalMachineRole.Worker)
+        {
+            return "Restart this worker? What runs on it stops and starts again with it; nothing is moved elsewhere first. It takes a minute or two.";
+        }
+
+        if (view is not null && seat is not null)
+        {
+            ControlPlaneDecision decision = ControlPlaneRules.MayRestart(view.Members, seat.Id, anotherChangeIsRunning: false);
+
+            if (!decision.Allowed)
+            {
+                return decision.Reason;
+            }
+
+            return decision.Caution ?? "Restart this control plane? The others carry on without it. It takes a few minutes.";
+        }
+
+        // Nobody has looked at etcd yet, so we go by the machines we know of. Fewer than
+        // three control planes cannot spare one, and the operator should read that first.
+
+        int controlPlanes = cluster?.Machines.Count(m => m.Role == BareMetalMachineRole.ControlPlane) ?? 0;
+
+        return controlPlanes < 3
+            ? "Restart this control plane? This cluster cannot spare one: its API does not answer until the machine is back, a few minutes. What already runs keeps running."
+            : "Restart this control plane? EntKube checks first that the others can carry on without it. It takes a few minutes.";
+    }
+
+    private async Task RestartMachine(Guid machineId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Restarting the machine and waiting for it to come back.";
+        confirmRestartId = null;
+
+        try
+        {
+            await ShowAsync(await Clusters.RestartMachineAsync(TenantId, ClusterId, machineId));
         }
         finally
         {

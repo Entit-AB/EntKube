@@ -56,6 +56,7 @@ public class ClusterPageWriteGuardTests
         // are the cluster's top level. Looking at the control plane only reads.
         new(Machines, "AddMachine", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "RemoveMachine", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "RestartMachine", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "SetSnapshotDestination", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "TakeSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "RestoreFromSnapshot", TenantFeature.Clusters, AccessLevel.Manage),

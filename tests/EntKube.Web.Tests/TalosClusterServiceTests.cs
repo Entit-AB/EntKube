@@ -1664,6 +1664,284 @@ public class TalosClusterServiceTests : IDisposable
         CertificateWatch.CertificateRunsOut(file).Should().BeNull();
     }
 
+    // ──────── Restarting a machine ────────
+
+    private static readonly DateTime RestartDay = PretendMachines.TheDayItWasBuilt.AddDays(340);
+
+    private async Task<Guid> MachineId(Guid clusterId, string address) => (await StoredMachine(clusterId, address)).Id;
+
+    [Fact]
+    public async Task RestartMachine_OfAWorker_TellsItToRestartAndComesBackWhenItIsRunningAgain()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — the one machine was told, and EntKube saw that it had started anew.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("10.0.0.31").And.Contain("running again");
+        machines.Asked.Where(a => a.Contains("reboot")).Should().ContainSingle()
+            .Which.Should().Contain("10.0.0.31").And.Contain("--wait=false");
+        machines.Restarts.Should().Equal("10.0.0.31");
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull("the restart is over");
+    }
+
+    [Fact]
+    public async Task RestartMachine_OfAWorker_AsksNothingAboutEtcd()
+    {
+        // Arrange — a worker holds no seat, so the control plane's health has no say.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+
+        // Act
+        await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        machines.Asked.Should().NotContain(a => a.Contains("etcd"));
+    }
+
+    [Fact]
+    public async Task RestartMachine_ReadsItsKubeletCertificateAgain_SoTheAdvisorGoesQuietAtOnce()
+    {
+        // Arrange — the advisor asked for this restart: twenty days were left.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.KubeletCertificateUntil["10.0.0.21"] = RestartDay.AddDays(300);
+        machines.KubeletCertificateUntil["10.0.0.31"] = RestartDay.AddDays(20);
+        await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, RestartDay);
+        CertificateWatch.KubeletsThatNeedARestart(await Stored(clusterId), RestartDay).Should().ContainSingle();
+        machines.KubeletCertificateAfterARestart = RestartDay.AddYears(1);
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        BareMetalMachine restarted = await StoredMachine(clusterId, "10.0.0.31");
+        restarted.KubeletCertificateExpiresAt.Should().Be(RestartDay.AddYears(1));
+        restarted.KubeletCertificateCheckedAt.Should().Be(RestartDay);
+        CertificateWatch.KubeletsThatNeedARestart(await Stored(clusterId), RestartDay).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RestartMachine_OfAControlPlane_InAHealthyCluster_WaitsUntilItsEtcdAnswersAgain()
+    {
+        // Arrange
+        Guid clusterId = await ACluster();
+        await AControlPlaneMore(clusterId, "10.0.0.22");
+        await AControlPlaneMore(clusterId, "10.0.0.23");
+        machines.EtcdStaysDownAfterARestartFor = 2;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.22"), RestartDay);
+
+        // Assert — it did not come back with the answer while etcd on that machine was still starting.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Restarts.Should().Equal("10.0.0.22");
+        machines.EtcdStaysDownAfterARestartFor.Should().BeLessThanOrEqualTo(0);
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RestartMachine_OfAControlPlane_WhileAnotherIsNotAnswering_IsRefusedBeforeAnyMachineIsTouched()
+    {
+        // Arrange — three control planes, one dead. Restarting a second would stop etcd.
+        Guid clusterId = await ACluster();
+        await AControlPlaneMore(clusterId, "10.0.0.22");
+        await AControlPlaneMore(clusterId, "10.0.0.23");
+        machines.Dies("10.0.0.23");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.22"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("1 of 3");
+        machines.Restarts.Should().BeEmpty();
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RestartMachine_OfTheOnlyControlPlane_IsAllowed()
+    {
+        // Arrange — there is no other way to restart it, and the operator was told what it costs.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.21"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Restarts.Should().Equal("10.0.0.21");
+    }
+
+    [Fact]
+    public async Task RestartMachine_WhileAnotherControlPlaneChangeIsRunning_IsRefused()
+    {
+        // Arrange — somebody else's change began a minute ago.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            BareMetalCluster stored = await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId);
+            stored.ChangeInProgress = "adding 10.0.0.29";
+            stored.ChangeStartedAt = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        // Act — even a worker: one thing at a time happens to a cluster's machines.
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("one at a time");
+        machines.Restarts.Should().BeEmpty();
+        (await Stored(clusterId)).ChangeInProgress.Should().Be("adding 10.0.0.29", "the other change still holds the mark");
+    }
+
+    [Fact]
+    public async Task RestartMachine_ThatAnswersAgainButIsStillStarting_IsWaitedFor()
+    {
+        // Arrange — a machine answers questions well before everything on it runs.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.StaysStartingAfterARestartFor = 2;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — "running again" was said only after the machine said so itself.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.StaysStartingAfterARestartFor.Should().BeLessThanOrEqualTo(0);
+    }
+
+    [Fact]
+    public async Task RestartMachine_HoldsTheClustersMarkWhileTheMachineIsAway()
+    {
+        // Arrange — at the moment the machine goes down, we look at what the cluster says is happening to it.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        string? markWhileAway = null;
+
+        machines.OnRestart = _ =>
+        {
+            using ApplicationDbContext db = testDb.CreateContext();
+            markWhileAway = db.BareMetalClusters.Single(b => b.ClusterId == clusterId).ChangeInProgress;
+        };
+
+        // Act
+        await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — so that nobody adds, removes or restores in the middle of it.
+        markWhileAway.Should().Be("restarting 10.0.0.31");
+    }
+
+    [Fact]
+    public async Task RestartMachine_ThatDoesNotAnswer_IsRefusedAndSaysItCannotBeAsked()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.Dies("10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31").And.Contain("does not answer");
+        machines.Asked.Should().NotContain(a => a.Contains("reboot"));
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RestartMachine_ThatDoesNotComeBack_SaysSoAndGivesTheMarkBack()
+    {
+        // Arrange — it takes the order and is never seen to have started anew.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.NeverRestarts("10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31").And.Contain("has not come back");
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull("a restart that hangs must not lock the cluster");
+    }
+
+    [Fact]
+    public async Task RestartMachine_ThatIsStillJoining_IsRefusedBeforeAnyMachineIsAsked()
+    {
+        // Arrange — the worker was handed its configuration and has not been seen up yet.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        Guid machineId = await MachineId(clusterId, "10.0.0.31");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalMachines.SingleAsync(m => m.Id == machineId)).State = BareMetalMachineState.Joining;
+            await db.SaveChangesAsync();
+        }
+
+        machines.Asked.Clear();
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId, RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31").And.Contain("not a settled member");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RestartMachine_OfAnotherTenantsCluster_IsRefusedAsIfItDidNotExist()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        Guid machineId = await MachineId(clusterId, "10.0.0.21");
+        machines.Asked.Clear();
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(Guid.NewGuid(), clusterId, machineId, RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Be("Machine not found in this cluster.");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TheSharedDoor_AskedToRestartAMachineOfAKubeadmCluster_SaysItCannot()
+    {
+        // Arrange — the same row, said to run kubeadm.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        Guid machineId = await MachineId(clusterId, "10.0.0.21");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).Base = BareMetalBase.Kubeadm;
+            await db.SaveChangesAsync();
+        }
+
+        machines.Asked.Clear();
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+
+        // Act
+        BareMetalOutcome outcome = await door.RestartMachineAsync(tenantId, clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("only for Talos");
+        machines.Asked.Should().BeEmpty();
+    }
+
     // ──────── Taking a whole cluster down ────────
 
     [Fact]
@@ -1765,6 +2043,28 @@ public class TalosClusterServiceTests : IDisposable
         /// has one from the day the cluster was built.
         /// </summary>
         public Dictionary<string, DateTime> KubeletCertificateUntil { get; } = [];
+
+        private readonly Dictionary<string, int> boots = [];
+        private readonly HashSet<string> neverRestarts = [];
+        private string? lastRestarted;
+
+        /// <summary>The machines that started anew because they were told to, in the order it happened.</summary>
+        public List<string> Restarts { get; } = [];
+
+        /// <summary>Called at the moment a machine goes down for its restart, so that a test can look around.</summary>
+        public Action<string>? OnRestart { get; set; }
+
+        /// <summary>A machine that takes the order to restart and is never seen to have done it.</summary>
+        public void NeverRestarts(string address) => neverRestarts.Add(address);
+
+        /// <summary>When set, the day a machine's kubelet certificate runs out once the machine has started anew.</summary>
+        public DateTime? KubeletCertificateAfterARestart { get; set; }
+
+        /// <summary>How many more times a machine that was just restarted says it is still starting when asked how it is.</summary>
+        public int StaysStartingAfterARestartFor { get; set; }
+
+        /// <summary>How many more times a machine that was just restarted is asked about its etcd before it answers again.</summary>
+        public int EtcdStaysDownAfterARestartFor { get; set; }
 
         /// <summary>Machines that answer the question about their kubelet certificate with something else.</summary>
         public HashSet<string> KubeletCertificateUnreadable { get; } = [];
@@ -1874,6 +2174,34 @@ public class TalosClusterServiceTests : IDisposable
                 return new TalosCommandResult(1, "", "rpc error: code = Unavailable desc = connection refused");
             }
 
+            if (arguments.Contains("read") && arguments.Contains(TalosCommands.BootIdFile))
+            {
+                // A machine has another one of these every time it starts.
+
+                return Ok($"boot-{node}-{boots.GetValueOrDefault(node)}\n");
+            }
+
+            if (arguments.Contains("reboot"))
+            {
+                if (neverRestarts.Contains(node))
+                {
+                    // It takes the order and nothing more is seen to happen.
+                    return Ok();
+                }
+
+                OnRestart?.Invoke(node);
+                boots[node] = boots.GetValueOrDefault(node) + 1;
+                Restarts.Add(node);
+                lastRestarted = node;
+
+                if (KubeletCertificateAfterARestart is { } fresh)
+                {
+                    KubeletCertificateUntil[node] = fresh;
+                }
+
+                return Ok();
+            }
+
             if (arguments.Contains("read"))
             {
                 // As on a real machine: the certificate the kubelet answers with, then the
@@ -1894,6 +2222,12 @@ public class TalosClusterServiceTests : IDisposable
                 if (current == "" || insecure != (current == "maintenance") || (silentAfterApply.Contains(node) && !insecure))
                 {
                     return new TalosCommandResult(1, "", "rpc error: code = Unavailable");
+                }
+
+                if (node == lastRestarted && StaysStartingAfterARestartFor-- > 0)
+                {
+                    // Up far enough to answer, not far enough to run anything yet.
+                    current = "booting";
                 }
 
                 return Ok($$"""{ "node": "{{node}}", "spec": { "stage": "{{current}}", "status": { "ready": true, "unmetConditions": [] } } }""");
@@ -1962,7 +2296,9 @@ public class TalosClusterServiceTests : IDisposable
 
             if (arguments.Contains("status"))
             {
-                string rows = string.Join("\n", node.Split(',').Where(a => !dead.Contains(a) && etcd.Contains(a)).Select(a =>
+                bool stillStarting = lastRestarted is not null && EtcdStaysDownAfterARestartFor-- > 0;
+
+                string rows = string.Join("\n", node.Split(',').Where(a => !dead.Contains(a) && etcd.Contains(a) && !(stillStarting && a == lastRestarted)).Select(a =>
                     $"{a,-10} {MemberIdOf(a),-18} {MemberIdOf(etcd[0]),-18} "));
                 return Ok($"{"NODE",-10} {"MEMBER",-18} {"LEADER",-18} ERRORS\n{rows}");
             }
