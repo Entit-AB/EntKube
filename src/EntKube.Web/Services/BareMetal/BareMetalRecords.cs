@@ -106,6 +106,16 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
             .ExecuteUpdateAsync(set => set.SetProperty(b => b.CertificatesExpireAt, runsOut).SetProperty(b => b.CertificatesCheckedAt, seenAt), ct);
     }
 
+    /// <summary>Write down when a machine's kubelet certificate runs out, and when that was seen.</summary>
+    public async Task SetKubeletCertificateAsync(Guid machineId, DateTime runsOut, DateTime seenAt, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        await db.BareMetalMachines
+            .Where(m => m.Id == machineId)
+            .ExecuteUpdateAsync(set => set.SetProperty(m => m.KubeletCertificateExpiresAt, runsOut).SetProperty(m => m.KubeletCertificateCheckedAt, seenAt), ct);
+    }
+
     /// <summary>Stop remembering a machine that has left.</summary>
     public async Task ForgetMachineAsync(Guid machineId, CancellationToken ct)
     {

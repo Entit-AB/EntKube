@@ -224,10 +224,17 @@
                         <th>Role</th>
                         <th>State</th>
                         <th>etcd</th>
+                        @if (cluster.Base == BareMetalBase.Talos)
+                        {
+                            <th title="The certificate the machine's kubelet answers with lasts a year. Talos has a new one made only when the machine starts again.">Restart before</th>
+                        }
                         <th></th>
                     </tr>
                 </thead>
                 <tbody>
+                    @{
+                        HashSet<Guid> restartSoon = CertificateWatch.KubeletsThatNeedARestart(cluster, DateTime.UtcNow).Select(m => m.Id).ToHashSet();
+                    }
                     @foreach (BareMetalMachine machine in cluster.Machines.OrderBy(m => m.Role).ThenBy(m => m.Address))
                     {
                         EtcdMember? seat = view?.Members.FirstOrDefault(m => m.Address == machine.Address);
@@ -268,6 +275,27 @@
                                     <span class="text-success"><i class="bi bi-check-circle me-1"></i>voting</span>
                                 }
                             </td>
+                            @* A Talos machine's kubelet certificate lasts a year and only a restart of
+                               the machine brings a new one. EntKube reads the day off each machine. *@
+                            @if (cluster.Base == BareMetalBase.Talos)
+                            {
+                                <td>
+                                    @if (machine.KubeletCertificateExpiresAt is null)
+                                    {
+                                        <span class="text-muted">not looked at yet</span>
+                                    }
+                                    else if (restartSoon.Contains(machine.Id))
+                                    {
+                                        <span class="text-warning" title="Restart this machine: its kubelet's certificate runs out on this day. A reboot or a Talos upgrade does it; restarting only the kubelet does not.">
+                                            <i class="bi bi-exclamation-triangle me-1"></i>@machine.KubeletCertificateExpiresAt.Value.ToString("yyyy-MM-dd")
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span>@machine.KubeletCertificateExpiresAt.Value.ToString("yyyy-MM-dd")</span>
+                                    }
+                                </td>
+                            }
                             <td class="text-end">
                                 @if (CanManage && confirmRemoveId == machine.Id)
                                 {

@@ -1425,6 +1425,245 @@ public class TalosClusterServiceTests : IDisposable
         CertificateWatch.NeedsAPerson(cluster, now).Should().Be(tells);
     }
 
+    // ──────── The kubelet's own certificate, which only a restart of the machine renews ────────
+
+    private static readonly DateTime FirstLook = PretendMachines.TheDayItWasBuilt.AddDays(1);
+
+    private TalosKubeletCertificateWatch KubeletWatch() =>
+        new TalosKubeletCertificateWatch(testDb.Factory, Build(), NullLogger<TalosKubeletCertificateWatch>.Instance);
+
+    private async Task AWorker(Guid clusterId, string address)
+    {
+        machines.Waiting(address);
+        BareMetalOutcome added = await Build().AddMachineAsync(tenantId, clusterId, address, BareMetalMachineRole.Worker, fingerprint: null);
+        added.Succeeded.Should().BeTrue(added.Message);
+        machines.Asked.Clear();
+    }
+
+    private async Task<BareMetalMachine> StoredMachine(Guid clusterId, string address) =>
+        (await Stored(clusterId)).Machines.Single(m => m.Address == address);
+
+    private int TimesAskedForItsKubeletCertificate(string address) =>
+        machines.Asked.Count(a => a.Contains("read") && a.Contains(address));
+
+    [Fact]
+    public async Task LookAtKubeletCertificates_WritesDownForEveryMachineWhenItsOwnRunsOut()
+    {
+        // Arrange — a control plane and a worker, started on different days.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.KubeletCertificateUntil["10.0.0.21"] = FirstLook.AddDays(300);
+        machines.KubeletCertificateUntil["10.0.0.31"] = FirstLook.AddDays(200);
+
+        // Act
+        int looked = await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, FirstLook);
+
+        // Assert
+        looked.Should().Be(2);
+        BareMetalMachine controlPlane = await StoredMachine(clusterId, "10.0.0.21");
+        controlPlane.KubeletCertificateExpiresAt.Should().Be(FirstLook.AddDays(300));
+        controlPlane.KubeletCertificateCheckedAt.Should().Be(FirstLook);
+        (await StoredMachine(clusterId, "10.0.0.31")).KubeletCertificateExpiresAt.Should().Be(FirstLook.AddDays(200));
+    }
+
+    [Fact]
+    public async Task LookAtKubeletCertificates_ReadsOneFileFromEachMachineAndChangesNothing()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+
+        // Act
+        await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, FirstLook);
+
+        // Assert — the certificate is public; the key beside it is never asked for.
+        machines.Asked.Where(a => !a.Contains("gen")).Should().ContainSingle()
+            .Which.Should().ContainInOrder("read", "/var/lib/kubelet/pki/kubelet.crt");
+    }
+
+    [Fact]
+    public async Task LookAtKubeletCertificates_WhenAMachineDoesNotAnswer_KeepsWhatItKnewAndAsksAgainOnTheNextPass()
+    {
+        // Arrange — both were looked at; a day later the worker is silent.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.KubeletCertificateUntil["10.0.0.31"] = FirstLook.AddDays(200);
+        await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, FirstLook);
+        machines.Dies("10.0.0.31");
+        await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, FirstLook.AddHours(25));
+
+        BareMetalMachine silent = await StoredMachine(clusterId, "10.0.0.31");
+        silent.KubeletCertificateExpiresAt.Should().Be(FirstLook.AddDays(200), "what was seen before is still the best EntKube knows");
+        silent.KubeletCertificateCheckedAt.Should().Be(FirstLook, "it was not seen today");
+
+        // Act — an hour later it answers again.
+        machines.Revives("10.0.0.31");
+        machines.Asked.Clear();
+        await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, FirstLook.AddHours(26));
+
+        // Assert — the one that was missed is asked, the one that answered an hour ago is not.
+        TimesAskedForItsKubeletCertificate("10.0.0.31").Should().Be(1);
+        TimesAskedForItsKubeletCertificate("10.0.0.21").Should().Be(0);
+        (await StoredMachine(clusterId, "10.0.0.31")).KubeletCertificateCheckedAt.Should().Be(FirstLook.AddHours(26));
+    }
+
+    [Fact]
+    public async Task LookAtKubeletCertificates_WhenWhatComesBackIsNotACertificate_WritesNothingDown()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.KubeletCertificateUnreadable.Add("10.0.0.21");
+
+        // Act
+        int looked = await Build().LookAtKubeletCertificatesAsync(tenantId, clusterId, FirstLook);
+
+        // Assert
+        looked.Should().Be(0);
+        BareMetalMachine machine = await StoredMachine(clusterId, "10.0.0.21");
+        machine.KubeletCertificateExpiresAt.Should().BeNull();
+        machine.KubeletCertificateCheckedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task LookAtKubeletCertificates_OfAnotherTenantsCluster_AsksNoMachine()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+
+        // Act
+        int looked = await Build().LookAtKubeletCertificatesAsync(Guid.NewGuid(), clusterId, FirstLook);
+
+        // Assert
+        looked.Should().Be(0);
+        machines.Asked.Should().BeEmpty();
+        (await StoredMachine(clusterId, "10.0.0.21")).KubeletCertificateCheckedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TheKubeletWatch_LooksAtAMachineOnceADay_WhileItsCertificateHasLongToRun()
+    {
+        // Arrange
+        await ACluster(controlPlanes: 1);
+
+        // Act — three passes in one day, then one the day after.
+        await KubeletWatch().RunOnceAsync(FirstLook);
+        await KubeletWatch().RunOnceAsync(FirstLook.AddHours(1));
+        await KubeletWatch().RunOnceAsync(FirstLook.AddHours(23));
+        int onTheFirstDay = TimesAskedForItsKubeletCertificate("10.0.0.21");
+        await KubeletWatch().RunOnceAsync(FirstLook.AddHours(25));
+
+        // Assert
+        onTheFirstDay.Should().Be(1);
+        TimesAskedForItsKubeletCertificate("10.0.0.21").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task TheKubeletWatch_LooksEveryPassAtAMachineSomebodyWasToldAbout_SoARestartIsSeenWithinTheHour()
+    {
+        // Arrange — twenty days left, so the advisor has spoken. Then the machine is restarted.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        machines.KubeletCertificateUntil["10.0.0.21"] = FirstLook.AddDays(20);
+        await KubeletWatch().RunOnceAsync(FirstLook);
+        machines.KubeletCertificateUntil["10.0.0.21"] = FirstLook.AddYears(1);
+
+        // Act — an hour later.
+        await KubeletWatch().RunOnceAsync(FirstLook.AddHours(1));
+
+        // Assert
+        (await StoredMachine(clusterId, "10.0.0.21")).KubeletCertificateExpiresAt.Should().Be(FirstLook.AddYears(1));
+    }
+
+    [Fact]
+    public async Task TheKubeletWatch_LeavesAKubeadmClustersMachinesAlone()
+    {
+        // Arrange — the same row, said to run kubeadm: its machines are not Talos' to ask.
+        Guid clusterId = await ACluster(controlPlanes: 1);
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).Base = BareMetalBase.Kubeadm;
+            await db.SaveChangesAsync();
+        }
+
+        // Act
+        await KubeletWatch().RunOnceAsync(FirstLook);
+
+        // Assert
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(31, false)]
+    [InlineData(30, true)]
+    [InlineData(-1, true)]
+    public void CertificateWatch_NamesTheMachinesWhoseKubeletCertificateHasThirtyDaysLeft(int daysLeft, bool named)
+    {
+        // Arrange
+        DateTime now = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        BareMetalCluster cluster = ATalosClusterWith(
+            new BareMetalMachine { Address = "10.0.0.21", State = BareMetalMachineState.Member, KubeletCertificateExpiresAt = now.AddDays(daysLeft) },
+            new BareMetalMachine { Address = "10.0.0.22", State = BareMetalMachineState.Member, KubeletCertificateExpiresAt = now.AddDays(200) });
+
+        // Act
+        IReadOnlyList<BareMetalMachine> told = CertificateWatch.KubeletsThatNeedARestart(cluster, now);
+
+        // Assert
+        told.Select(m => m.Address).Should().Equal(named ? ["10.0.0.21"] : []);
+    }
+
+    [Fact]
+    public void CertificateWatch_SaysNothingAboutAKubeletNobodyHasLookedAt_OrAMachineThatIsNotInTheCluster()
+    {
+        // Arrange — there is no day to go by for the first, and the second is on its way out.
+        DateTime now = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        BareMetalCluster cluster = ATalosClusterWith(
+            new BareMetalMachine { Address = "10.0.0.21", State = BareMetalMachineState.Member },
+            new BareMetalMachine { Address = "10.0.0.22", State = BareMetalMachineState.Failed, KubeletCertificateExpiresAt = now.AddDays(3) });
+
+        // Act & Assert
+        CertificateWatch.KubeletsThatNeedARestart(cluster, now).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void CertificateWatch_NamesTheMachineThatRunsOutFirst_First()
+    {
+        // Arrange
+        DateTime now = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        BareMetalCluster cluster = ATalosClusterWith(
+            new BareMetalMachine { Address = "10.0.0.21", State = BareMetalMachineState.Member, KubeletCertificateExpiresAt = now.AddDays(25) },
+            new BareMetalMachine { Address = "10.0.0.22", State = BareMetalMachineState.Member, KubeletCertificateExpiresAt = now.AddDays(4) });
+
+        // Act & Assert
+        CertificateWatch.KubeletsThatNeedARestart(cluster, now).Select(m => m.Address).Should().Equal("10.0.0.22", "10.0.0.21");
+    }
+
+    private static BareMetalCluster ATalosClusterWith(params BareMetalMachine[] machines) =>
+        new BareMetalCluster
+        {
+            Base = BareMetalBase.Talos, Endpoint = "https://10.0.0.10:6443", KubernetesVersion = "1.37.1",
+            Machines = [.. machines],
+        };
+
+    [Fact]
+    public void CertificateRunsOut_OfAFileWithSeveralCertificates_IsTheDayTheFirstOfThemRunsOut()
+    {
+        // Arrange — the kubelet writes its certificate and the authority it made up for it into one file.
+        DateTime sooner = new DateTime(2027, 3, 1, 8, 0, 0, DateTimeKind.Utc);
+        string file = PretendMachines.CertificateUntil(sooner.AddDays(40)) + PretendMachines.CertificateUntil(sooner);
+
+        // Act & Assert
+        CertificateWatch.CertificateRunsOut(file).Should().Be(sooner);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("rpc error: code = Unavailable desc = connection refused")]
+    [InlineData("-----BEGIN CERTIFICATE-----\nnot base64 at all\n-----END CERTIFICATE-----\n")]
+    public void CertificateRunsOut_OfSomethingThatIsNotACertificate_IsNotKnown(string? file)
+    {
+        CertificateWatch.CertificateRunsOut(file).Should().BeNull();
+    }
+
     // ──────── Taking a whole cluster down ────────
 
     [Fact]
@@ -1512,6 +1751,24 @@ public class TalosClusterServiceTests : IDisposable
                 token: t
             """;
 
+        /// <summary>A certificate that lasts a year and runs out on the given day, as a file holds it.</summary>
+        public static string CertificateUntil(DateTime runsOut)
+        {
+            using ECDsa key = ECDsa.Create();
+            CertificateRequest request = new CertificateRequest("CN=admin", key, HashAlgorithmName.SHA256);
+            using X509Certificate2 certificate = request.CreateSelfSigned(runsOut.AddYears(-1), runsOut);
+            return certificate.ExportCertificatePem() + "\n";
+        }
+
+        /// <summary>
+        /// The day each machine's kubelet certificate runs out. A machine that is not listed
+        /// has one from the day the cluster was built.
+        /// </summary>
+        public Dictionary<string, DateTime> KubeletCertificateUntil { get; } = [];
+
+        /// <summary>Machines that answer the question about their kubelet certificate with something else.</summary>
+        public HashSet<string> KubeletCertificateUnreadable { get; } = [];
+
         /// <summary>The day the certificate runs out in every kubeconfig the machines hand out from now on.</summary>
         public DateTime HandsOutKubeconfigsUntil { get; set; } = BornWith;
 
@@ -1521,10 +1778,7 @@ public class TalosClusterServiceTests : IDisposable
         /// </summary>
         public static string KubeconfigUntil(DateTime runsOut)
         {
-            using ECDsa key = ECDsa.Create();
-            CertificateRequest request = new CertificateRequest("CN=admin", key, HashAlgorithmName.SHA256);
-            using X509Certificate2 certificate = request.CreateSelfSigned(runsOut.AddYears(-1), runsOut);
-            string inside = Convert.ToBase64String(Encoding.ASCII.GetBytes(certificate.ExportCertificatePem()));
+            string inside = Convert.ToBase64String(Encoding.ASCII.GetBytes(CertificateUntil(runsOut)));
 
             return $"""
                 apiVersion: v1
@@ -1618,6 +1872,15 @@ public class TalosClusterServiceTests : IDisposable
             if (dead.Contains(node) && !arguments.Contains("status"))
             {
                 return new TalosCommandResult(1, "", "rpc error: code = Unavailable desc = connection refused");
+            }
+
+            if (arguments.Contains("read"))
+            {
+                // As on a real machine: the certificate the kubelet answers with, then the
+                // authority it made up to sign it, in one file.
+
+                string theirs = CertificateUntil(KubeletCertificateUntil.GetValueOrDefault(node, BornWith));
+                return Ok(KubeletCertificateUnreadable.Contains(node) ? "not a certificate" : theirs + theirs);
             }
 
             if (arguments.Contains("machinestatus"))

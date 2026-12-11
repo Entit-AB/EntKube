@@ -83,6 +83,7 @@ public static partial class ModuleMap
         [typeof(EntKube.Web.Services.BareMetal.KubeadmCertificateScheduleHost)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.TalosKubeconfigSchedule)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.TalosKubeconfigScheduleHost)] = Module.Fleet,
+        [typeof(EntKube.Web.Services.BareMetal.TalosKubeletCertificateWatch)] = Module.Fleet,
         [typeof(ClusterTenantResolver)] = Module.Fleet,
         [typeof(EntKube.Web.Services.Dr.DrScanCache)] = Module.Fleet,
         [typeof(EntKube.Web.Services.Dr.DrScanService)] = Module.Fleet,

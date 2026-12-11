@@ -239,6 +239,16 @@ public static class TalosCommands
     public static IReadOnlyList<string> FetchKubeconfig(string talosconfig, string address, string kubeconfigFile) =>
         [.. Enrolled(talosconfig, address, address), "kubeconfig", kubeconfigFile, "--force", "--merge=false"];
 
+    /// <summary>Where a machine keeps the certificate its kubelet answers with. The key beside it is never read.</summary>
+    public const string KubeletCertificateFile = "/var/lib/kubelet/pki/kubelet.crt";
+
+    /// <summary>
+    /// Read the certificate a machine's kubelet answers with. Asked of the machine itself, so
+    /// that a worker can be read while a control plane is away.
+    /// </summary>
+    public static IReadOnlyList<string> ReadKubeletCertificate(string talosconfig, string address) =>
+        [.. Enrolled(talosconfig, address, address), "read", KubeletCertificateFile];
+
     /// <summary>
     /// Wipe a machine and send it back to waiting for a configuration. A graceful reset
     /// drains the node and, on a control plane, gives up its etcd seat first.

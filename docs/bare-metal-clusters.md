@@ -68,8 +68,18 @@ Phase 1, for Talos:
   any time from the Machines panel. EntKube's way to the machines themselves (the Talos API) does
   not run out: its credentials are made anew from the cluster's secrets for every operation.
 
+- **Machines that have run for almost a year without a restart are pointed out.** The certificate
+  a machine's kubelet answers with lasts a year, and Talos has a new one made only when the
+  machine starts again. Once a day EntKube reads the day off every machine. The Machines panel
+  shows it per machine ("Restart before"), and when thirty days are left the advisor names the
+  machines to restart. EntKube restarts nothing itself, and it has no button for it yet: the
+  operator reboots the machine. A machine somebody was told about is looked at every hour, so the
+  warning goes away soon after the restart. See "What the kubelet's yearly restart on Talos is
+  about" for why this is a warning and not an alarm.
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
-`SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`),
+`SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
+`TalosKubeletCertificateWatch`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -198,10 +208,9 @@ dates), `MachineShell` (SSH), `BareMetalClusters`.
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years. For Talos: its documentation says the kubelet must
-be restarted at least once a year for its certificates to be renewed. EntKube does not watch for
-that. What it is about, and why missing it did no harm here, is in "What the kubelet's yearly
-restart on Talos is about".
+certificate authorities, which last ten years. For Talos: a way to restart a machine from EntKube.
+The advisor asks for a restart once a year (see "What the kubelet's yearly restart on Talos is
+about") and the operator has to do it with their own tools.
 
 ## Why Talos first
 
@@ -480,6 +489,25 @@ server notices. Something that talks to a kubelet directly and checks its certif
 refused, but it would be refused from the first day too: the certificate is signed by a
 certificate authority the machine makes up for itself.
 
+What EntKube does about it: it watches and tells, and restarts nothing
+(`TalosKubeletCertificateWatch`). The day is read off each machine with `talosctl read` of the
+certificate file; the key beside it is never read. Through `TalosKubeletCertificateLiveTests`, on a
+control plane and a worker:
+
+| Step | What happened |
+| --- | --- |
+| The watch on the day the cluster was built | Wrote a day a year off on each machine; nobody was to be told |
+| The same days, asked about 340 days later | Both machines were named for a restart |
+| The worker started again | Five seconds later EntKube held a later day for it |
+| The control plane, left running | Kept the day it had |
+
+The test passed on its first run, in a little over two minutes. It cannot show the advisor going
+quiet after a restart: a certificate made today runs out only minutes after the one it replaces.
+That the warning follows the stored day is decided in unit tests.
+
+Because nothing was seen to stop, the advisor's finding is a warning and stays one after the day
+has passed, and its text says what was and was not seen to break.
+
 Not looked at: a machine installed to disk and really rebooted, a cluster where the kubelet is
 set to ask the cluster for its serving certificate (`serverTLSBootstrap`; then it is a different
 certificate, renewed by the kubelet), and whether Talos renews the API server's own certificates
@@ -664,6 +692,12 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   panel were not looked at. A cluster whose kubeconfig an operator replaced with one that carries
   no certificate is left alone by the schedule, but the advisor still goes by the cluster's age
   for it and will warn a year after it was made.
+- The watch over the kubelet's certificate, beyond the table in "What the kubelet's yearly restart
+  on Talos is about": machines installed to disk and really rebooted (the test restarted a
+  container), a machine that stays silent for days (decided in unit tests only), a cluster with
+  many machines (they are read one after the other, up to thirty seconds for each that does not
+  answer), and the hourly timer itself. The advisor finding as the advisor lists it, and the
+  column in the Machines panel, were not looked at.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

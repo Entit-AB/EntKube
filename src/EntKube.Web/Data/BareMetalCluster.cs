@@ -243,5 +243,16 @@ public class BareMetalMachine
 
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>
+    /// When the certificate this machine's kubelet answers with runs out, as EntKube last read
+    /// it off the machine. Only kept for Talos machines: there the kubelet makes it for itself
+    /// when it starts, it lasts a year, and only a restart of the machine brings a new one.
+    /// Null until EntKube has managed to look.
+    /// </summary>
+    public DateTime? KubeletCertificateExpiresAt { get; set; }
+
+    /// <summary>When EntKube last read that day off the machine.</summary>
+    public DateTime? KubeletCertificateCheckedAt { get; set; }
+
     public BareMetalCluster BareMetalCluster { get; set; } = null!;
 }

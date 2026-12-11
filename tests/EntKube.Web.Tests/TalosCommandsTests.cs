@@ -26,6 +26,18 @@ public class TalosCommandsTests
         """;
 
     [Fact]
+    public void ReadKubeletCertificate_AsksTheMachineItselfForTheCertificateAndNotTheKey()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.ReadKubeletCertificate("/work/talosconfig", "10.0.0.31");
+
+        // Assert
+        arguments.Should().Equal(
+            "--talosconfig", "/work/talosconfig", "--endpoints", "10.0.0.31", "--nodes", "10.0.0.31",
+            "read", "/var/lib/kubelet/pki/kubelet.crt");
+    }
+
+    [Fact]
     public void ParseEtcdMembers_ReadsEveryMemberWithTheAddressOfItsOwnMachine()
     {
         // Act
