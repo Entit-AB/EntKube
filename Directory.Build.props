@@ -28,8 +28,11 @@
     CVE-2026-84008 (GHSA-846f-f764-76mx, high): System.Security.Cryptography.Pkcs 10.0.0 has a
     denial-of-service vulnerability, fixed in 10.0.13. It arrives transitively through
     MailKit -> MimeKit, so it is pinned for the projects that pull MailKit.
+
+    The pin follows the ASP.NET Core packages (10.0.16 since 2026-12-12): they ask for the same
+    package at their own version, and a pin below that is a downgrade, which fails the restore.
   -->
   <ItemGroup>
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" Condition="'$(UsesMailKit)' == 'true'" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" Condition="'$(UsesMailKit)' == 'true'" />
   </ItemGroup>
 </Project>
