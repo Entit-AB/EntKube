@@ -230,24 +230,25 @@ public class BareMetalClusters(
             : await talos.RenewKubeconfigAsync(tenantId, clusterId, DateTime.UtcNow, ct);
 
     /// <summary>
-    /// Restart one machine of a cluster and stay until it is back. Built for Talos, where a
-    /// restart is also what renews the kubelet's certificate. A kubeadm machine is a server
-    /// with a shell; EntKube leaves restarting it to the people who look after the server.
+    /// Restart one machine of a cluster and stay until it is back. Both kinds of machine
+    /// follow the same steps; a Talos machine is told over its API and a kubeadm machine over
+    /// SSH. On Talos a restart is also what renews the kubelet's certificate.
     /// </summary>
     public async Task<BareMetalOutcome> RestartMachineAsync(
         Guid tenantId, Guid clusterId, Guid machineId, bool withoutMovingWork = false, CancellationToken ct = default) =>
         await RunsKubeadmAsync(tenantId, clusterId, ct)
-            ? BareMetalOutcome.Refused("Restarting a machine from EntKube is built only for Talos clusters. Restart this server with your own tools; the cluster's rules about one control plane at a time still apply.")
+            ? await kubeadm.RestartMachineAsync(tenantId, clusterId, machineId, withoutMovingWork, ct)
             : await talos.RestartMachineAsync(tenantId, clusterId, machineId, DateTime.UtcNow, withoutMovingWork, ct: ct);
 
     /// <summary>
-    /// Restart every machine of a cluster, one at a time, in the background. Talos only, for
-    /// the same reason as restarting one machine.
+    /// Restart every machine of a cluster, one at a time, in the background. Talos only so
+    /// far: the line and what works through it were built for the yearly restart of Talos
+    /// machines. A kubeadm cluster's machines are restarted one by one, each by its own button.
     /// </summary>
     public async Task<BareMetalOutcome> RestartAllMachinesAsync(
         Guid tenantId, Guid clusterId, bool withoutMovingWork, CancellationToken ct = default) =>
         await RunsKubeadmAsync(tenantId, clusterId, ct)
-            ? BareMetalOutcome.Refused("Restarting machines from EntKube is built only for Talos clusters. Restart these servers with your own tools, one control plane at a time.")
+            ? BareMetalOutcome.Refused("Restarting all machines with one button is built only for Talos clusters. Restart this cluster's machines one at a time, each by its own button.")
             : await talos.RestartAllAsync(tenantId, clusterId, withoutMovingWork, DateTime.UtcNow, ct);
 
     /// <summary>Stop a restart of all machines that is under way. What was not yet restarted is left alone.</summary>

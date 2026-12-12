@@ -130,7 +130,7 @@ public sealed partial class BareMetalSharedApiAddressLiveTests(ITestOutputHelper
         KubeadmClusterService kubeadm = new KubeadmClusterService(
             testDb.Factory, vault, shell, store,
             (tenant, cluster, ct) => InstallPodNetworkAsync(lifecycle, tenant, cluster),
-            NullLogger<KubeadmClusterService>.Instance);
+            NodeWork.StaysWhereItIs, NodeWork.NothingToReopen, NullLogger<KubeadmClusterService>.Instance);
 
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, vault, TalosProcess.RunAsync, store,

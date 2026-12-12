@@ -757,4 +757,158 @@ public class KubeadmScriptsTests
         renewal.WasReady.Should().Be(wasReady);
         renewal.IsReady.Should().Be(isReady);
     }
+
+    // ──────── Restarting a machine ────────
+
+    [Fact]
+    public void LookAtStart_AsksWhichStartThisIs_AndWhetherTheKubeletRuns()
+    {
+        // Every start of a Linux machine has an id of its own. A machine that was told to
+        // restart goes on answering for some seconds, so "it answers" is not "it is back":
+        // another id is.
+
+        // Act
+        string script = KubeadmScripts.LookAtStart("10.8.0.21", controlPlane: false);
+
+        // Assert
+        script.Should().StartWith("# entkube: look-at-start\n");
+        script.Should().Contain("/proc/sys/kernel/random/boot_id");
+        script.Should().Contain("systemctl is-active --quiet kubelet");
+        script.Should().NotContain("/readyz", "a worker has no API server to ask");
+    }
+
+    [Fact]
+    public void LookAtStart_OfAControlPlane_AlsoAsksThisMachinesOwnApiServer()
+    {
+        // Act
+        string script = KubeadmScripts.LookAtStart("10.8.0.12", controlPlane: true);
+
+        // Assert — this machine itself, not the cluster's API address, behind which another
+        // control plane would answer for it.
+        script.Should().Contain("--server \"https://10.8.0.12:6443\"");
+        script.Should().Contain("/readyz");
+    }
+
+    [Fact]
+    public void LookAtStart_RefusesAnAddressItCannotPutInAScript()
+    {
+        // Act
+        Action act = () => KubeadmScripts.LookAtStart("10.8.0.12; reboot", controlPlane: true);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void ReadStart_OfAWorkerThatIsUp_GivesItsStartAndSaysItRuns()
+    {
+        // Act
+        KubeadmStart start = KubeadmScripts.ReadStart("start=0b0a3c0e-7a55-4e0b-9d6e-2f1c33a1b9aa\nkubelet=yes\n");
+
+        // Assert
+        start.Id.Should().Be("0b0a3c0e-7a55-4e0b-9d6e-2f1c33a1b9aa");
+        start.KubeletRuns.Should().BeTrue();
+        start.ApiAnswers.Should().BeNull("nobody asked a worker about an API server");
+        start.IsUp(controlPlane: false).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("start=abc\nkubelet=yes\napi=yes\n", true)]
+    [InlineData("start=abc\nkubelet=yes\napi=no\n", false)]
+    [InlineData("start=abc\nkubelet=no\napi=yes\n", false)]
+    [InlineData("start=abc\nkubelet=yes\n", false)]
+    [InlineData("start=abc\n", false)]
+    [InlineData("kubelet=yes\napi=yes\n", false)]
+    [InlineData("", false)]
+    public void ReadStart_OfAControlPlane_IsUpOnlyWhenItSaidAPlainYesToEverything(string answer, bool up)
+    {
+        // An answer that was cut short reads as a machine that is not up yet.
+
+        // Act
+        KubeadmStart start = KubeadmScripts.ReadStart(answer);
+
+        // Assert
+        start.IsUp(controlPlane: true).Should().Be(up);
+    }
+
+    [Theory]
+    [InlineData("start=abc\nkubelet=yes\n", true)]
+    [InlineData("start=abc\nkubelet=no\n", false)]
+    [InlineData("start=abc\n", false)]
+    [InlineData("kubelet=yes\n", false)]
+    [InlineData("", false)]
+    public void ReadStart_OfAWorker_IsUpOnlyWhenItGaveItsStartAndSaidItsKubeletRuns(string answer, bool up)
+    {
+        // A worker is not asked about an API server. What it does have to say, it has to
+        // say: a kubelet nobody mentioned is not a kubelet that runs.
+
+        // Act
+        KubeadmStart start = KubeadmScripts.ReadStart(answer);
+
+        // Assert
+        start.IsUp(controlPlane: false).Should().Be(up);
+    }
+
+    [Fact]
+    public void Restart_HandsTheOrderToTheMachineItself_SoTheAnswerStillReachesUs()
+    {
+        // A machine that restarts in the middle of our connection would look like a machine
+        // that could not be reached. The order is left with the machine's own service manager,
+        // to carry out a few seconds later, and the script says that it was taken.
+
+        // Act
+        string script = KubeadmScripts.Restart();
+
+        // Assert
+        script.Should().StartWith("# entkube: restart\n");
+        script.Should().Contain("systemd-run");
+        script.Should().Contain("systemctl reboot");
+        Where(script, "systemctl reboot").Should().BeLessThan(Where(script, "ordered=yes"));
+        script.Should().NotContain("reboot -f", "the machine is to shut down in order, not be cut off");
+    }
+
+    [Theory]
+    [InlineData("ordered=yes\n", true)]
+    [InlineData("Running timer as unit: run-r1.timer\nordered=yes\n", true)]
+    [InlineData("", false)]
+    [InlineData("ordered=no\n", false)]
+    public void TookTheOrder_OnlyWhenTheMachineSaidSo(string answer, bool took)
+    {
+        KubeadmScripts.TookTheOrder(answer).Should().Be(took);
+    }
+
+    [Fact]
+    public void NodeIsReady_AsksKubernetesAboutThatNode_AfterWaitingForTheApi()
+    {
+        // Act
+        string script = KubeadmScripts.NodeIsReady("ek-k2");
+
+        // Assert
+        script.Should().StartWith("# entkube: node-is-ready\n");
+        script.Should().Contain("kubectl get node ek-k2");
+        Where(script, "kubectl get --raw /readyz").Should().BeLessThan(Where(script, "kubectl get node"));
+    }
+
+    [Theory]
+    [InlineData("ready=True\n", true)]
+    [InlineData("ready=False\n", false)]
+    [InlineData("ready=Unknown\n", false)]
+    [InlineData("ready=\n", false)]
+    [InlineData("", false)]
+    public void ReadNodeIsReady_OnlyWhenKubernetesSaysTrue(string answer, bool ready)
+    {
+        KubeadmScripts.ReadNodeIsReady(answer).Should().Be(ready);
+    }
+
+    [Theory]
+    [InlineData("ek-k2; reboot")]
+    [InlineData("EK_K2")]
+    public void NodeIsReady_RefusesANodeNameItCannotPutInAScript(string node)
+    {
+        // Act
+        Action act = () => KubeadmScripts.NodeIsReady(node);
+
+        // Assert
+        act.Should().Throw<ArgumentException>();
+    }
 }
