@@ -1370,6 +1370,16 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
+                    b.Property<string>("RestartAllNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime?>("RestartAllStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("RestartAllWithoutMovingWork")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("ServiceAddresses")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -1442,6 +1452,9 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.Property<string>("NodeName")
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
+
+                    b.Property<DateTime?>("RestartQueuedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Role")
                         .IsRequired()

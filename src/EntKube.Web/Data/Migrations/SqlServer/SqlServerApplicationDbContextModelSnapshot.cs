@@ -1371,6 +1371,16 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(4000)
                         .HasColumnType("nvarchar(4000)");
 
+                    b.Property<string>("RestartAllNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<DateTime?>("RestartAllStartedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("RestartAllWithoutMovingWork")
+                        .HasColumnType("bit");
+
                     b.Property<string>("ServiceAddresses")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
@@ -1443,6 +1453,9 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Property<string>("NodeName")
                         .HasMaxLength(253)
                         .HasColumnType("nvarchar(253)");
+
+                    b.Property<DateTime?>("RestartQueuedAt")
+                        .HasColumnType("datetime2");
 
                     b.Property<string>("Role")
                         .IsRequired()

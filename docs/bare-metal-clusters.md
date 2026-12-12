@@ -105,9 +105,23 @@ Phase 1, for Talos:
   somebody had already closed is emptied and left closed. A cluster of one machine has nowhere
   to move anything, so nothing is moved there. See "What moving the work before a restart showed".
 
+- **All machines of a Talos cluster can be restarted with one button, one at a time.** "Restart
+  all machines" on the Machines panel puts every settled machine in line and returns at once. A
+  background task then takes one machine at a time, workers first and control planes last, each
+  by address, and restarts it exactly as the button for one machine does: the same rules for a
+  control plane, the same moving of work (or not, as chosen when asking), the same waiting until
+  the machine is back. The next machine is not touched before that. **The first machine that
+  cannot be restarted ends the run**: the machines after it are left alone, and the panel says
+  where it stopped, why, and which machines were not restarted. It goes on when the page is
+  closed and when EntKube is restarted, because the line is kept in the database. While another
+  change to the cluster's machines is going on, the run waits; it does not end. A machine an
+  operator restarts by its own button meanwhile leaves the line. "Stop" ends a run after the
+  machine that is restarting right now. Machines that join during a run are not added to it.
+  See "What restarting all machines showed".
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
-`TalosKubeletCertificateWatch`),
+`TalosKubeletCertificateWatch`, `TalosRollingRestart`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -236,8 +250,8 @@ dates), `MachineShell` (SSH), `BareMetalClusters`.
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years. For both: restarting every machine in turn with one
-click, and for kubeadm a restart from EntKube at all.
+certificate authorities, which last ten years, and a restart from EntKube, of one machine or of
+all.
 
 ## Why Talos first
 
@@ -613,6 +627,24 @@ pod is moved, whether its volume follows is the storage's business), a node with
 a cluster too full to take the moved work (the pods then wait, and come back when the node is
 opened), and a control plane with ordinary work on it.
 
+## What restarting all machines showed
+
+On the same kind of virtual machines, three control planes and a worker, through
+`TalosRollingRestartLiveTests`, with the application's own way to Kubernetes for moving the work.
+The test calls the background task's pass itself, again and again, the way the timer does.
+
+| Step | What happened |
+| --- | --- |
+| All four asked to restart, with the work moved first | Done in 3 minutes 15 seconds. The order was the worker, then the three control planes by address. Every machine had started anew and had a later last day on its kubelet's certificate; etcd had three healthy voting members at the end |
+| The third control plane switched off, then all asked again, this time without moving the work | The worker was restarted. The run then stopped at the first control plane after 42 seconds in all: restarting it "would leave 1 of 3 control planes answering". The note named the three control planes as not restarted, and none of them had started anew |
+
+The test passed on its first run, in ten and a half minutes including building the cluster.
+
+One thing follows from the second step and is meant: the machine that is down stays in the line
+with the others. The run never reaches it, because the control plane before it is refused first.
+Had the machine that was off been a worker, the run would have stopped at that worker, before any
+control plane.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -808,6 +840,19 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   and not seconds, and a machine with workloads that keep state on its disks. The checkbox for
   moving the work first was not looked at on the page either. During a restart
   the browser waits on the page; closing the page was not tried.
+- Restarting all machines, beyond the table in "What restarting all machines showed": the timer
+  itself (the test called its pass directly), the box on the Machines panel with its progress and
+  its Stop button (the page was not opened), EntKube restarted in the middle of a run, and two
+  copies of EntKube working on the same run (the mark that lets only one of them change a cluster
+  is the same one as before, and a machine taken by one copy is skipped by the other in unit
+  tests only). The machines carried no workloads of their own, and the test did not look at
+  whether each node was open to work again afterwards (the test for one machine did). If EntKube itself goes down between giving a machine the order and seeing it back,
+  that machine is still in line and is restarted a second time when the run picks up. A cluster
+  of one or two control planes loses its API for the minutes each of them restarts, in a run as
+  with the single button; the question before the run says so only in general words. A big
+  cluster was not tried: the machines are taken strictly one after the other, so fifty machines
+  take fifty times one machine, and five minutes more for each whose work cannot be moved before
+  the run stops there.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

@@ -80,6 +80,15 @@ public sealed record BareMetalOutcome(bool Succeeded, string Message, Guid? Clus
     public static BareMetalOutcome Refused(string why, Guid? clusterId = null) => new BareMetalOutcome(false, why, clusterId);
 
     public static BareMetalOutcome Done(string what, Guid? clusterId = null) => new BareMetalOutcome(true, what, clusterId);
+
+    /// <summary>
+    /// True when the answer is "not now" and nothing was attempted: somebody else is busy
+    /// with the cluster, or the thing asked for has already been done by another. Whoever
+    /// works through a list can look again later instead of treating it as a failure.
+    /// </summary>
+    public bool NothingWasTried { get; init; }
+
+    public static BareMetalOutcome NotNow(string why, Guid? clusterId = null) => new BareMetalOutcome(false, why, clusterId) { NothingWasTried = true };
 }
 
 /// <summary>What EntKube can see of a cluster's control plane right now.</summary>
@@ -572,7 +581,8 @@ public class TalosClusterService(
     /// sure nothing else is changing meanwhile, and to stay until it has seen the machine back.
     /// </summary>
     public async Task<BareMetalOutcome> RestartMachineAsync(
-        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, bool withoutMovingWork = false, CancellationToken ct = default)
+        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, bool withoutMovingWork = false, bool onlyInItsTurn = false,
+        CancellationToken ct = default)
     {
         BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
         BareMetalMachine? machine = cluster?.Machines.FirstOrDefault(m => m.Id == machineId);
@@ -608,7 +618,12 @@ public class TalosClusterService(
 
                     if (!decision.Allowed)
                     {
-                        return BareMetalOutcome.Refused(decision.Reason);
+                        // "Somebody else is busy with this cluster" is no verdict on the
+                        // restart itself, and is said in a way a list-worker can tell apart.
+
+                        return cluster.HasChangeRunning(DateTime.UtcNow)
+                            ? BareMetalOutcome.NotNow(decision.Reason, clusterId)
+                            : BareMetalOutcome.Refused(decision.Reason);
                     }
                 }
 
@@ -621,11 +636,21 @@ public class TalosClusterService(
 
             if (cluster.HasChangeRunning(DateTime.UtcNow) || !await TryClaimChangeAsync(cluster.Id, $"restarting {machine.Address}", ct))
             {
-                return BareMetalOutcome.Refused(OneAtATime);
+                return BareMetalOutcome.NotNow(OneAtATime, clusterId);
             }
 
             try
             {
+                // A restart of all machines works through a line, and more than one copy of
+                // EntKube may be working through it. Now that the cluster is ours, we look
+                // once more: if another copy has restarted this machine since, it is not
+                // restarted a second time.
+
+                if (onlyInItsTurn && !await records.IsQueuedForRestartAsync(machine.Id, ct))
+                {
+                    return BareMetalOutcome.NotNow($"{machine.Address} is no longer waiting for a restart.", clusterId);
+                }
+
                 // Before the order is given we note which start this is. That is how we
                 // later tell "it is back" from "it has not gone down yet": a machine told
                 // to restart keeps answering for some seconds while it winds down.
@@ -671,6 +696,15 @@ public class TalosClusterService(
 
                 BareMetalOutcome outcome = await RestartAndStayAsync(cluster, machine, files.TalosConfig, before.Output.Trim(), now, ct);
 
+                if (outcome.Succeeded)
+                {
+                    // If the machine stood in line for a restart of all machines, it has had
+                    // its turn, whoever gave it. This is written down while the cluster is
+                    // still ours, so that nobody can take the same machine in between.
+
+                    await records.UnqueueRestartAsync(machine.Id, ct);
+                }
+
                 // However the restart went, a node we closed is opened again: a machine that
                 // comes back later, by itself or by hand, should take work without anybody
                 // having to remember that it was closed.
@@ -684,6 +718,74 @@ public class TalosClusterService(
                 await ReleaseChangeAsync(cluster.Id, ct);
             }
         }, ct);
+    }
+
+    // ──────── Restarting every machine, one at a time ────────
+
+    /// <summary>
+    /// An operator wants every machine of the cluster restarted, for instance because the
+    /// advisor named them all. Nothing is restarted here: every settled machine is put in
+    /// line, and <see cref="TalosRollingRestart"/> works through the line in the background,
+    /// one machine at a time, so that it goes on when the page is closed.
+    /// </summary>
+    public async Task<BareMetalOutcome> RestartAllAsync(
+        Guid tenantId, Guid clusterId, bool withoutMovingWork, DateTime now, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null || cluster.Base != BareMetalBase.Talos)
+        {
+            return BareMetalOutcome.Refused("Bare-metal cluster not found.");
+        }
+
+        if (!cluster.Machines.Any(m => m.State == BareMetalMachineState.Member))
+        {
+            return BareMetalOutcome.Refused("This cluster has no settled machines to restart.", clusterId);
+        }
+
+        int? inLine = await records.QueueRestartOfAllAsync(cluster.Id, withoutMovingWork, now, ct);
+
+        if (inLine is null)
+        {
+            return BareMetalOutcome.Refused("This cluster's machines are already being restarted one at a time. Let that finish, or stop it first.", clusterId);
+        }
+
+        return BareMetalOutcome.Done(
+            $"{inLine} machine{(inLine == 1 ? "" : "s")} will be restarted one at a time, workers first and control planes last. It goes on in the background and stops at the first machine that cannot be restarted; this panel shows how far it has come.", clusterId);
+    }
+
+    /// <summary>
+    /// An operator stops the restart of all machines. The machines that still waited are
+    /// left alone. A machine that is being restarted at this moment finishes its restart.
+    /// </summary>
+    public async Task<BareMetalOutcome> StopRestartingAllAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null)
+        {
+            return BareMetalOutcome.Refused("Bare-metal cluster not found.");
+        }
+
+        string note = $"Stopped by an operator.{TalosRollingRestart.NotRestarted(cluster)}";
+
+        return await records.EndRestartOfAllAsync(cluster.Id, note, ct)
+            ? BareMetalOutcome.Done($"The restart of all machines was stopped.{TalosRollingRestart.NotRestarted(cluster)} A machine that is restarting right now finishes its restart.", clusterId)
+            : BareMetalOutcome.Refused("This cluster's machines are not being restarted one at a time right now.", clusterId);
+    }
+
+    /// <summary>
+    /// The restart of all machines is over, because every machine has had its turn or
+    /// because one could not be restarted. The note is what the operator will read.
+    /// </summary>
+    public async Task EndRestartOfAllAsync(Guid tenantId, Guid clusterId, string note, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is not null)
+        {
+            await records.EndRestartOfAllAsync(cluster.Id, note, ct);
+        }
     }
 
     /// <summary>
