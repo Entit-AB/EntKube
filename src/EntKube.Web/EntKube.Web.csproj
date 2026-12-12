@@ -31,9 +31,9 @@
     <PackageReference Include="LibGit2Sharp" Version="0.30.0" />
     <PackageReference Include="MailKit" Version="4.17.0" />
     <PackageReference Include="Markdig" Version="1.4.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.13" />
-    <PackageReference Include="Microsoft.AspNetCore.DataProtection.StackExchangeRedis" Version="10.0.13" />
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.13" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection.StackExchangeRedis" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.8">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
@@ -60,10 +60,26 @@
       in WarningsAsErrors, and it started firing on 2026-11-03 — the day the advisory's
       affected range was updated, not the day anything here changed. A fresh restore of
       main could not complete from then until this bump.
+
+      ⚠️ 10.0.16 since 2026-12-12, with every other Microsoft.AspNetCore package here, in
+      EntKube.Web.Client and in the test project, because of CVE-2026-136568
+      (GHSA-rqwp-67g9-2w53, high): a denial of service in ASP.NET Core. It reached this
+      solution as Microsoft.Extensions.Validation 10.0.13, which those packages bring.
+      Fixed in 10.0.16; every 10.0.x before it is in range. The advisory was published on
+      2026-12-10, and the image could not be built from that day until this bump.
     -->
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="10.0.14" />
-    <PackageReference Include="Microsoft.AspNetCore.Diagnostics.EntityFrameworkCore" Version="10.0.13" />
-    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.13" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="10.0.16" />
+    <!--
+      CVE-2026-128145 (GHSA-jhxf-6qff-p2jg, high): a denial of service in .NET, fixed in
+      10.0.16. Microsoft.Bcl.Cryptography 10.0.2 arrives transitively, only in this project:
+      through Microsoft.AspNetCore.Authentication.OpenIdConnect (Microsoft.IdentityModel.Tokens)
+      and through Microsoft.EntityFrameworkCore.SqlServer (Microsoft.Data.SqlClient). Neither
+      has a release that asks for a fixed version, so it is pinned here. Drop the pin when
+      they do.
+    -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.Diagnostics.EntityFrameworkCore" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.1" />
   </ItemGroup>
