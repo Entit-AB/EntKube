@@ -117,11 +117,13 @@ Phase 1, for Talos:
   change to the cluster's machines is going on, the run waits; it does not end. A machine an
   operator restarts by its own button meanwhile leaves the line. "Stop" ends a run after the
   machine that is restarting right now. Machines that join during a run are not added to it.
-  See "What restarting all machines showed".
+  A run that fails outright at a machine, for instance because the cluster's keys are gone from
+  the vault, ends there too, with the failure as its reason. The same line and the same
+  background task serve kubeadm clusters. See "What restarting all machines showed".
 
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
-`TalosKubeletCertificateWatch`, `TalosRollingRestart`),
+`TalosKubeletCertificateWatch`, `RollingRestart`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -251,19 +253,27 @@ For machines that keep their operating system: Ubuntu 22.04 or 24.04, Debian 12 
   (`/proc/sys/kernel/random/boot_id`), its kubelet running, for a control plane its own API
   server and its seat in etcd answering, and its node ready in Kubernetes. Then the node is
   opened again. See "What restarting a kubeadm machine showed".
+- **All machines can be restarted with one button, one at a time**, as on Talos and through the
+  same line and the same background task (`RollingRestart`): workers first, then control planes,
+  each by address, each restarted exactly as its own button does it over SSH. The first machine
+  that cannot be restarted ends the run, a run waits while something else is changing the
+  cluster's machines, and "Stop" ends it after the machine that is restarting right now. The
+  usual reason on a general-purpose Linux is a new kernel waiting on every machine. EntKube does
+  not look at whether a machine asks for a restart: the operator decides.
+  See "What restarting all machines of a kubeadm cluster showed".
 - **Scripts travel on the SSH connection's input**, never on a command line, wrapped in one shell
   function whose own input is closed. Every value written into one is checked first.
 
 Code: `KubeadmScripts` (the scripts, as text, and the reading of their answers),
 `KubeadmClusterService`, `KubeadmCertificateSchedule` (with `CertificateWatch`, the rules about
-dates), `MachineShell` (SSH), `BareMetalClusters`. Moving the work before a restart goes through
-the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
+dates), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving the work before a
+restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
 one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
-SSH keys with a passphrase, reporting operating-system patches and drift, and replacing the three
-certificate authorities, which last ten years, and restarting all machines with one button
-(each machine has its own).
+SSH keys with a passphrase, reporting operating-system patches and drift (so EntKube does not
+know which machines wait for a restart), and replacing the three certificate authorities, which
+last ten years.
 
 ## Why Talos first
 
@@ -686,6 +696,31 @@ cannot end its pods in an orderly way, so asking Kubernetes to move them first w
 five minutes and then refuse. That path was not run here; the refusal itself and its hint were
 run for Talos, through the same code.
 
+
+## What restarting all machines of a kubeadm cluster showed
+
+On the same kind of virtual machines, Ubuntu 24.04 with Kubernetes 1.37.3, three control planes
+that share the API address and a worker, through `KubeadmRollingRestartLiveTests`: real SSH,
+machines that really go down and come up, and the application's own way to Kubernetes for moving
+the work. The test calls the background task's pass itself, again and again, the way the timer
+does, and after each pass asks every machine which start it is on. During the first run the
+cluster's shared address was asked for its nodes once a second.
+
+| Step | What happened |
+| --- | --- |
+| All four asked to restart, with the work moved first | Asking restarted nothing. Then done in 7 minutes 23 seconds. Each pass restarted one machine, in the order worker, then the three control planes by address. Every machine had started anew; etcd had three healthy voting members, and all four nodes were ready and open to new work at the end |
+| The cluster's address during that run | Answered 376 of 383 questions. The longest silence was 17 seconds |
+| The last control plane's kubelet and etcd stopped by hand, then all asked again, this time without moving the work | The worker was restarted. The run then stopped at the first control plane after one minute in all: restarting it "would leave 1 of 3 control planes answering". The note named the three control planes as not restarted, none of them had started anew, and nobody was left in line |
+| The control plane that was down, restarted by its own button afterwards | Back and running: the restart was the repair, as in the test for one machine |
+
+The test passed on its first run, in twenty-one and a half minutes, nine of them building the
+cluster.
+
+The silence is longer than when one control plane was restarted by its button (4 seconds, see
+above), and that is worth knowing before pressing the button on a cluster people are using: in a
+run the three control planes go down one after the other, and each time the shared address has to
+move if that machine held it. Seventeen seconds is the longest of those moments, not their sum.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -906,6 +941,15 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   service behind it was run, the page was not opened. During a restart the browser waits on the
   page, for minutes here; closing the page was not tried. Real hardware takes minutes of firmware
   more.
+- Restarting all machines of a kubeadm cluster, beyond the table in "What restarting all machines
+  of a kubeadm cluster showed": everything listed above for the Talos run and for one kubeadm
+  machine applies here too (the timer itself, the box on the Machines panel, EntKube restarted in
+  the middle of a run, two copies of EntKube on one run, other distributions, one control plane,
+  real hardware). That the box is now shown for a kubeadm cluster was not looked at in a browser.
+  Which control plane held the shared address when it went down was not written down, so the
+  seventeen seconds cannot be laid at one cause. A run that fails outright at a machine (keys gone
+  from the vault) ends with the reason in unit tests only. A machine that needs no restart is
+  restarted like the others: EntKube does not read `/var/run/reboot-required`.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

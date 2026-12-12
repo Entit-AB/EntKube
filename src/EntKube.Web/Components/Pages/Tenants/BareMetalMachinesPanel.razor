@@ -217,65 +217,65 @@
                 }
             </div>
 
-            @* Every Talos machine needs a restart once a year. This restarts them all, one at a
-               time, in the background: the panel only asks for it and shows how far it has come. *@
-            @if (cluster.Base == BareMetalBase.Talos)
-            {
+            @* Every Talos machine needs a restart once a year, and a general-purpose Linux needs
+               one when a new kernel is waiting. This restarts all machines, one at a time, in
+               the background: the panel only asks for it and shows how far it has come. *@
+            @{
                 int waiting = cluster.Machines.Count(m => m.RestartQueuedAt is not null);
+            }
 
-                <div class="border rounded p-3 mb-3">
-                    <div class="d-flex align-items-center flex-wrap gap-2">
-                        <div class="fw-semibold me-auto">Restart all machines</div>
-
-                        @if (cluster.RestartAllStartedAt is not null)
-                        {
-                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="LookAgain">
-                                <i class="bi bi-arrow-repeat me-1"></i>Look again
-                            </button>
-
-                            @if (CanManage)
-                            {
-                                <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="StopRestartingAll">Stop</button>
-                            }
-                        }
-                        else if (CanManage && confirmRestartAll)
-                        {
-                            <span class="form-check form-check-inline small me-2">
-                                <input class="form-check-input" type="checkbox" id="bm-restart-all-move" @bind="moveWorkFirst" disabled="@busy" />
-                                <label class="form-check-label" for="bm-restart-all-move">Move what runs on each machine to other machines first</label>
-                            </span>
-                            <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="RestartAllMachines">Yes, restart them all</button>
-                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRestartAll = false">Cancel</button>
-                        }
-                        else if (CanManage)
-                        {
-                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="AskAboutRestartingAll">Restart all, one at a time…</button>
-                        }
-                    </div>
+            <div class="border rounded p-3 mb-3">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <div class="fw-semibold me-auto">Restart all machines</div>
 
                     @if (cluster.RestartAllStartedAt is not null)
                     {
-                        <div class="small mt-2">
-                            <span class="spinner-border spinner-border-sm me-1"></span>
-                            Restarting the machines one at a time since @cluster.RestartAllStartedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC.
-                            @waiting still @(waiting == 1 ? "waits" : "wait") for @(waiting == 1 ? "its" : "their") turn.
-                            This goes on in the background; you can close the page.
-                        </div>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="LookAgain">
+                            <i class="bi bi-arrow-repeat me-1"></i>Look again
+                        </button>
+
+                        @if (CanManage)
+                        {
+                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="StopRestartingAll">Stop</button>
+                        }
                     }
-                    else if (confirmRestartAll)
+                    else if (CanManage && confirmRestartAll)
                     {
-                        <div class="small text-muted mt-2">
-                            Every machine is restarted, one at a time: workers first, then control planes. EntKube waits for each to be
-                            back before it takes the next, and stops at the first machine that cannot be restarted. It goes on in the
-                            background and can take from minutes to hours, depending on the machines and on how much there is to move.
-                        </div>
+                        <span class="form-check form-check-inline small me-2">
+                            <input class="form-check-input" type="checkbox" id="bm-restart-all-move" @bind="moveWorkFirst" disabled="@busy" />
+                            <label class="form-check-label" for="bm-restart-all-move">Move what runs on each machine to other machines first</label>
+                        </span>
+                        <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="RestartAllMachines">Yes, restart them all</button>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRestartAll = false">Cancel</button>
                     }
-                    else if (cluster.RestartAllNote is not null)
+                    else if (CanManage)
                     {
-                        <div class="small mt-2 @(cluster.RestartAllNote.StartsWith("Every machine") ? "text-muted" : "text-danger")">Last time: @cluster.RestartAllNote</div>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="AskAboutRestartingAll">Restart all, one at a time…</button>
                     }
                 </div>
-            }
+
+                @if (cluster.RestartAllStartedAt is not null)
+                {
+                    <div class="small mt-2">
+                        <span class="spinner-border spinner-border-sm me-1"></span>
+                        Restarting the machines one at a time since @cluster.RestartAllStartedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC.
+                        @waiting still @(waiting == 1 ? "waits" : "wait") for @(waiting == 1 ? "its" : "their") turn.
+                        This goes on in the background; you can close the page.
+                    </div>
+                }
+                else if (confirmRestartAll)
+                {
+                    <div class="small text-muted mt-2">
+                        Every machine is restarted, one at a time: workers first, then control planes. EntKube waits for each to be
+                        back before it takes the next, and stops at the first machine that cannot be restarted. It goes on in the
+                        background and can take from minutes to hours, depending on the machines and on how much there is to move.
+                    </div>
+                }
+                else if (cluster.RestartAllNote is not null)
+                {
+                    <div class="small mt-2 @(cluster.RestartAllNote.StartsWith("Every machine") ? "text-muted" : "text-danger")">Last time: @cluster.RestartAllNote</div>
+                }
+            </div>
 
             <table class="table table-sm align-middle mb-3">
                 <thead>

@@ -83,7 +83,15 @@ public sealed class TalosRollingRestartLiveTests(ITestOutputHelper output) : IDi
             nodes.ForgetNodeAtAsync, nodes.EmptyNodeAtAsync, nodes.ReopenNodeAtAsync,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
-        TalosRollingRestart rolling = new TalosRollingRestart(testDb.Factory, talos, NullLogger<TalosRollingRestart>.Instance);
+        // The line is worked through by the same class for both kinds of cluster. This rig has
+        // no kubeadm cluster, so the kubeadm service behind it is never asked for anything.
+
+        KubeadmClusterService noKubeadm = new KubeadmClusterService(
+            testDb.Factory, vault, new SilentMachines(), new InMemorySnapshotStore(),
+            (_, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<KubeadmClusterService>.Instance);
+
+        RollingRestart rolling = new RollingRestart(testDb.Factory, talos, noKubeadm, NullLogger<RollingRestart>.Instance);
 
         // ── Three control planes and a worker, installed to their disks.
 
@@ -109,7 +117,7 @@ public sealed class TalosRollingRestartLiveTests(ITestOutputHelper output) : IDi
         // ── All four, with the work moved off each first. The passes are run until the run
         // says it is over; each pass restarts one machine and waits for it.
 
-        BareMetalOutcome asked = await talos.RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, DateTime.UtcNow);
+        BareMetalOutcome asked = await rolling.AskAsync(tenantId, clusterId, withoutMovingWork: false, DateTime.UtcNow);
         output.WriteLine(asked.Message);
         asked.Succeeded.Should().BeTrue(asked.Message);
 
@@ -169,7 +177,7 @@ public sealed class TalosRollingRestartLiveTests(ITestOutputHelper output) : IDi
         // Without moving the work this time: emptying a node needs nothing from the machine
         // that is off, but the run is about where it stops, not about the work.
 
-        (await talos.RestartAllAsync(tenantId, clusterId, withoutMovingWork: true, DateTime.UtcNow)).Succeeded.Should().BeTrue();
+        (await rolling.AskAsync(tenantId, clusterId, withoutMovingWork: true, DateTime.UtcNow)).Succeeded.Should().BeTrue();
         took.Restart();
         await RunUntilOverAsync(rolling, clusterId);
 
@@ -195,7 +203,7 @@ public sealed class TalosRollingRestartLiveTests(ITestOutputHelper output) : IDi
     /// Run pass after pass, as the host does, until the cluster says no restart of all
     /// machines is running any more. Gives up after forty minutes, by a stopwatch.
     /// </summary>
-    private async Task RunUntilOverAsync(TalosRollingRestart rolling, Guid clusterId)
+    private async Task RunUntilOverAsync(RollingRestart rolling, Guid clusterId)
     {
         Stopwatch running = Stopwatch.StartNew();
 

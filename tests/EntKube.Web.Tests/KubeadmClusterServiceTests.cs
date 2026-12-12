@@ -61,6 +61,7 @@ public class KubeadmClusterServiceTests : IDisposable
     private readonly List<(string Address, int RestartsByThen)> nodesReopened = [];
     private NodeEmptied nodeEmptiedAnswer = new NodeEmptied(WasAlreadyClosed: false, Problem: null);
     private string? nodeCannotBeReopened;
+    private Action<string>? onNodeReopened;
 
     private Task<NodeEmptied> EmptyNode(Guid tenant, Guid cluster, string address, CancellationToken ct)
     {
@@ -71,6 +72,7 @@ public class KubeadmClusterServiceTests : IDisposable
     private Task<string?> ReopenNode(Guid tenant, Guid cluster, string address, CancellationToken ct)
     {
         nodesReopened.Add((address, machines.Restarts.Count));
+        onNodeReopened?.Invoke(address);
         return Task.FromResult(nodeCannotBeReopened);
     }
 
@@ -756,7 +758,8 @@ public class KubeadmClusterServiceTests : IDisposable
             store, (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
 
-        BareMetalClusters door = new BareMetalClusters(talos, Build(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(
+            talos, Build(), Essentials(), new RollingRestart(testDb.Factory, talos, Build(), NullLogger<RollingRestart>.Instance));
 
         // Act
         BareMetalOutcome snapshot = await door.TakeSnapshotAsync(tenantId, clusterId);
@@ -881,17 +884,21 @@ public class KubeadmClusterServiceTests : IDisposable
     private BareMetalEssentialsInstaller Essentials() =>
         new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory));
 
-    /// <summary>The door the pages use, with the kubeadm service behind it and a Talos service nobody reaches.</summary>
-    private BareMetalClusters Door()
-    {
-        TalosClusterService talos = new TalosClusterService(
+    /// <summary>The Talos side of the shared door. These tests are about kubeadm clusters, so it is never reached.</summary>
+    private TalosClusterService NoTalos() =>
+        new TalosClusterService(
             testDb.Factory, testDb.CreateVaultService(),
             (_, _, _) => Task.FromResult(new TalosCommandResult(1, "", "not a Talos machine")),
             store, (_, _, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
             NullLogger<TalosClusterService>.Instance, TalosPacing.Immediate);
 
-        return new BareMetalClusters(talos, Build(), Essentials());
-    }
+    /// <summary>What works through a restart of all machines, with the kubeadm service behind it.</summary>
+    private RollingRestart Rolling() =>
+        new RollingRestart(testDb.Factory, NoTalos(), Build(), NullLogger<RollingRestart>.Instance);
+
+    /// <summary>The door the pages use, with the kubeadm service behind it and a Talos service nobody reaches.</summary>
+    private BareMetalClusters Door() =>
+        new BareMetalClusters(NoTalos(), Build(), Essentials(), Rolling());
 
     private async Task<List<string>> QueuedComponents(Guid clusterId)
     {
@@ -1739,6 +1746,331 @@ public class KubeadmClusterServiceTests : IDisposable
         nodesEmptied.Should().BeEmpty("the operator's choice not to move the work is passed on");
     }
 
+    // ──────── Restarting every machine, one at a time ────────
+
+    /// <summary>Three control planes and two workers, 10.0.0.31 and 10.0.0.32, all settled members.</summary>
+    private async Task<Guid> AClusterOfFive()
+    {
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        machines.Fresh("10.0.0.32");
+        BareMetalOutcome added = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.32", BareMetalMachineRole.Worker, fingerprint: null);
+        added.Succeeded.Should().BeTrue(added.Message);
+        machines.Asked.Clear();
+        return clusterId;
+    }
+
+    private async Task<List<string>> StillWaiting(Guid clusterId) =>
+        (await Stored(clusterId)).Machines.Where(m => m.RestartQueuedAt is not null).Select(m => m.Address).Order().ToList();
+
+    private async Task SomebodyElseIsChanging(Guid clusterId)
+    {
+        using ApplicationDbContext db = testDb.CreateContext();
+        BareMetalCluster busy = await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId);
+        busy.ChangeInProgress = "adding control plane 10.0.0.24";
+        busy.ChangeStartedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task RestartAll_OfAKubeadmCluster_PutsEveryMachineInLine_AndTouchesNoneOfThemYet()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfFive();
+
+        // Act — asked the way the page asks: through the door for both kinds of cluster.
+        BareMetalOutcome outcome = await Door().RestartAllMachinesAsync(tenantId, clusterId, withoutMovingWork: false);
+
+        // Assert — the restarting itself is done in the background, one machine at a time.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("5 machines").And.Contain("one at a time");
+        (await StillWaiting(clusterId)).Should().HaveCount(5);
+        (await Stored(clusterId)).RestartAllStartedAt.Should().NotBeNull();
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PassAfterPass_EveryKubeadmMachineIsRestartedOnce_WorkersFirst_AndThenItSaysSo()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+
+        // Act — more passes than machines: the extra ones must find nothing to do.
+        for (int pass = 0; pass < 8; pass++)
+        {
+            await Rolling().RunOnceAsync(TheDayItWasBuilt.AddMinutes(pass));
+        }
+
+        // Assert — each machine over SSH, its work moved before and its node opened after.
+        machines.Restarts.Should().Equal("10.0.0.31", "10.0.0.32", "10.0.0.21", "10.0.0.22", "10.0.0.23");
+        nodesEmptied.Should().Equal(("10.0.0.31", 0), ("10.0.0.32", 1), ("10.0.0.21", 2), ("10.0.0.22", 3), ("10.0.0.23", 4));
+        nodesReopened.Should().Equal(("10.0.0.31", 1), ("10.0.0.32", 2), ("10.0.0.21", 3), ("10.0.0.22", 4), ("10.0.0.23", 5));
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().BeNull("the run is over");
+        stored.RestartAllNote.Should().Contain("Every machine was restarted");
+        stored.ChangeInProgress.Should().BeNull();
+        (await StillWaiting(clusterId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task APass_OverAKubeadmCluster_RestartsOneMachine_AndLeavesTheRestWaiting()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+
+        // Act
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Assert
+        machines.Restarts.Should().Equal("10.0.0.31");
+        (await StillWaiting(clusterId)).Should().Equal("10.0.0.21", "10.0.0.22", "10.0.0.23", "10.0.0.32");
+        (await Stored(clusterId)).RestartAllStartedAt.Should().NotBeNull("four machines are still to come");
+    }
+
+    [Fact]
+    public async Task APass_OverAKubeadmCluster_PassesOnTheChoiceNotToMoveTheWork()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: true, TheDayItWasBuilt);
+
+        // Act
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Assert
+        machines.Restarts.Should().Equal("10.0.0.31");
+        nodesEmptied.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AKubeadmMachineThatCannotBeRestarted_StopsTheWholeRun_AndTheNoteSaysWhereAndWhy()
+    {
+        // Arrange — the first worker is restarted; the second does not answer.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        machines.Dies("10.0.0.32");
+
+        // Act
+        for (int pass = 0; pass < 6; pass++)
+        {
+            await Rolling().RunOnceAsync(TheDayItWasBuilt.AddMinutes(pass));
+        }
+
+        // Assert — nothing after it is touched, least of all the control planes.
+        machines.Restarts.Should().Equal("10.0.0.31");
+        (await StillWaiting(clusterId)).Should().BeEmpty();
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().BeNull();
+        stored.RestartAllNote.Should().StartWith("Stopped at 10.0.0.32").And.Contain("does not answer");
+        stored.RestartAllNote.Should().Contain("Not restarted: 10.0.0.32, 10.0.0.21, 10.0.0.22, 10.0.0.23");
+    }
+
+    [Fact]
+    public async Task AControlPlaneThatDoesNotComeBackWhole_StopsTheRun_BeforeTheNextControlPlaneIsTouched()
+    {
+        // Arrange — the first control plane restarts, but its etcd stays down. Taking a second
+        // one now would leave one of three, and the cluster would stop.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        machines.On("10.0.0.21").EtcdStaysDownAfterARestart = true;
+
+        // Act
+        for (int pass = 0; pass < 8; pass++)
+        {
+            await Rolling().RunOnceAsync(TheDayItWasBuilt.AddMinutes(pass));
+        }
+
+        // Assert
+        machines.Restarts.Should().Equal("10.0.0.31", "10.0.0.32", "10.0.0.21");
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().BeNull();
+        stored.RestartAllNote.Should().StartWith("Stopped at 10.0.0.21").And.Contain("its etcd has not answered yet");
+        stored.RestartAllNote.Should().Contain("Not restarted: 10.0.0.21, 10.0.0.22, 10.0.0.23");
+    }
+
+    [Fact]
+    public async Task WhileSomethingElseIsChangingAKubeadmCluster_APassWaits_AndTheRunGoesOnAfterwards()
+    {
+        // Arrange — somebody is adding a machine. That is no failure of the restart.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        await SomebodyElseIsChanging(clusterId);
+
+        // Act
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Assert
+        machines.Restarts.Should().BeEmpty();
+        (await StillWaiting(clusterId)).Should().HaveCount(5);
+        (await Stored(clusterId)).RestartAllStartedAt.Should().NotBeNull();
+
+        // And when the other change is over, the next pass takes the first machine.
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).EndChange();
+            await db.SaveChangesAsync();
+        }
+
+        await Rolling().RunOnceAsync(TheDayItWasBuilt.AddMinutes(1));
+        machines.Restarts.Should().Equal("10.0.0.31");
+    }
+
+    [Fact]
+    public async Task WhileSomethingElseIsChangingAKubeadmCluster_AControlPlanesTurnWaitsToo()
+    {
+        // Arrange — only control planes, so the first in line is one. The rules for a control
+        // plane say no while another change runs; that "no" is about the moment, not the machine.
+        Guid clusterId = await AClusterOfThree();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        await SomebodyElseIsChanging(clusterId);
+
+        // Act
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Assert
+        machines.Restarts.Should().BeEmpty();
+        (await StillWaiting(clusterId)).Should().HaveCount(3);
+        (await Stored(clusterId)).RestartAllStartedAt.Should().NotBeNull("the run waits; it has not failed");
+    }
+
+    [Fact]
+    public async Task AKubeadmMachineWhoseTurnHasAlreadyBeenTaken_IsNotRestartedASecondTime()
+    {
+        // Arrange — two copies of EntKube run side by side. Both saw 10.0.0.31 first in line;
+        // the other copy has restarted it and taken it out of the line since.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        Guid machineId = await MachineAt(clusterId, "10.0.0.31");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalMachines.SingleAsync(m => m.Id == machineId)).RestartQueuedAt = null;
+            await db.SaveChangesAsync();
+        }
+
+        // Act — this copy still goes by what it saw.
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId, onlyInItsTurn: true);
+
+        // Assert
+        outcome.NothingWasTried.Should().BeTrue();
+        machines.Restarts.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task APass_WhoseMachineIsTakenByAnotherCopyOfEntKubeMeanwhile_DoesNotRestartItAgain_AndTheRunGoesOn()
+    {
+        // Arrange — only control planes, so there is a moment between reading the line and
+        // holding the cluster: the look at etcd. In that moment the other copy restarts
+        // 10.0.0.21 and takes it out of the line.
+        Guid clusterId = await AClusterOfThree();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        Guid first = await MachineAt(clusterId, "10.0.0.21");
+        bool taken = false;
+
+        machines.OnStep = step =>
+        {
+            if (step == "etcd-view" && !taken)
+            {
+                taken = true;
+                using ApplicationDbContext db = testDb.CreateContext();
+                db.BareMetalMachines.Single(m => m.Id == first).RestartQueuedAt = null;
+                db.SaveChanges();
+            }
+        };
+
+        // Act
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Assert — nothing was tried, so nothing failed: the next pass takes the next machine.
+        taken.Should().BeTrue();
+        machines.Restarts.Should().BeEmpty();
+        (await Stored(clusterId)).RestartAllStartedAt.Should().NotBeNull();
+        (await StillWaiting(clusterId)).Should().Equal("10.0.0.22", "10.0.0.23");
+
+        await Rolling().RunOnceAsync(TheDayItWasBuilt.AddMinutes(1));
+        machines.Restarts.Should().Equal("10.0.0.22");
+    }
+
+    [Fact]
+    public async Task AKubeadmMachineIsOutOfTheLine_BeforeTheClusterIsLetGoOf()
+    {
+        // Arrange — if the cluster were let go of first, another copy of EntKube could take the
+        // same machine in the moment between. So we look while the cluster is still held.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        DateTime? queuedWhileHeld = DateTime.MaxValue;
+        string? markWhileLooking = null;
+
+        onNodeReopened = address =>
+        {
+            using ApplicationDbContext db = testDb.CreateContext();
+            queuedWhileHeld = db.BareMetalMachines.Single(m => m.Address == address).RestartQueuedAt;
+            markWhileLooking = db.BareMetalClusters.Single(b => b.ClusterId == clusterId).ChangeInProgress;
+        };
+
+        // Act
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Assert
+        markWhileLooking.Should().Be("restarting 10.0.0.31");
+        queuedWhileHeld.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RestartingAKubeadmMachineByHand_TakesItOutOfTheLine_SoItIsNotRestartedTwice()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+
+        // Act — the operator restarts the last control plane themselves, out of turn.
+        BareMetalOutcome byHand = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.23"));
+
+        // Assert
+        byHand.Succeeded.Should().BeTrue(byHand.Message);
+        (await StillWaiting(clusterId)).Should().Equal("10.0.0.21", "10.0.0.22", "10.0.0.31", "10.0.0.32");
+    }
+
+    [Fact]
+    public async Task AKubeadmMachineThatDidNotComeBack_KeepsItsPlaceInTheLine()
+    {
+        // Arrange — a machine that was told to restart and was not seen back has not had its
+        // turn: the note about the run has to name it among those not restarted.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        machines.On("10.0.0.31").NeverRestarts = true;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"), onlyInItsTurn: true);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.NothingWasTried.Should().BeFalse("the machine was given the order");
+        (await StillWaiting(clusterId)).Should().Contain("10.0.0.31");
+    }
+
+    [Fact]
+    public async Task StoppingTheRunOnAKubeadmCluster_LeavesTheMachinesThatWereWaitingAlone()
+    {
+        // Arrange — one machine done, four to go.
+        Guid clusterId = await AClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, TheDayItWasBuilt);
+        await Rolling().RunOnceAsync(TheDayItWasBuilt);
+
+        // Act
+        BareMetalOutcome stopped = await Door().StopRestartingAllMachinesAsync(tenantId, clusterId);
+        await Rolling().RunOnceAsync(TheDayItWasBuilt.AddMinutes(1));
+
+        // Assert
+        stopped.Succeeded.Should().BeTrue(stopped.Message);
+        machines.Restarts.Should().Equal("10.0.0.31");
+        (await StillWaiting(clusterId)).Should().BeEmpty();
+        (await Stored(clusterId)).RestartAllNote.Should().StartWith("Stopped by an operator").And.Contain("Not restarted: 10.0.0.32, 10.0.0.21, 10.0.0.22, 10.0.0.23");
+    }
+
     private sealed class Linux(string address)
     {
         public string Address { get; } = address;
@@ -1875,6 +2207,9 @@ public class KubeadmClusterServiceTests : IDisposable
 
         private static string MemberIdOf(string address) => Convert.ToHexString(Encoding.ASCII.GetBytes(address[^2..])).ToLowerInvariant();
 
+        /// <summary>Called with the name of each step a machine is asked to take, as it is asked.</summary>
+        public Action<string>? OnStep { get; set; }
+
         public Task<ShellAnswer> RunAsync(SshMachine machine, string script, TimeSpan timeout, CancellationToken ct)
         {
             if (!rack.TryGetValue(machine.Address, out Linux? linux) || linux.Dead)
@@ -1898,6 +2233,7 @@ public class KubeadmClusterServiceTests : IDisposable
 
             string step = script.StartsWith("# entkube: ", StringComparison.Ordinal) ? script[11..script.IndexOf('\n')] : "none";
             Asked.Add((machine.Address, step, script, machine));
+            OnStep?.Invoke(step);
 
             if (failing.TryGetValue(step, out string? error))
             {
