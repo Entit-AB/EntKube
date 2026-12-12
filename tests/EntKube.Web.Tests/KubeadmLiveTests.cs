@@ -77,7 +77,7 @@ public sealed class KubeadmLiveTests : IDisposable
         KubeadmClusterService clusters = new KubeadmClusterService(
             testDb.Factory, vault, shell, store,
             (tenant, cluster, ct) => InstallCiliumAsync(lifecycle, tenant, cluster),
-            NullLogger<KubeadmClusterService>.Instance);
+            NodeWork.StaysWhereItIs, NodeWork.NothingToReopen, NullLogger<KubeadmClusterService>.Instance);
 
         // ── Built: one machine becomes a cluster.
 

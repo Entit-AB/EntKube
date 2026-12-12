@@ -33,7 +33,15 @@ public delegate Task<string?> NodeForgetter(Guid tenantId, Guid clusterId, strin
 /// it before we came, which means it is not ours to open again. <c>Problem</c> is null when
 /// the node is empty, and otherwise why it is not.
 /// </summary>
-public sealed record NodeEmptied(bool WasAlreadyClosed, string? Problem);
+public sealed record NodeEmptied(bool WasAlreadyClosed, string? Problem)
+{
+    /// <summary>
+    /// What an operator is told when a machine was not restarted because its work could not
+    /// be moved: there is a way on, and this is what it costs. Said the same for every kind
+    /// of machine.
+    /// </summary>
+    public const string RestartAnywayHint = " You can choose to restart it without moving anything first; what runs on it is then ended as the machine goes down and started on other machines afterwards, whatever its disruption budget says.";
+}
 
 /// <summary>
 /// Closes the Kubernetes node of the machine at an address to new work and moves what runs
@@ -684,7 +692,7 @@ public class TalosClusterService(
                         string stillClosed = emptied.WasAlreadyClosed ? "" : await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct);
 
                         return BareMetalOutcome.Refused(
-                            $"What runs on {machine.Address} could not be moved to other machines, so it was not restarted: {emptied.Problem.TrimEnd('.')}.{stillClosed}{WithoutMovingWorkHint}", clusterId);
+                            $"What runs on {machine.Address} could not be moved to other machines, so it was not restarted: {emptied.Problem.TrimEnd('.')}.{stillClosed}{NodeEmptied.RestartAnywayHint}", clusterId);
                     }
 
                     openItAfterwards = !emptied.WasAlreadyClosed;
@@ -955,8 +963,6 @@ public class TalosClusterService(
     // ──────── Snapshots of etcd ────────
 
     private static readonly string OneAtATime = ControlPlaneRules.MayAdd([], 1, anotherChangeIsRunning: true).Reason;
-
-    private const string WithoutMovingWorkHint = " You can choose to restart it without moving anything first; what runs on it is then ended as the machine goes down and started on other machines afterwards, whatever its disruption budget says.";
 
     private const string WithoutSnapshotHint = " Nothing was changed. You can choose to go on without a snapshot.";
 

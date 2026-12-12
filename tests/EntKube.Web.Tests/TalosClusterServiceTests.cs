@@ -750,7 +750,8 @@ public class TalosClusterServiceTests : IDisposable
     /// <summary>The kubeadm side of the shared door. These tests are about Talos clusters, so it is never asked.</summary>
     private KubeadmClusterService NoKubeadm() =>
         new KubeadmClusterService(testDb.Factory, testDb.CreateVaultService(), new SilentMachines(), store,
-            (_, _, _) => Task.FromResult<string?>(null), NullLogger<KubeadmClusterService>.Instance, TalosPacing.Immediate);
+            (_, _, _) => Task.FromResult<string?>(null), NodeWork.StaysWhereItIs, NodeWork.NothingToReopen,
+            NullLogger<KubeadmClusterService>.Instance, TalosPacing.Immediate);
 
     /// <summary>Write down a snapshot taken some time ago, with its object in the store.</summary>
     private async Task ASnapshotFrom(Guid clusterId, TimeSpan ago)
@@ -2127,9 +2128,10 @@ public class TalosClusterServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task TheSharedDoor_AskedToRestartAMachineOfAKubeadmCluster_SaysItCannot()
+    public async Task TheSharedDoor_AskedToRestartAMachineOfAKubeadmCluster_LeavesItToTheKubeadmService()
     {
-        // Arrange — the same row, said to run kubeadm.
+        // Arrange — the same row, said to run kubeadm. It has no SSH key in the vault, which
+        // is the first thing the kubeadm service looks for: that is how we see who was asked.
         Guid clusterId = await ACluster(controlPlanes: 1);
         Guid machineId = await MachineId(clusterId, "10.0.0.21");
 
@@ -2143,11 +2145,10 @@ public class TalosClusterServiceTests : IDisposable
         BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
 
         // Act
-        BareMetalOutcome outcome = await door.RestartMachineAsync(tenantId, clusterId, machineId);
+        Func<Task> act = () => door.RestartMachineAsync(tenantId, clusterId, machineId);
 
-        // Assert
-        outcome.Succeeded.Should().BeFalse();
-        outcome.Message.Should().Contain("only for Talos");
+        // Assert — and no Talos machine heard anything.
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*SSH key is not in the vault*");
         machines.Asked.Should().BeEmpty();
     }
 

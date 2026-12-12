@@ -51,7 +51,28 @@ public class KubeadmClusterServiceTests : IDisposable
 
     private KubeadmClusterService Build() =>
         new KubeadmClusterService(testDb.Factory, testDb.CreateVaultService(), machines, store, InstallPodNetwork,
-            NullLogger<KubeadmClusterService>.Instance, TalosPacing.Immediate);
+            EmptyNode, ReopenNode, NullLogger<KubeadmClusterService>.Instance, TalosPacing.Immediate);
+
+    // Moving the work off a machine's node, and opening the node again, are Kubernetes' doing.
+    // Here they are written down as they are asked for, with how many restarts had been
+    // ordered by then: that is how a test tells "before the restart" from "after".
+
+    private readonly List<(string Address, int RestartsByThen)> nodesEmptied = [];
+    private readonly List<(string Address, int RestartsByThen)> nodesReopened = [];
+    private NodeEmptied nodeEmptiedAnswer = new NodeEmptied(WasAlreadyClosed: false, Problem: null);
+    private string? nodeCannotBeReopened;
+
+    private Task<NodeEmptied> EmptyNode(Guid tenant, Guid cluster, string address, CancellationToken ct)
+    {
+        nodesEmptied.Add((address, machines.Restarts.Count));
+        return Task.FromResult(nodeEmptiedAnswer);
+    }
+
+    private Task<string?> ReopenNode(Guid tenant, Guid cluster, string address, CancellationToken ct)
+    {
+        nodesReopened.Add((address, machines.Restarts.Count));
+        return Task.FromResult(nodeCannotBeReopened);
+    }
 
     private Task<string?> InstallPodNetwork(Guid tenant, Guid cluster, CancellationToken ct)
     {
@@ -1361,6 +1382,363 @@ public class KubeadmClusterServiceTests : IDisposable
     // ──────── The pretend machines ────────
 
     /// <summary>One pretend Linux machine.</summary>
+    // ──────── Restarting a machine ────────
+
+    /// <summary>The three control planes and one worker, 10.0.0.31.</summary>
+    private async Task<Guid> AClusterOfThreeAndAWorker()
+    {
+        Guid clusterId = await AClusterOfThree();
+        machines.Fresh("10.0.0.31");
+        BareMetalOutcome added = await Build().AddMachineAsync(tenantId, clusterId, "10.0.0.31", BareMetalMachineRole.Worker, fingerprint: null);
+        added.Succeeded.Should().BeTrue(added.Message);
+        machines.Asked.Clear();
+        return clusterId;
+    }
+
+    private async Task<Guid> MachineAt(Guid clusterId, string address) =>
+        (await Stored(clusterId)).Machines.Single(m => m.Address == address).Id;
+
+    [Fact]
+    public async Task Restart_OfAWorker_MovesItsWorkFirst_RestartsIt_WaitsForANewStart_AndOpensItsNode()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        machines.On("10.0.0.31").SilentAfterARestartFor = 2;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert — in that order: the work is moved while the machine is still up, and the
+        // node takes work again only when the machine has been seen back.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("10.0.0.31 was restarted and is running again").And.Contain("moved to other machines first");
+        machines.Restarts.Should().Equal("10.0.0.31");
+        machines.On("10.0.0.31").Starts.Should().Be(2);
+        nodesEmptied.Should().Equal(("10.0.0.31", 0));
+        nodesReopened.Should().Equal(("10.0.0.31", 1));
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull("the restart is over");
+    }
+
+    [Fact]
+    public async Task Restart_OfAWorker_AsksAControlPlaneWhetherItsNodeIsReady_BeforeItSaysTheMachineIsBack()
+    {
+        // Arrange — the machine is up long before its node is: the pod network has to start.
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        machines.On("10.0.0.31").NodeReady = false;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 has started again, but Kubernetes does not call its node ready yet");
+        machines.Asked.Should().Contain(a => a.Step == "node-is-ready" && a.Address != "10.0.0.31", "Kubernetes is asked through a control plane");
+        nodesReopened.Should().Equal(("10.0.0.31", 1));
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Restart_OfAControlPlaneOfThree_WaitsForItsOwnApiServerAndItsEtcd()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThree();
+        machines.On("10.0.0.22").SilentAfterARestartFor = 1;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.22"));
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Restarts.Should().Equal("10.0.0.22");
+        machines.Asked.Last(a => a.Step == "look-at-start").Script.Should().Contain("https://10.0.0.22:6443", "a control plane is asked about its own API server");
+        machines.Asked.Select(a => a.Step).Should().ContainInOrder("etcd-view", "look-at-start", "restart", "look-at-start", "etcd-view");
+    }
+
+    [Fact]
+    public async Task Restart_OfAControlPlane_WhoseApiServerDoesNotAnswerAgain_SaysItHasNotComeBack()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThree();
+        Guid machineId = await MachineAt(clusterId, "10.0.0.22");
+        machines.On("10.0.0.22").ApiAnswers = false;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.22 was told to restart and has not come back yet");
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull("a machine that stays away must not lock the cluster");
+    }
+
+    [Fact]
+    public async Task Restart_OfAControlPlane_WhoseEtcdDoesNotAnswerAgain_SaysSo()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThree();
+        machines.On("10.0.0.22").EtcdStaysDownAfterARestart = true;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.22"));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.22 is running again, but its etcd has not answered yet");
+        nodesReopened.Should().Equal(("10.0.0.22", 1));
+    }
+
+    [Fact]
+    public async Task Restart_OfAControlPlane_WhileAnotherIsDown_IsRefused_AndNothingIsTouched()
+    {
+        // Arrange — with one of three away, the two that are left need each other to agree.
+        Guid clusterId = await AClusterOfThree();
+        Guid machineId = await MachineAt(clusterId, "10.0.0.22");
+        machines.Dies("10.0.0.23");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("would leave 1 of 3 control planes answering");
+        machines.Restarts.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restart_OfTheControlPlaneThatIsDown_IsRefused_BecauseItCannotBeAsked()
+    {
+        // Arrange — restarting the one that is away takes nothing from the two that agree,
+        // so the rules allow it. But it does not answer, and an order needs somebody to take it.
+        Guid clusterId = await AClusterOfThree();
+        Guid machineId = await MachineAt(clusterId, "10.0.0.23");
+        machines.Dies("10.0.0.23");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.23 does not answer").And.Contain("power switch");
+        nodesEmptied.Should().BeEmpty("nothing is moved off a machine that will not be restarted");
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Restart_WhileSomethingElseIsChangingTheCluster_IsRefused_AndTheMarkIsLeftAlone()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        Guid machineId = await MachineAt(clusterId, "10.0.0.31");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            BareMetalCluster stored = await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId);
+            stored.ChangeInProgress = "adding control plane 10.0.0.24";
+            stored.ChangeStartedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("Another change");
+        machines.Restarts.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+        (await Stored(clusterId)).ChangeInProgress.Should().Be("adding control plane 10.0.0.24", "the mark is the other change's, not ours to give back");
+    }
+
+    [Fact]
+    public async Task Restart_WhenTheWorkMayNotBeMoved_IsRefused_OpensTheNodeAgain_AndDoesNotRestart()
+    {
+        // Arrange — a workload said its one pod may not be interrupted.
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        nodeEmptiedAnswer = new NodeEmptied(WasAlreadyClosed: false, Problem: "Cannot evict pod as it would violate the pod's disruption budget.");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("could not be moved to other machines, so it was not restarted")
+            .And.Contain("disruption budget")
+            .And.Contain("restart it without moving anything first");
+        machines.Restarts.Should().BeEmpty();
+        nodesReopened.Should().Equal(("10.0.0.31", 0));
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Restart_WhenTheNodeWasAlreadyClosed_AndTheWorkMayNotBeMoved_LeavesItClosed()
+    {
+        // Arrange — somebody closed the node before we came. It is not ours to open.
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        nodeEmptiedAnswer = new NodeEmptied(WasAlreadyClosed: true, Problem: "Cannot evict pod as it would violate the pod's disruption budget.");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        nodesReopened.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restart_OfAMachineWhoseNodeWasAlreadyClosed_RestartsIt_AndLeavesTheNodeClosed()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        nodeEmptiedAnswer = new NodeEmptied(WasAlreadyClosed: true, Problem: null);
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("was left closed");
+        machines.Restarts.Should().Equal("10.0.0.31");
+        nodesReopened.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restart_WithoutMovingTheWork_AsksNothingOfKubernetesBeforehand_AndOpensNothingAfterwards()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"), withoutMovingWork: true);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().NotContain("moved to other machines");
+        machines.Restarts.Should().Equal("10.0.0.31");
+        nodesEmptied.Should().BeEmpty();
+        nodesReopened.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restart_OfTheOnlyMachine_MovesNothing_BecauseThereIsNowhereToMoveItTo()
+    {
+        // Arrange
+        Guid clusterId = await ACluster(controlPlanes: 1);
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.21"));
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Restarts.Should().Equal("10.0.0.21");
+        nodesEmptied.Should().BeEmpty();
+        nodesReopened.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restart_OfAMachineThatTakesTheOrderAndNeverGoesDown_SaysItHasNotComeBack_AndOpensItsNode()
+    {
+        // Arrange — it keeps answering with the start it had. "It answers" is not "it is back".
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        machines.On("10.0.0.31").NeverRestarts = true;
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 was told to restart and has not come back yet");
+        outcome.Message.Should().NotContain("moved to other machines first", "that sentence belongs to a restart that was seen to finish");
+        nodesReopened.Should().Equal(("10.0.0.31", 1));
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+        (await Stored(clusterId)).Machines.Single(m => m.Address == "10.0.0.31").State.Should().Be(BareMetalMachineState.Member, "it was told to restart, not taken out");
+    }
+
+    [Fact]
+    public async Task Restart_OfAMachineThatDoesNotTakeTheOrder_SaysWhy_AndOpensItsNode()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        machines.FailStep("restart", "Failed to start transient timer unit: Access denied");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 did not take the order to restart").And.Contain("Access denied");
+        nodesReopened.Should().Equal(("10.0.0.31", 0));
+    }
+
+    [Fact]
+    public async Task Restart_WhenTheNodeCannotBeOpenedAfterwards_StillCountsAsDone_AndSaysTheNodeIsClosed()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        nodeCannotBeReopened = "the cluster's API did not answer";
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"));
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("still closed to new work").And.Contain("the cluster's API did not answer").And.Contain("Uncordon");
+        nodesReopened.Count.Should().BeGreaterThan(1, "the API can be away for a moment after a restart, so it is asked more than once");
+    }
+
+    [Fact]
+    public async Task Restart_OfAMachineThatIsNotASettledMember_IsRefused()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        Guid machineId = await MachineAt(clusterId, "10.0.0.31");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalMachines.SingleAsync(m => m.Id == machineId)).State = BareMetalMachineState.Joining;
+            await db.SaveChangesAsync();
+        }
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(tenantId, clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("not a settled member");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Restart_OfAMachineOfAnotherTenant_FindsNothing()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+        Guid machineId = await MachineAt(clusterId, "10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().RestartMachineAsync(Guid.NewGuid(), clusterId, machineId);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Be("Machine not found in this cluster.");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TheDoor_HandsARestartOfAKubeadmMachineToTheKubeadmService()
+    {
+        // Arrange
+        Guid clusterId = await AClusterOfThreeAndAWorker();
+
+        // Act
+        BareMetalOutcome outcome = await Door().RestartMachineAsync(tenantId, clusterId, await MachineAt(clusterId, "10.0.0.31"), withoutMovingWork: true);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Restarts.Should().Equal("10.0.0.31");
+        nodesEmptied.Should().BeEmpty("the operator's choice not to move the work is passed on");
+    }
+
     private sealed class Linux(string address)
     {
         public string Address { get; } = address;
@@ -1379,6 +1757,27 @@ public class KubeadmClusterServiceTests : IDisposable
 
         /// <summary>Does its API server answer again after its certificates were renewed?</summary>
         public bool ComesBack { get; set; } = true;
+
+        /// <summary>How many times this machine has started. A restart is one more.</summary>
+        public int Starts { get; set; } = 1;
+
+        /// <summary>Does it take the order to restart and then stay exactly as it is?</summary>
+        public bool NeverRestarts { get; set; }
+
+        /// <summary>How many questions it leaves unanswered after a restart, before it is up again.</summary>
+        public int SilentAfterARestartFor { get; set; }
+
+        /// <summary>How many questions it still leaves unanswered right now.</summary>
+        public int Silent { get; set; }
+
+        /// <summary>Does its etcd stay down once the machine has restarted?</summary>
+        public bool EtcdStaysDownAfterARestart { get; set; }
+
+        /// <summary>Is its etcd down right now, although the machine answers?</summary>
+        public bool EtcdDown { get; set; }
+
+        /// <summary>Does Kubernetes call its node ready for work?</summary>
+        public bool NodeReady { get; set; } = true;
     }
 
     /// <summary>
@@ -1453,6 +1852,9 @@ public class KubeadmClusterServiceTests : IDisposable
 
         public List<string> Downloaded { get; } = [];
 
+        /// <summary>The machines that were told to restart, in the order they were told.</summary>
+        public List<string> Restarts { get; } = [];
+
         public string? Uploaded { get; private set; }
 
         public bool DownloadsFail { get; set; }
@@ -1478,6 +1880,13 @@ public class KubeadmClusterServiceTests : IDisposable
             if (!rack.TryGetValue(machine.Address, out Linux? linux) || linux.Dead)
             {
                 return Task.FromResult(ShellAnswer.Unreachable($"Could not reach {machine.Address}:{machine.Port} over SSH: timed out"));
+            }
+
+            if (linux.Silent > 0)
+            {
+                // The machine is on its way down or up after a restart.
+                linux.Silent--;
+                return Task.FromResult(ShellAnswer.Unreachable($"Could not reach {machine.Address}:{machine.Port} over SSH: connection refused"));
             }
 
             string shown = FingerprintOf(machine.Address);
@@ -1509,6 +1918,9 @@ public class KubeadmClusterServiceTests : IDisposable
                 "etcd-remove-member" => RemoveMember(script),
                 "rebuild" => Rebuild(linux),
                 "reset" => Reset(linux),
+                "look-at-start" => $"start=start-{linux.Starts}-of-{linux.Address}\nkubelet=yes\n{(script.Contains("/readyz") ? $"api={(linux.ApiAnswers ? "yes" : "no")}\n" : "")}",
+                "restart" => Restart(linux),
+                "node-is-ready" => $"ready={(rack.Values.Single(l => script.Contains($"kubectl get node {l.Hostname} ")).NodeReady ? "True" : "False")}\n",
                 _ => "",
             };
 
@@ -1562,7 +1974,7 @@ public class KubeadmClusterServiceTests : IDisposable
             }
 
             IEnumerable<string> health = etcd.Select(address =>
-                $"{{\"endpoint\":\"https://{address}:2379\",\"health\":{(rack[address].Dead ? "false" : "true")},\"took\":\"9ms\"}}");
+                $"{{\"endpoint\":\"https://{address}:2379\",\"health\":{(rack[address].Dead || rack[address].Silent > 0 || rack[address].EtcdDown ? "false" : "true")},\"took\":\"9ms\"}}");
 
             return view.Append("---\n[").Append(string.Join(",", health)).Append("]\n").ToString();
         }
@@ -1586,6 +1998,20 @@ public class KubeadmClusterServiceTests : IDisposable
         {
             linux.InACluster = false;
             return "reset=yes\n";
+        }
+
+        private string Restart(Linux linux)
+        {
+            Restarts.Add(linux.Address);
+
+            if (!linux.NeverRestarts)
+            {
+                linux.Starts++;
+                linux.Silent = linux.SilentAfterARestartFor;
+                linux.EtcdDown = linux.EtcdStaysDownAfterARestart;
+            }
+
+            return "ordered=yes\n";
         }
     }
 }

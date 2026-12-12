@@ -42,6 +42,17 @@ public sealed record KubeadmCertificate(string Name, DateTime ExpiresAt, bool Is
 public sealed record KubeadmRenewal(bool WasReady, bool IsReady, IReadOnlyList<KubeadmCertificate> Certificates);
 
 /// <summary>
+/// What a machine said when asked which start this is: the id of this start, whether its
+/// kubelet runs, and for a control plane whether its own API server answers (null when
+/// nobody asked, as for a worker).
+/// </summary>
+public sealed record KubeadmStart(string? Id, bool KubeletRuns, bool? ApiAnswers)
+{
+    /// <summary>Is the machine up, as far as the machine itself can say?</summary>
+    public bool IsUp(bool controlPlane) => Id is not null && KubeletRuns && (!controlPlane || ApiAnswers == true);
+}
+
+/// <summary>
 /// The scripts EntKube runs on a machine to make it part of a kubeadm cluster, and the reading
 /// of what they print. Nothing here talks to a machine: each method returns the text of a
 /// script, so every one of them can be read and tested as text.
@@ -946,6 +957,76 @@ public static partial class KubeadmScripts
 
         return new KubeadmRenewal(Yes("was-ready"), Yes("ready"), ReadCertificates(output));
     }
+
+    // ──────── Restarting a machine ────────
+
+    /// <summary>
+    /// Ask a machine which start this is, and whether it is up. Every start of a Linux
+    /// machine has an id of its own. A machine that was told to restart goes on answering for
+    /// some seconds while it winds down, so "it answers" does not mean "it is back": another
+    /// id does. A control plane is also asked whether its own API server answers.
+    /// </summary>
+    public static string LookAtStart(string address, bool controlPlane)
+    {
+        // This machine itself is asked, not the cluster's API address: behind that, another
+        // control plane would answer for it.
+
+        string api = controlPlane
+            ? $$"""
+              if kubectl --server "https://{{Address(address)}}:6443" --request-timeout=5s get --raw /readyz > /dev/null 2>&1; then echo "api=yes"; else echo "api=no"; fi
+              """
+            : "";
+
+        return Wrap("look-at-start", $$"""
+            echo "start=$(cat /proc/sys/kernel/random/boot_id)"
+            if systemctl is-active --quiet kubelet; then echo "kubelet=yes"; else echo "kubelet=no"; fi
+            {{api}}
+            """);
+    }
+
+    /// <summary>
+    /// Read what <see cref="LookAtStart"/> printed. Only a plain "yes" counts as one: an
+    /// answer that was cut short reads as a machine that is not up yet.
+    /// </summary>
+    public static KubeadmStart ReadStart(string output)
+    {
+        Dictionary<string, string> said = ReadPairs(output);
+
+        string? id = said.TryGetValue("start", out string? start) && start.Length > 0 ? start : null;
+        bool kubelet = said.TryGetValue("kubelet", out string? runs) && runs == "yes";
+        bool? api = said.TryGetValue("api", out string? answers) ? answers == "yes" : null;
+
+        return new KubeadmStart(id, kubelet, api);
+    }
+
+    /// <summary>
+    /// Tell a machine to restart. The order is left with the machine's own service manager,
+    /// to carry out three seconds later: a machine that went down in the middle of our
+    /// connection would look like one we could not reach, and we would not know whether it
+    /// took the order. It shuts down in order; nothing is cut off.
+    /// </summary>
+    public static string Restart() => Wrap("restart", """
+        systemd-run --quiet --collect --on-active=3 --timer-property=AccuracySec=1s systemctl reboot
+        echo "ordered=yes"
+        """);
+
+    /// <summary>Did the machine say it took the order to restart?</summary>
+    public static bool TookTheOrder(string output) =>
+        ReadPairs(output).TryGetValue("ordered", out string? ordered) && ordered == "yes";
+
+    /// <summary>
+    /// Run on a control plane: ask Kubernetes whether a machine's node is ready for work. A
+    /// machine is up some time before its node is: the kubelet has to report in, and the pod
+    /// network has to start on it.
+    /// </summary>
+    public static string NodeIsReady(string nodeName) => Wrap("node-is-ready", $$"""
+        {{WaitForTheApi}}
+        echo "ready=$(kubectl get node {{NodeName(nodeName)}} --request-timeout=10s -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+        """);
+
+    /// <summary>Read what <see cref="NodeIsReady"/> printed. Kubernetes says True, False or Unknown.</summary>
+    public static bool ReadNodeIsReady(string output) =>
+        ReadPairs(output).TryGetValue("ready", out string? ready) && ready == "True";
 
     // ──────── Checking what goes into a script ────────
 

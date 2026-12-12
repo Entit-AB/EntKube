@@ -394,7 +394,9 @@
                                 }
                                 else if (CanManage)
                                 {
-                                    @if (cluster.Base == BareMetalBase.Talos && machine.State == BareMetalMachineState.Member)
+                                    @* Both kinds of machine can be restarted from here: a Talos machine over
+                                       its API, a kubeadm machine over SSH. *@
+                                    @if (machine.State == BareMetalMachineState.Member)
                                     {
                                         <button class="btn btn-sm @(restartSoon.Contains(machine.Id) ? "btn-warning" : "btn-outline-secondary") me-1" disabled="@busy"
                                                 title="Restart this machine" @onclick="() => AskAboutRestart(machine.Id)">

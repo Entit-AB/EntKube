@@ -86,7 +86,7 @@ public sealed class KubeadmCertificateRenewalLiveTests(ITestOutputHelper output)
         KubeadmClusterService kubeadm = new KubeadmClusterService(
             testDb.Factory, vault, shell, store,
             (tenant, cluster, ct) => InstallPodNetworkAsync(lifecycle, tenant, cluster),
-            NullLogger<KubeadmClusterService>.Instance);
+            NodeWork.StaysWhereItIs, NodeWork.NothingToReopen, NullLogger<KubeadmClusterService>.Instance);
 
         KubeadmCertificateSchedule schedule = new KubeadmCertificateSchedule(testDb.Factory, kubeadm, NullLogger<KubeadmCertificateSchedule>.Instance);
 

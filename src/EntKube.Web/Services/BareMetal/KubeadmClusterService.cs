@@ -48,6 +48,8 @@ public class KubeadmClusterService(
     IMachineShell shell,
     ISnapshotStore snapshots,
     PodNetworkInstaller installPodNetwork,
+    NodeEmptier emptyNode,
+    NodeReopener reopenNode,
     ILogger<KubeadmClusterService> logger,
     TalosPacing? pacing = null)
 {
@@ -539,6 +541,275 @@ public class KubeadmClusterService(
         }
 
         return last;
+    }
+
+    // ──────── Restarting a machine ────────
+
+    /// <summary>
+    /// An operator wants a machine restarted: a new kernel is waiting, or the machine is
+    /// misbehaving. The machine keeps its disks, its packages and its place in the cluster.
+    ///
+    /// This follows the steps a Talos machine's restart follows, because what can go wrong is
+    /// the same. A control plane is restarted only when the others can agree without it.
+    /// Nothing else changes the cluster's machines meanwhile. What runs on the machine is
+    /// moved to other machines first, unless the operator says not to; when something may
+    /// not be moved, the machine is not restarted and the operator reads why. And EntKube
+    /// stays until it has seen the machine back.
+    /// </summary>
+    public async Task<BareMetalOutcome> RestartMachineAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, bool withoutMovingWork = false, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+        BareMetalMachine? machine = access?.Cluster.Machines.FirstOrDefault(m => m.Id == machineId);
+
+        if (access is null || machine is null)
+        {
+            return BareMetalOutcome.Refused("Machine not found in this cluster.");
+        }
+
+        if (machine.State != BareMetalMachineState.Member)
+        {
+            // A machine that is still joining, or on its way out, is in the middle of
+            // something else. Restarting it now would break that off halfway.
+
+            return BareMetalOutcome.Refused($"{machine.Address} is not a settled member of this cluster, so it is not restarted from here. Let what is happening to it finish, or remove it and add it again.");
+        }
+
+        BareMetalCluster cluster = access.Cluster;
+        bool holdsASeat = machine.Role == BareMetalMachineRole.ControlPlane;
+
+        if (holdsASeat)
+        {
+            // A control plane is one of the machines etcd needs in order to agree. The rules
+            // look at who is answering right now and decide whether this one can be spared.
+
+            ControlPlaneView view = await ObserveAsync(access, ct);
+            EtcdMember? seat = view.Members.FirstOrDefault(m => m.Address == machine.Address);
+
+            if (seat is not null)
+            {
+                ControlPlaneDecision decision = ControlPlaneRules.MayRestart(view.Members, seat.Id, cluster.HasChangeRunning(DateTime.UtcNow));
+
+                if (!decision.Allowed)
+                {
+                    return BareMetalOutcome.Refused(decision.Reason);
+                }
+            }
+
+            // When no control plane answered at all, or this one holds no seat, there is no
+            // agreement left to protect, and a restart may be the repair. We go on.
+        }
+
+        // One thing at a time happens to a cluster's machines, workers included: a restart
+        // in the middle of an add or a restore is how a change goes wrong.
+
+        if (!await records.TryClaimChangeAsync(cluster.Id, $"restarting {machine.Address}", ct))
+        {
+            return BareMetalOutcome.Refused(OneAtATime);
+        }
+
+        try
+        {
+            // Before the order is given we note which start this is. That is how we later
+            // tell "it is back" from "it has not gone down yet": a machine told to restart
+            // keeps answering for some seconds while it winds down.
+
+            ShellAnswer asked = await shell.RunAsync(access.To(machine), KubeadmScripts.LookAtStart(machine.Address, holdsASeat), Quick, ct);
+            string? startBefore = asked.Succeeded ? KubeadmScripts.ReadStart(asked.Output).Id : null;
+
+            if (startBefore is null)
+            {
+                return BareMetalOutcome.Refused(
+                    $"{machine.Address} does not answer, so it cannot be asked to restart. Restart it by its power switch or from its management console; it rejoins the cluster by itself.", clusterId);
+            }
+
+            // Now the work on the machine. With only one machine there is nowhere to move
+            // it to, so nothing is asked of Kubernetes then.
+
+            bool hasSomewhereToGo = cluster.Machines.Count(m => m.State == BareMetalMachineState.Member) > 1;
+            bool openItAfterwards = false;
+            string moved = "";
+
+            if (!withoutMovingWork && hasSomewhereToGo)
+            {
+                NodeEmptied emptied = await emptyNode(tenantId, clusterId, machine.Address, ct);
+
+                if (emptied.Problem is not null)
+                {
+                    // Something on the machine could not be moved: it may not be interrupted,
+                    // or nothing else has room for it. The machine stays up. The node was
+                    // closed on the way, so we open it again, unless it was somebody else
+                    // who had closed it.
+
+                    string stillClosed = emptied.WasAlreadyClosed ? "" : await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct);
+
+                    return BareMetalOutcome.Refused(
+                        $"What runs on {machine.Address} could not be moved to other machines, so it was not restarted: {emptied.Problem.TrimEnd('.')}.{stillClosed}{NodeEmptied.RestartAnywayHint}", clusterId);
+                }
+
+                openItAfterwards = !emptied.WasAlreadyClosed;
+
+                moved = emptied.WasAlreadyClosed
+                    ? " What ran on it was moved to other machines first. Its node was closed to new work before the restart and was left closed."
+                    : " What ran on it was moved to other machines first.";
+            }
+
+            BareMetalOutcome outcome = await RestartAndStayAsync(access, machine, startBefore, ct);
+
+            // However the restart went, a node we closed is opened again: a machine that
+            // comes back later, by itself or by hand, should take work without anybody
+            // having to remember that it was closed.
+
+            string leftClosed = openItAfterwards ? await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct) : "";
+
+            return outcome with { Message = outcome.Message + (outcome.Succeeded ? moved : "") + leftClosed };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Restarting {Address} of kubeadm cluster {ClusterId} failed", machine.Address, clusterId);
+            return BareMetalOutcome.Refused($"The restart of {machine.Address} did not finish: {ex.Message}", clusterId);
+        }
+        finally
+        {
+            await records.ReleaseChangeAsync(cluster.Id, ct);
+        }
+    }
+
+    /// <summary>
+    /// Give the order, and stay until the machine has been seen back: started anew and up,
+    /// for a control plane with its etcd answering, and with its node ready in Kubernetes.
+    /// </summary>
+    private async Task<BareMetalOutcome> RestartAndStayAsync(Access access, BareMetalMachine machine, string startBefore, CancellationToken ct)
+    {
+        Guid clusterId = access.Cluster.ClusterId;
+        ShellAnswer told = await shell.RunAsync(access.To(machine), KubeadmScripts.Restart(), Quick, ct);
+
+        if (!told.Succeeded || !KubeadmScripts.TookTheOrder(told.Output))
+        {
+            return BareMetalOutcome.Refused($"{machine.Address} did not take the order to restart: {Brief(told.Said)}", clusterId);
+        }
+
+        try
+        {
+            await WaitUntilStartedAnewAsync(access, machine, startBefore, ct);
+
+            if (machine.Role == BareMetalMachineRole.ControlPlane)
+            {
+                // The machine is up, but a control plane is not back until its etcd serves
+                // again. Coming back sooner would invite the next restart too early.
+
+                await WaitUntilSeatAnswersAsync(access, machine.Address, ct);
+            }
+
+            await WaitUntilNodeIsReadyAsync(access, machine, ct);
+
+            return BareMetalOutcome.Done($"{machine.Address} was restarted and is running again.", clusterId);
+        }
+        catch (TimeoutException ex)
+        {
+            // The machine keeps its state as a member: it was told to restart, not taken
+            // out, and it is still counted when the control plane is looked at.
+
+            logger.LogWarning(ex, "Restarting {Address} of kubeadm cluster {ClusterId} was not seen to finish", machine.Address, clusterId);
+            return BareMetalOutcome.Refused(ex.Message, clusterId);
+        }
+    }
+
+    /// <summary>
+    /// Wait for a machine that was told to restart: until it answers with another start than
+    /// the one it had, with its kubelet running and, for a control plane, its own API server
+    /// answering.
+    /// </summary>
+    private async Task WaitUntilStartedAnewAsync(Access access, BareMetalMachine machine, string startBefore, CancellationToken ct)
+    {
+        bool controlPlane = machine.Role == BareMetalMachineRole.ControlPlane;
+
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ShellAnswer answer = await shell.RunAsync(access.To(machine), KubeadmScripts.LookAtStart(machine.Address, controlPlane), Quick, ct);
+
+            if (answer.Succeeded)
+            {
+                KubeadmStart start = KubeadmScripts.ReadStart(answer.Output);
+
+                if (start.Id != startBefore && start.IsUp(controlPlane))
+                {
+                    return;
+                }
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{machine.Address} was told to restart and has not come back yet. Give it a few minutes and look at the machine list again; if it stays away, look at the machine's console.");
+    }
+
+    private async Task WaitUntilSeatAnswersAsync(Access access, string address, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ControlPlaneView view = await ObserveAsync(access, ct);
+
+            if (view.Members.Any(m => m.Address == address && m.IsHealthy && !m.IsLearner))
+            {
+                return;
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{address} is running again, but its etcd has not answered yet. It keeps trying; check the control plane again before restarting another machine.");
+    }
+
+    /// <summary>
+    /// A machine is up some time before its node is: the kubelet has to report in and the
+    /// pod network has to start on it. Kubernetes is asked through a control plane. A machine
+    /// whose node name EntKube never learnt is taken at its own word.
+    /// </summary>
+    private async Task WaitUntilNodeIsReadyAsync(Access access, BareMetalMachine machine, CancellationToken ct)
+    {
+        if (machine.NodeName is not { Length: > 0 } name)
+        {
+            return;
+        }
+
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ShellAnswer? answer = await OnAControlPlaneAsync(access, except: null, KubeadmScripts.NodeIsReady(name), Quick, ct);
+
+            if (answer is { Succeeded: true } && KubeadmScripts.ReadNodeIsReady(answer.Output))
+            {
+                return;
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        throw new TimeoutException($"{machine.Address} has started again, but Kubernetes does not call its node ready yet. Look at the node on the cluster's Nodes tab before restarting another machine.");
+    }
+
+    /// <summary>
+    /// Open a machine's node to new work again. The cluster's API can be away for a moment
+    /// right after a control plane restarted, so it is asked for up to a minute. Returns a
+    /// sentence for the operator when the node is still closed, and nothing when it is open.
+    /// </summary>
+    private async Task<string> OpenNodeAgainAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct)
+    {
+        string? why = null;
+
+        for (int attempt = 0; attempt < Math.Min(pace.Attempts, 12); attempt++)
+        {
+            why = await reopenNode(tenantId, clusterId, address, ct);
+
+            if (why is null)
+            {
+                return "";
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        return $" Its node is still closed to new work ({why}). Open it on the cluster's Nodes tab with Uncordon.";
     }
 
     // ──────── Taking a whole cluster down ────────

@@ -133,7 +133,7 @@ public sealed class BareMetalSeamlessLiveTests : IDisposable
         KubeadmClusterService kubeadm = new KubeadmClusterService(
             testDb.Factory, vault, shell, store,
             (tenant, cluster, ct) => InstallAsync(lifecycle, tenant, cluster, CatalogPodNetwork.ComponentKey, []),
-            NullLogger<KubeadmClusterService>.Instance);
+            NodeWork.StaysWhereItIs, NodeWork.NothingToReopen, NullLogger<KubeadmClusterService>.Instance);
 
         TalosClusterService talos = new TalosClusterService(
             testDb.Factory, vault, TalosProcess.RunAsync, store,
