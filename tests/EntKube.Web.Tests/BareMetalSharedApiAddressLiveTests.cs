@@ -139,7 +139,7 @@ public sealed partial class BareMetalSharedApiAddressLiveTests(ITestOutputHelper
 
         BareMetalClusters door = new BareMetalClusters(
             talos, kubeadm, new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory)),
-            TcpKnock.SomethingAnswersAsync);
+            new RollingRestart(testDb.Factory, talos, kubeadm, NullLogger<RollingRestart>.Instance), TcpKnock.SomethingAnswersAsync);
 
         // ── Before anything exists, nobody is at the address.
 

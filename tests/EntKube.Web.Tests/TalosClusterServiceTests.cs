@@ -515,7 +515,7 @@ public class TalosClusterServiceTests : IDisposable
     // ──────── Snapshots on a schedule, and how long they are kept ────────
 
     private EtcdSnapshotSchedule Schedule() =>
-        new EtcdSnapshotSchedule(testDb.Factory, new BareMetalClusters(Build(), NoKubeadm(), Essentials()), store, NullLogger<EtcdSnapshotSchedule>.Instance);
+        new EtcdSnapshotSchedule(testDb.Factory, new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling()), store, NullLogger<EtcdSnapshotSchedule>.Instance);
 
     private BareMetalEssentialsInstaller Essentials() =>
         new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory));
@@ -525,7 +525,7 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange — the operator chose replicated volumes and said nothing about an image.
         machines.Waiting("10.0.0.21");
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
         NewTalosCluster request = Request() with { Volumes = BareMetalStorage.Replicated };
 
         // Act
@@ -549,7 +549,7 @@ public class TalosClusterServiceTests : IDisposable
         // A closed site cannot reach the image factory and builds its own image with the same
         // extensions. What the operator typed is what the machines are installed from.
         machines.Waiting("10.0.0.21");
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
         NewTalosCluster request = Request() with { Volumes = BareMetalStorage.Replicated, InstallImage = "registry.internal/talos/installer:v1.14.7" };
 
         BareMetalOutcome outcome = await door.CreateAsync(tenantId, request);
@@ -562,7 +562,7 @@ public class TalosClusterServiceTests : IDisposable
     public async Task Create_WithLocalVolumes_UsesTheStockImageAndMountsNothing()
     {
         machines.Waiting("10.0.0.21");
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
 
         BareMetalOutcome outcome = await door.CreateAsync(tenantId, Request() with { Volumes = BareMetalStorage.LocalVolumes });
 
@@ -708,7 +708,7 @@ public class TalosClusterServiceTests : IDisposable
         // Arrange — the address the operator typed is their own load balancer's.
         machines.Waiting("10.0.0.21");
         List<string> knockedAt = [];
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), (host, port, _) =>
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling(), (host, port, _) =>
         {
             knockedAt.Add($"{host}:{port}");
             return Task.FromResult(true);
@@ -731,7 +731,7 @@ public class TalosClusterServiceTests : IDisposable
         machines.Waiting("10.0.0.21");
         machines.Waiting("10.0.0.51");
         int knocks = 0;
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), (_, _, _) =>
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling(), (_, _, _) =>
         {
             knocks++;
             return Task.FromResult(false);
@@ -1326,7 +1326,7 @@ public class TalosClusterServiceTests : IDisposable
         // Arrange
         Guid clusterId = await ACluster(controlPlanes: 1);
         machines.HandsOutKubeconfigsUntil = PretendMachines.RenewedUntil;
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
 
         // Act
         BareMetalOutcome outcome = await door.RenewCertificatesAsync(tenantId, clusterId);
@@ -2100,7 +2100,7 @@ public class TalosClusterServiceTests : IDisposable
         // Arrange
         Guid clusterId = await ACluster(controlPlanes: 1);
         await AWorker(clusterId, "10.0.0.31");
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
 
         // Act
         BareMetalOutcome outcome = await door.RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), withoutMovingWork: true);
@@ -2142,7 +2142,7 @@ public class TalosClusterServiceTests : IDisposable
         }
 
         machines.Asked.Clear();
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
 
         // Act
         Func<Task> act = () => door.RestartMachineAsync(tenantId, clusterId, machineId);
@@ -2154,8 +2154,8 @@ public class TalosClusterServiceTests : IDisposable
 
     // ──────── Restarting every machine, one at a time ────────
 
-    private TalosRollingRestart RollingRestart() =>
-        new TalosRollingRestart(testDb.Factory, Build(), NullLogger<TalosRollingRestart>.Instance);
+    private RollingRestart Rolling() =>
+        new RollingRestart(testDb.Factory, Build(), NoKubeadm(), NullLogger<RollingRestart>.Instance);
 
     /// <summary>Three control planes and two workers, all settled members.</summary>
     private async Task<Guid> AClusterOfFive()
@@ -2179,7 +2179,7 @@ public class TalosClusterServiceTests : IDisposable
         Guid clusterId = await AClusterOfFive();
 
         // Act
-        BareMetalOutcome outcome = await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        BareMetalOutcome outcome = await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Assert — the restarting itself is done in the background, one machine at a time.
         outcome.Succeeded.Should().BeTrue(outcome.Message);
@@ -2204,7 +2204,7 @@ public class TalosClusterServiceTests : IDisposable
         }
 
         // Act
-        BareMetalOutcome outcome = await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        BareMetalOutcome outcome = await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Assert
         outcome.Message.Should().Contain("4 machines");
@@ -2224,7 +2224,7 @@ public class TalosClusterServiceTests : IDisposable
         }
 
         // Act
-        BareMetalOutcome outcome = await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        BareMetalOutcome outcome = await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Assert — a run with nobody in line would "finish" at once and say every machine was restarted.
         outcome.Succeeded.Should().BeFalse();
@@ -2237,10 +2237,10 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act
-        BareMetalOutcome again = await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: true, RestartDay.AddMinutes(1));
+        BareMetalOutcome again = await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: true, RestartDay.AddMinutes(1));
 
         // Assert — and the first one's choices stand.
         again.Succeeded.Should().BeFalse();
@@ -2257,7 +2257,7 @@ public class TalosClusterServiceTests : IDisposable
         Guid clusterId = await AClusterOfFive();
 
         // Act
-        BareMetalOutcome outcome = await Build().RestartAllAsync(Guid.NewGuid(), clusterId, withoutMovingWork: false, RestartDay);
+        BareMetalOutcome outcome = await Rolling().AskAsync(Guid.NewGuid(), clusterId, withoutMovingWork: false, RestartDay);
 
         // Assert
         outcome.Succeeded.Should().BeFalse();
@@ -2266,9 +2266,30 @@ public class TalosClusterServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task TheSharedDoor_AskedToRestartAllMachinesOfAKubeadmCluster_SaysItCannot()
+    public async Task TheSharedDoor_HandsARestartOfAllMachinesToTheLine()
     {
         // Arrange
+        Guid clusterId = await AClusterOfFive();
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
+
+        // Act
+        BareMetalOutcome asked = await door.RestartAllMachinesAsync(tenantId, clusterId, withoutMovingWork: true);
+        BareMetalCluster running = await Stored(clusterId);
+        BareMetalOutcome stopped = await door.StopRestartingAllMachinesAsync(tenantId, clusterId);
+
+        // Assert
+        asked.Succeeded.Should().BeTrue(asked.Message);
+        running.RestartAllStartedAt.Should().NotBeNull();
+        running.RestartAllWithoutMovingWork.Should().BeTrue("the operator's choice is passed on");
+        stopped.Succeeded.Should().BeTrue(stopped.Message);
+        (await StillWaiting(clusterId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ARunThatCannotEvenReachItsMachines_EndsWithTheReason_InsteadOfTryingForEver()
+    {
+        // Arrange — a kubeadm cluster whose SSH key is not in the vault. Asking for a restart
+        // of one of its machines does not answer "no": it fails outright.
         Guid clusterId = await AClusterOfFive();
 
         using (ApplicationDbContext db = testDb.CreateContext())
@@ -2277,15 +2298,19 @@ public class TalosClusterServiceTests : IDisposable
             await db.SaveChangesAsync();
         }
 
-        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials());
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act
-        BareMetalOutcome outcome = await door.RestartAllMachinesAsync(tenantId, clusterId, withoutMovingWork: false);
+        await Rolling().RunOnceAsync(RestartDay);
 
-        // Assert
-        outcome.Succeeded.Should().BeFalse();
-        outcome.Message.Should().Contain("only for Talos");
+        // Assert — left alone, every pass would fail the same way, and the panel would say
+        // "restarting" until somebody thought to stop it.
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().BeNull();
+        stored.RestartAllNote.Should().StartWith("Stopped at 10.0.0.31").And.Contain("SSH key is not in the vault");
+        stored.RestartAllNote.Should().Contain("Not restarted: 10.0.0.31, 10.0.0.32, 10.0.0.21, 10.0.0.22, 10.0.0.23");
         (await StillWaiting(clusterId)).Should().BeEmpty();
+        machines.Asked.Should().BeEmpty();
     }
 
     [Fact]
@@ -2293,10 +2318,10 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange — a restart that goes wrong costs least on a worker, so those go first.
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act
-        List<string> order = TalosRollingRestart.InOrder(await Stored(clusterId)).Select(m => m.Address).ToList();
+        List<string> order = RollingRestart.InOrder(await Stored(clusterId)).Select(m => m.Address).ToList();
 
         // Assert
         order.Should().Equal("10.0.0.31", "10.0.0.32", "10.0.0.21", "10.0.0.22", "10.0.0.23");
@@ -2325,7 +2350,7 @@ public class TalosClusterServiceTests : IDisposable
         };
 
         // Act
-        List<string> order = TalosRollingRestart.InOrder(cluster).Select(m => m.Address).ToList();
+        List<string> order = RollingRestart.InOrder(cluster).Select(m => m.Address).ToList();
 
         // Assert
         order.Should().Equal("10.0.0.31", "10.0.0.32", "10.0.0.21", "10.0.0.22", "10.0.0.23");
@@ -2336,10 +2361,10 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Assert
         machines.Restarts.Should().Equal("10.0.0.31");
@@ -2352,12 +2377,12 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act — more passes than machines: the extra ones must find nothing to do.
         for (int pass = 0; pass < 8; pass++)
         {
-            await RollingRestart().RunOnceAsync(RestartDay.AddMinutes(pass));
+            await Rolling().RunOnceAsync(RestartDay.AddMinutes(pass));
         }
 
         // Assert
@@ -2373,10 +2398,10 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: true, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: true, RestartDay);
 
         // Act
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Assert
         machines.Restarts.Should().Equal("10.0.0.31");
@@ -2388,10 +2413,10 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Assert
         nodesEmptied.Should().Equal(("10.0.0.31", 0));
@@ -2402,13 +2427,13 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange — the first worker is restarted; the second does not answer.
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
         machines.Dies("10.0.0.32");
 
         // Act
         for (int pass = 0; pass < 6; pass++)
         {
-            await RollingRestart().RunOnceAsync(RestartDay.AddMinutes(pass));
+            await Rolling().RunOnceAsync(RestartDay.AddMinutes(pass));
         }
 
         // Assert — going on to the control planes with a machine in an unknown state is how a
@@ -2426,7 +2451,7 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange — somebody is adding a machine. That is no failure of the restart.
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         using (ApplicationDbContext db = testDb.CreateContext())
         {
@@ -2437,7 +2462,7 @@ public class TalosClusterServiceTests : IDisposable
         }
 
         // Act
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Assert
         machines.Restarts.Should().BeEmpty();
@@ -2451,7 +2476,7 @@ public class TalosClusterServiceTests : IDisposable
             await db.SaveChangesAsync();
         }
 
-        await RollingRestart().RunOnceAsync(RestartDay.AddMinutes(1));
+        await Rolling().RunOnceAsync(RestartDay.AddMinutes(1));
         machines.Restarts.Should().Equal("10.0.0.31");
     }
 
@@ -2460,12 +2485,12 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange — one machine done, four to go.
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Act
-        BareMetalOutcome stopped = await Build().StopRestartingAllAsync(tenantId, clusterId);
-        await RollingRestart().RunOnceAsync(RestartDay.AddMinutes(1));
+        BareMetalOutcome stopped = await Rolling().StopAsync(tenantId, clusterId);
+        await Rolling().RunOnceAsync(RestartDay.AddMinutes(1));
 
         // Assert
         stopped.Succeeded.Should().BeTrue(stopped.Message);
@@ -2483,7 +2508,7 @@ public class TalosClusterServiceTests : IDisposable
         Guid clusterId = await AClusterOfFive();
 
         // Act
-        BareMetalOutcome stopped = await Build().StopRestartingAllAsync(tenantId, clusterId);
+        BareMetalOutcome stopped = await Rolling().StopAsync(tenantId, clusterId);
 
         // Assert
         stopped.Succeeded.Should().BeFalse();
@@ -2496,7 +2521,7 @@ public class TalosClusterServiceTests : IDisposable
         // Arrange — two copies of EntKube run side by side. Both saw 10.0.0.31 first in line;
         // the other copy has restarted it and taken it out of the line since.
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
         Guid machineId = await MachineId(clusterId, "10.0.0.31");
 
         using (ApplicationDbContext db = testDb.CreateContext())
@@ -2520,7 +2545,7 @@ public class TalosClusterServiceTests : IDisposable
         // Arrange — if the cluster were let go of first, another copy of EntKube could take the
         // same machine in the moment between. So we look while the cluster is still held.
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
         DateTime? queuedWhileHeld = DateTime.MaxValue;
         string? markWhileLooking = null;
 
@@ -2532,7 +2557,7 @@ public class TalosClusterServiceTests : IDisposable
         };
 
         // Act
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Assert
         markWhileLooking.Should().Be("restarting 10.0.0.31");
@@ -2544,7 +2569,7 @@ public class TalosClusterServiceTests : IDisposable
     {
         // Arrange
         Guid clusterId = await AClusterOfFive();
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay);
 
         // Act — the operator restarts the last control plane themselves, out of turn.
         BareMetalOutcome byHand = await Build().RestartMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.23"), RestartDay);
@@ -2561,7 +2586,7 @@ public class TalosClusterServiceTests : IDisposable
         await AClusterOfFive();
 
         // Act
-        await RollingRestart().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay);
 
         // Assert
         machines.Asked.Should().BeEmpty();
@@ -2573,7 +2598,7 @@ public class TalosClusterServiceTests : IDisposable
         // Arrange — only one worker is in line, and it is taken out of the cluster.
         Guid clusterId = await ACluster(controlPlanes: 1);
         await AWorker(clusterId, "10.0.0.31");
-        await Build().RestartAllAsync(tenantId, clusterId, withoutMovingWork: true, RestartDay);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: true, RestartDay);
 
         using (ApplicationDbContext db = testDb.CreateContext())
         {
@@ -2584,7 +2609,7 @@ public class TalosClusterServiceTests : IDisposable
         // Act
         for (int pass = 0; pass < 3; pass++)
         {
-            await RollingRestart().RunOnceAsync(RestartDay.AddMinutes(pass));
+            await Rolling().RunOnceAsync(RestartDay.AddMinutes(pass));
         }
 
         // Assert

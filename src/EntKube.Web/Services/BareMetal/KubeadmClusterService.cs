@@ -555,9 +555,13 @@ public class KubeadmClusterService(
     /// moved to other machines first, unless the operator says not to; when something may
     /// not be moved, the machine is not restarted and the operator reads why. And EntKube
     /// stays until it has seen the machine back.
+    ///
+    /// A restart of all machines (<see cref="RollingRestart"/>) comes here once for each
+    /// machine in its line, and says so with <paramref name="onlyInItsTurn"/>.
     /// </summary>
     public async Task<BareMetalOutcome> RestartMachineAsync(
-        Guid tenantId, Guid clusterId, Guid machineId, bool withoutMovingWork = false, CancellationToken ct = default)
+        Guid tenantId, Guid clusterId, Guid machineId, bool withoutMovingWork = false, bool onlyInItsTurn = false,
+        CancellationToken ct = default)
     {
         Access? access = await OpenAsync(tenantId, clusterId, ct);
         BareMetalMachine? machine = access?.Cluster.Machines.FirstOrDefault(m => m.Id == machineId);
@@ -592,7 +596,13 @@ public class KubeadmClusterService(
 
                 if (!decision.Allowed)
                 {
-                    return BareMetalOutcome.Refused(decision.Reason);
+                    // "Somebody else is busy with this cluster" is no verdict on the restart
+                    // itself, and is said in a way a restart of all machines can tell apart:
+                    // it waits for the other change instead of giving up.
+
+                    return cluster.HasChangeRunning(DateTime.UtcNow)
+                        ? BareMetalOutcome.NotNow(decision.Reason, clusterId)
+                        : BareMetalOutcome.Refused(decision.Reason);
                 }
             }
 
@@ -605,11 +615,21 @@ public class KubeadmClusterService(
 
         if (!await records.TryClaimChangeAsync(cluster.Id, $"restarting {machine.Address}", ct))
         {
-            return BareMetalOutcome.Refused(OneAtATime);
+            return BareMetalOutcome.NotNow(OneAtATime, clusterId);
         }
 
         try
         {
+            // A restart of all machines works through a line, and more than one copy of
+            // EntKube may be working through it. Now that the cluster is ours, we look once
+            // more: if another copy has restarted this machine since, it is not restarted
+            // a second time.
+
+            if (onlyInItsTurn && !await records.IsQueuedForRestartAsync(machine.Id, ct))
+            {
+                return BareMetalOutcome.NotNow($"{machine.Address} is no longer waiting for a restart.", clusterId);
+            }
+
             // Before the order is given we note which start this is. That is how we later
             // tell "it is back" from "it has not gone down yet": a machine told to restart
             // keeps answering for some seconds while it winds down.
@@ -655,6 +675,15 @@ public class KubeadmClusterService(
             }
 
             BareMetalOutcome outcome = await RestartAndStayAsync(access, machine, startBefore, ct);
+
+            if (outcome.Succeeded)
+            {
+                // If the machine stood in line for a restart of all machines, it has had its
+                // turn, whoever gave it. This is written down while the cluster is still
+                // ours, so that nobody can take the same machine in between.
+
+                await records.UnqueueRestartAsync(machine.Id, ct);
+            }
 
             // However the restart went, a node we closed is opened again: a machine that
             // comes back later, by itself or by hand, should take work without anybody

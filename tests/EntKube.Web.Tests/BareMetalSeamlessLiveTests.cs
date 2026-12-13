@@ -141,7 +141,8 @@ public sealed class BareMetalSeamlessLiveTests : IDisposable
             NullLogger<TalosClusterService>.Instance, TalosPacing.Patient);
 
         BareMetalClusters door = new BareMetalClusters(
-            talos, kubeadm, new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory)));
+            talos, kubeadm, new BareMetalEssentialsInstaller(testDb.Factory, new ClusterBlueprintService(testDb.Factory)),
+            new RollingRestart(testDb.Factory, talos, kubeadm, NullLogger<RollingRestart>.Instance));
 
         // ── Asked once: the addresses and the volumes go in with the request for the cluster.
 

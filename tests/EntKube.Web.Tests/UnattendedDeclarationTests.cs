@@ -60,7 +60,7 @@ public class UnattendedDeclarationTests
         "SupplyChainScanService:supply-chain-scan",
         "SupportMailPoller:support-mail-poller",
         "TalosKubeconfigSchedule:talos-kubeconfig-schedule",
-        "TalosRollingRestart:talos-rolling-restart",
+        "RollingRestart:bare-metal-rolling-restart",
         "TelemetryAlertEvaluator:telemetry-alert-evaluator",
         "TicketFollowUpSweep:ticket-follow-up",
         "ErrorScanSweep:error-scan",
