@@ -3,6 +3,7 @@
 @using EntKube.Web.Services.BareMetal
 @inject BareMetalClusters Clusters
 @inject BareMetalEssentialsInstaller Essentials
+@inject KubernetesUpgrade KubernetesUpgrades
 @inject StorageService Storage
 @inject ToastService Toasts
 
@@ -214,6 +215,78 @@
                     {
                         <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRenew = true">Renew now…</button>
                     }
+                }
+            </div>
+
+            @* Kubernetes itself. The operator names a newer release; EntKube takes the cluster
+               to it in the background, and this box shows whether that is running and how the
+               last one ended. *@
+            <div class="border rounded p-3 mb-3">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <div class="fw-semibold me-auto">Kubernetes @cluster.KubernetesVersion</div>
+
+                    @if (cluster.KubernetesUpgradeStartedAt is not null)
+                    {
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="LookAgain">
+                            <i class="bi bi-arrow-repeat me-1"></i>Look again
+                        </button>
+
+                        @if (CanManage)
+                        {
+                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="StopUpgradingKubernetes">Stop</button>
+                        }
+                    }
+                    else if (CanManage && confirmKubernetesUpgrade)
+                    {
+                        @* On Talos the work on the machines is not moved, so there is nothing to choose. *@
+                        @if (cluster.Base == BareMetalBase.Kubeadm)
+                        {
+                            <span class="form-check form-check-inline small me-2">
+                                <input class="form-check-input" type="checkbox" id="bm-k8s-move" @bind="moveWorkFirst" disabled="@busy" />
+                                <label class="form-check-label" for="bm-k8s-move">Move what runs on each machine to other machines first</label>
+                            </span>
+                        }
+
+                        <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="UpgradeKubernetes">Yes, upgrade to @kubernetesTarget.Trim()</button>
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmKubernetesUpgrade = false">Cancel</button>
+                    }
+                    else if (CanManage)
+                    {
+                        <input class="form-control form-control-sm font-monospace" style="width: 8rem" placeholder="1.37.5" aria-label="Kubernetes release to upgrade to"
+                               @bind="kubernetesTarget" @bind:event="oninput" disabled="@busy" />
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@(busy || string.IsNullOrWhiteSpace(kubernetesTarget))" @onclick="AskAboutKubernetes">Upgrade…</button>
+                    }
+                </div>
+
+                @if (cluster.KubernetesUpgradeStartedAt is not null)
+                {
+                    <div class="small mt-2">
+                        <span class="spinner-border spinner-border-sm me-1"></span>
+                        Upgrading to Kubernetes @cluster.KubernetesUpgradeTo since @cluster.KubernetesUpgradeStartedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC.
+                        This goes on in the background; you can close the page.
+                    </div>
+                }
+                else if (confirmKubernetesUpgrade && cluster.Base == BareMetalBase.Talos)
+                {
+                    <div class="small text-muted mt-2">
+                        Talos fetches the new images onto every machine, then takes the control planes one at a time and then
+                        every machine's kubelet. No machine is restarted. Kubernetes is not taken back to an older release
+                        afterwards. It goes on in the background and takes from a few minutes to half an hour.
+                    </div>
+                }
+                else if (confirmKubernetesUpgrade)
+                {
+                    <div class="small text-muted mt-2">
+                        Every machine is upgraded, one at a time: control planes first, then workers. No machine is restarted,
+                        but the kubelet on each is, and the control-plane parts on each control plane. EntKube stops at the first
+                        machine that cannot be upgraded. Kubernetes is not taken back to an older release afterwards. The pod
+                        network and the other add-ons are not upgraded by this. It goes on in the background and takes a few
+                        minutes for each machine.
+                    </div>
+                }
+                else if (cluster.KubernetesUpgradeNote is not null)
+                {
+                    <div class="small mt-2 @(cluster.KubernetesUpgradeNote.StartsWith("The cluster runs") ? "text-muted" : "text-danger")">Last upgrade: @cluster.KubernetesUpgradeNote</div>
                 }
             </div>
 
@@ -689,6 +762,8 @@
     private bool moveWorkFirst = true;
     private bool confirmRestartAll;
     private bool confirmIsUpgrade;
+    private bool confirmKubernetesUpgrade;
+    private string kubernetesTarget = "";
     private bool allAreUpgraded;
     private IReadOnlyDictionary<string, string?>? talosVersions;
     private string newAddress = "";
@@ -1112,6 +1187,74 @@
         try
         {
             await ShowAsync(await Clusters.RestartAllMachinesAsync(TenantId, ClusterId, withoutMovingWork: !moveWorkFirst), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>
+    /// Before the question is shown, the release is checked against the one the cluster
+    /// runs, so that a typing mistake is answered at once and not after a confirmation.
+    /// </summary>
+    private void AskAboutKubernetes()
+    {
+        if (cluster is null)
+        {
+            return;
+        }
+
+        KubernetesUpgradeDecision decision = KubernetesUpgradeRules.MayUpgrade(cluster.KubernetesVersion, kubernetesTarget.Trim());
+
+        if (!decision.Allowed)
+        {
+            Toasts.Error(decision.Reason);
+            return;
+        }
+
+        moveWorkFirst = true;
+        confirmKubernetesUpgrade = true;
+    }
+
+    /// <summary>
+    /// Ask for the cluster to be taken to the release that was typed. Nothing is upgraded
+    /// while the operator waits: EntKube does it in the background and this panel shows it.
+    /// </summary>
+    private async Task UpgradeKubernetes()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Checking that the cluster can be taken to that release.";
+        confirmKubernetesUpgrade = false;
+
+        try
+        {
+            await ShowAsync(await KubernetesUpgrades.AskAsync(TenantId, ClusterId, kubernetesTarget, withoutMovingWork: !moveWorkFirst, DateTime.UtcNow), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task StopUpgradingKubernetes()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Stopping.";
+
+        try
+        {
+            await ShowAsync(await KubernetesUpgrades.StopAsync(TenantId, ClusterId), lookAtEtcd: false);
         }
         finally
         {

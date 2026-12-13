@@ -126,6 +126,8 @@ internal static class FleetModel
             entity.Ignore(b => b.HasEssentialsPlanned);
             entity.Property(b => b.ChangeInProgress).HasMaxLength(200);
             entity.Property(b => b.RestartAllNote).HasMaxLength(2000);
+            entity.Property(b => b.KubernetesUpgradeTo).HasMaxLength(20);
+            entity.Property(b => b.KubernetesUpgradeNote).HasMaxLength(2000);
             entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
 
             entity.HasOne(b => b.Cluster)

@@ -841,6 +841,224 @@ public class KubeadmClusterService(
         return $" Its node is still closed to new work ({why}). Open it on the cluster's Nodes tab with Uncordon.";
     }
 
+    // ──────── Upgrading Kubernetes ────────
+
+    /// <summary>
+    /// Take the next machine of the cluster to a newer Kubernetes, and say whether that was
+    /// the last. An upgrade of the whole cluster is this, called again and again
+    /// (<see cref="KubernetesUpgrade"/> does the calling, in the background).
+    ///
+    /// The order is the one kubeadm asks for: control planes first, then workers, each by
+    /// address. A kubelet may be older than the API server it talks to but never newer, so
+    /// the machines that run the cluster go first. No machine is skipped: when the next one
+    /// does not answer, nothing after it is touched.
+    ///
+    /// Which machine is next is not written down anywhere. Each machine is asked which
+    /// kubelet it has, and the first that is behind is taken. So a run that was broken off,
+    /// by a failure or by EntKube stopping, goes on where it was when it is asked for again.
+    ///
+    /// One machine's turn has two halves. First the new kubeadm, which on a control plane
+    /// replaces the API server, the controller manager, the scheduler and etcd on that
+    /// machine. Then, with the work moved to other machines, the new kubelet. The machine
+    /// itself is not restarted.
+    /// </summary>
+    public async Task<KubernetesStep> UpgradeKubernetesOnNextMachineAsync(
+        Guid tenantId, Guid clusterId, string to, bool withoutMovingWork, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return KubernetesStep.NotDone(BareMetalOutcome.Refused("Bare-metal cluster not found."));
+        }
+
+        BareMetalCluster cluster = access.Cluster;
+
+        // One thing at a time happens to a cluster's machines. Whoever else is at work is
+        // waited for; that is not a verdict on the upgrade.
+
+        if (!await records.TryClaimChangeAsync(cluster.Id, $"upgrading Kubernetes to {to}", ct))
+        {
+            return KubernetesStep.NotDone(BareMetalOutcome.NotNow(OneAtATime, clusterId));
+        }
+
+        try
+        {
+            List<BareMetalMachine> inOrder = cluster.Machines
+                .Where(m => m.State == BareMetalMachineState.Member)
+                .OrderBy(m => m.Role == BareMetalMachineRole.ControlPlane ? 0 : 1)
+                .ThenBy(m => m.Address, StringComparer.Ordinal)
+                .ToList();
+
+            foreach (BareMetalMachine machine in inOrder)
+            {
+                ShellAnswer asked = await shell.RunAsync(access.To(machine), KubeadmScripts.KubeletRuns(), Quick, ct);
+                string? runs = asked.Succeeded ? KubeadmScripts.ReadKubeletRuns(asked.Output) : null;
+
+                if (runs is null)
+                {
+                    return KubernetesStep.NotDone(BareMetalOutcome.Refused(
+                        $"{machine.Address} does not answer, or does not say which Kubernetes it runs, so the upgrade does not go past it: {Brief(asked.Said)} Bring the machine back, or remove it from the cluster, and ask for the upgrade again; it goes on from here.", clusterId));
+                }
+
+                if (runs == to)
+                {
+                    continue;
+                }
+
+                KubernetesUpgradeDecision decision = KubernetesUpgradeRules.MayUpgrade(runs, to);
+
+                if (!decision.Allowed)
+                {
+                    return KubernetesStep.NotDone(BareMetalOutcome.Refused(
+                        $"{machine.Address} runs Kubernetes {runs} and was not upgraded. {decision.Reason.Replace("This cluster runs", "It runs").Replace("which this cluster runs", "which this machine runs")}", clusterId));
+                }
+
+                return KubernetesStep.NotDone(await UpgradeKubernetesOnAsync(tenantId, access, machine, to, withoutMovingWork, ct));
+            }
+
+            // Nobody is behind any more. Only now does the cluster count as running the new
+            // release: a machine added from here on is prepared with it.
+
+            await records.SetKubernetesVersionAsync(cluster.Id, to, ct);
+
+            return new KubernetesStep(BareMetalOutcome.Done($"Every machine runs Kubernetes {to}.", clusterId), Finished: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Upgrading Kubernetes on kubeadm cluster {ClusterId} failed", clusterId);
+            return KubernetesStep.NotDone(BareMetalOutcome.Refused($"The upgrade did not finish: {ex.Message}", clusterId));
+        }
+        finally
+        {
+            await records.ReleaseChangeAsync(cluster.Id, ct);
+        }
+    }
+
+    /// <summary>One machine's turn: kubeadm, the work moved, the kubelet, and the node seen back on the new release.</summary>
+    private async Task<BareMetalOutcome> UpgradeKubernetesOnAsync(
+        Guid tenantId, Access access, BareMetalMachine machine, string to, bool withoutMovingWork, CancellationToken ct)
+    {
+        BareMetalCluster cluster = access.Cluster;
+        Guid clusterId = cluster.ClusterId;
+        bool holdsASeat = machine.Role == BareMetalMachineRole.ControlPlane;
+
+        if (holdsASeat)
+        {
+            // kubeadm stops this machine's etcd and API server and starts the new ones. For
+            // that moment the others have to agree without it, exactly as during a restart.
+
+            ControlPlaneView view = await ObserveAsync(access, ct);
+            EtcdMember? seat = view.Members.FirstOrDefault(m => m.Address == machine.Address);
+
+            if (seat is not null)
+            {
+                ControlPlaneDecision decision = ControlPlaneRules.MayRestart(view.Members, seat.Id, anotherChangeIsRunning: false);
+
+                if (!decision.Allowed)
+                {
+                    return BareMetalOutcome.Refused($"Kubernetes on {machine.Address} was not upgraded. {decision.Reason}", clusterId);
+                }
+            }
+        }
+
+        // The first half. It can take minutes: the new images are fetched first.
+
+        ShellAnswer kubeadm = await shell.RunAsync(access.To(machine), KubeadmScripts.UpgradeKubeadm(to, holdsASeat), VerySlow, ct);
+
+        if (!kubeadm.Succeeded || KubeadmScripts.ReadUpgraded(kubeadm.Output) is null)
+        {
+            return BareMetalOutcome.Refused(
+                $"Kubernetes on {machine.Address} was not upgraded: {Brief(kubeadm.Said)} The whole of what kubeadm said is on the machine in /var/log/entkube-kubeadm-upgrade.log. Asking for the upgrade again tries this machine again.", clusterId);
+        }
+
+        try
+        {
+            if (holdsASeat)
+            {
+                // Its etcd was replaced a moment ago. The work is not moved, and the next
+                // machine is not looked at, before it serves again.
+
+                await WaitUntilSeatAnswersAsync(access, machine.Address, ct);
+            }
+
+            // The second half begins with the work on the machine, as before a restart.
+
+            bool hasSomewhereToGo = cluster.Machines.Count(m => m.State == BareMetalMachineState.Member) > 1;
+            bool openItAfterwards = false;
+            string moved = "";
+
+            if (!withoutMovingWork && hasSomewhereToGo)
+            {
+                NodeEmptied emptied = await emptyNode(tenantId, clusterId, machine.Address, ct);
+
+                if (emptied.Problem is not null)
+                {
+                    string stillClosed = emptied.WasAlreadyClosed ? "" : await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct);
+
+                    return BareMetalOutcome.Refused(
+                        $"What runs on {machine.Address} could not be moved to other machines, so its kubelet was not upgraded: {emptied.Problem.TrimEnd('.')}.{stillClosed} Its kubeadm is already the new one; asking for the upgrade again goes on with this machine. You can choose to upgrade without moving anything first; the containers on each machine may then be started again as its kubelet is replaced, whatever a disruption budget says.", clusterId);
+                }
+
+                openItAfterwards = !emptied.WasAlreadyClosed;
+
+                moved = emptied.WasAlreadyClosed
+                    ? " What ran on it was moved to other machines first. Its node was closed to new work before the upgrade and was left closed."
+                    : " What ran on it was moved to other machines first.";
+            }
+
+            ShellAnswer kubelet = await shell.RunAsync(access.To(machine), KubeadmScripts.UpgradeKubelet(to), Slow, ct);
+
+            BareMetalOutcome outcome = kubelet.Succeeded
+                ? await NodeIsSeenOnAsync(access, machine, to, ct)
+                : BareMetalOutcome.Refused($"The kubelet on {machine.Address} was not upgraded: {Brief(kubelet.Said)} Asking for the upgrade again tries this machine again.", clusterId);
+
+            // However it went, a node we closed is opened again.
+
+            string leftClosed = openItAfterwards ? await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct) : "";
+
+            return outcome with { Message = outcome.Message + (outcome.Succeeded ? moved : "") + leftClosed };
+        }
+        catch (TimeoutException ex)
+        {
+            logger.LogWarning(ex, "Upgrading Kubernetes on {Address} of kubeadm cluster {ClusterId} was not seen to finish", machine.Address, clusterId);
+            return BareMetalOutcome.Refused(ex.Message, clusterId);
+        }
+    }
+
+    /// <summary>
+    /// The kubelet was replaced and started. The machine counts as upgraded when Kubernetes
+    /// itself says so: its node is ready, and has reported in with the new kubelet. Asked of
+    /// another control plane when there is one, so that it is the cluster's view.
+    /// </summary>
+    private async Task<BareMetalOutcome> NodeIsSeenOnAsync(Access access, BareMetalMachine machine, string to, CancellationToken ct)
+    {
+        Guid clusterId = access.Cluster.ClusterId;
+
+        if (machine.NodeName is not { Length: > 0 } name)
+        {
+            // A machine whose node name EntKube never learnt is taken at its own word.
+            return BareMetalOutcome.Done($"{machine.Address} runs Kubernetes {to} now.", clusterId);
+        }
+
+        string? notThisOne = access.ControlPlanes().Count(m => m.Address != machine.Address) > 0 ? machine.Address : null;
+
+        for (int attempt = 0; attempt < pace.Attempts; attempt++)
+        {
+            ShellAnswer? answer = await OnAControlPlaneAsync(access, except: notThisOne, KubeadmScripts.NodeRuns(name), Quick, ct);
+
+            if (answer is { Succeeded: true } && KubeadmScripts.ReadNodeRuns(answer.Output, to))
+            {
+                return BareMetalOutcome.Done($"{machine.Address} runs Kubernetes {to} now.", clusterId);
+            }
+
+            await Task.Delay(pace.Interval, ct);
+        }
+
+        return BareMetalOutcome.Refused(
+            $"The new kubelet was installed on {machine.Address}, but the machine has not reported in to Kubernetes as ready on {to}. Look at the node on the cluster's Nodes tab, and at the kubelet on the machine (journalctl -u kubelet), before asking for the upgrade again.", clusterId);
+    }
+
     // ──────── Taking a whole cluster down ────────
 
     /// <summary>

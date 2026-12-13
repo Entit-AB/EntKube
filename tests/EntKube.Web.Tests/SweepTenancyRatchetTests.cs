@@ -100,6 +100,7 @@ public class SweepTenancyRatchetTests
         ["KubeadmCertificateScheduleHost"] = ["KubeadmCertificateSchedule"],
         ["TalosKubeconfigScheduleHost"] = ["TalosKubeconfigSchedule", "TalosKubeletCertificateWatch"],
         ["RollingRestartHost"] = ["RollingRestart"],
+        ["KubernetesUpgradeHost"] = ["KubernetesUpgrade"],
     };
 
     /// <summary>Sweeps with no tenant-scoped work to do, and why.</summary>

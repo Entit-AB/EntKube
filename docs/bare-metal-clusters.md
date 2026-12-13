@@ -1,7 +1,7 @@
 # Clusters on bare metal
 
 **Status: Talos clusters, kubeadm clusters and the basics that make either usable are built;
-enrolment at boot, autoscaling and Kubernetes upgrades are design.** The section "What is built" says what
+enrolment at boot and autoscaling are design.** The section "What is built" says what
 exists. The sections "What a test cluster showed", "What the kubeadm machines showed" and "What
 asking once showed" record what was run.
 
@@ -147,9 +147,43 @@ Phase 1, for Talos:
   itself is not upgraded by any of this. kubeadm machines are not upgraded from here: their
   Linux belongs to whoever looks after them. See "What upgrading Talos showed".
 
+- **Kubernetes can be upgraded, on both kinds of cluster.** The Machines panel shows the release
+  the cluster runs; an operator types a newer one and EntKube takes the cluster to it in the
+  background. **Refused before anything is touched**: a release that is not written like
+  `1.37.4`, the release the cluster already runs, an older one (Kubernetes is not taken back), and
+  one more than a minor release ahead (1.35 goes to 1.37 through 1.36). It does not begin while
+  the machines are being restarted or upgraded one at a time, and the other way round. The
+  request is kept in the database, so the upgrade goes on when the page is closed and when
+  EntKube is restarted. It ends at the first thing that goes wrong, with the reason in a note
+  on the panel, and "Stop" ends it after what is being done right now. Machines that are
+  already on the new release stay on it. **Asking again goes on from where it stopped**, because
+  what is left is read off the machines and not off a list. Only when every machine is on the
+  new release does the cluster's record say so; machines added after that get the new release.
+  No machine is restarted. The pod network and the other add-ons are not upgraded by this.
+  - **On Talos** it is one order to one control plane, `talosctl upgrade-k8s --to`. Talos fetches
+    the new images onto every machine, takes the API server, controller manager and scheduler of
+    one control plane at a time, and then every kubelet. When asked, EntKube first runs the same
+    order with `--dry-run`: each Talos release installs a certain range of Kubernetes releases,
+    and a step it cannot take is refused with what `talosctl` said. The work on the machines is
+    not moved.
+  - **On kubeadm** it is one machine at a time over SSH: control planes first, then workers,
+    each by address, because a kubelet may be older than the API server but never newer. No
+    machine is skipped: when the next one does not answer, nothing after it is touched. A
+    machine's turn has two halves. First the package source is pointed at the new minor release
+    and the new `kubeadm` is installed; on a control plane it then asks the cluster which
+    release it has been upgraded to, and runs `kubeadm upgrade apply` when that is not yet the
+    new one (so the first control plane does it, once) and `kubeadm upgrade node` otherwise, as
+    every worker does. A control plane is only taken when the others can agree without it, by
+    the same rule as for a restart, and its etcd must answer again before anything goes on.
+    Then the work on the machine is moved to other machines (or not, as chosen when asking), the
+    new `kubelet` and `kubectl` are installed, the kubelet is started again, and EntKube waits
+    until Kubernetes says the node is ready and has reported in with the new kubelet. A node
+    EntKube closed is opened again, however it went. See "What upgrading Kubernetes showed".
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
-`TalosKubeletCertificateWatch`, `RollingRestart`, `TalosUpgradeRules`),
+`TalosKubeletCertificateWatch`, `RollingRestart`, `TalosUpgradeRules`, `KubernetesUpgrade`,
+`KubernetesUpgradeRules`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -296,7 +330,8 @@ dates), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving the 
 restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
-one week), Kubernetes upgrades, Talos upgrades to any release but EntKube's own, enrolment at boot and autoscaling. For kubeadm also:
+one week), Talos upgrades to any release but EntKube's own, upgrading the pod network and the
+other add-ons along with Kubernetes, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift (so EntKube does not
 know which machines wait for a restart), and replacing the three certificate authorities, which
 last ten years.
@@ -779,6 +814,61 @@ The test passed on its first run, in ten and a half minutes including building t
 Talos v1.14.8 existed when this was run. EntKube upgrades to v1.14.7 because that is the release
 its `talosctl` belongs to; a newer Talos comes with a newer EntKube.
 
+## What upgrading Kubernetes showed
+
+On kubeadm, through `KubeadmKubernetesUpgradeLiveTests`: three control planes that share the API
+address and a worker, four Ubuntu 24.04 machines, built with Kubernetes 1.37.3 and taken to
+1.37.4 by the service, with the application's own way to Kubernetes for moving the work. The
+test calls the background task's pass itself, and asks the cluster's address for its nodes once
+a second meanwhile.
+
+| Step | What happened |
+| --- | --- |
+| Asked for 1.36.0 | Refused: older than what the cluster runs |
+| Asked for 1.37.4 | Taken, and worked through in 11 minutes 39 seconds. The first control plane took 3:35, the second 3:46, the third 3:25, the worker 33 seconds |
+| The order | The three control planes by address, then the worker. One machine changed its kubelet in each pass |
+| Which machine upgraded the cluster as a whole | Only the first: `kubeadm upgrade apply` ran there, `kubeadm upgrade node` on the others. `kubeadm upgrade node` worked on the worker with the administrator's kubeconfig the script exports |
+| The cluster's address meanwhile | Asked 594 times, 10 unanswered, at most 20 seconds without an answer |
+| Afterwards | All four nodes ready, on 1.37.4 and open for work. No machine had started anew |
+| Asked for 1.37.4 again | Refused: the cluster already runs it |
+| The worker taken out and added again | Joined, with a 1.37.4 kubelet: a machine added later gets the new release |
+
+That was the fourth run, and the first on a build machine with nothing else to do. The three
+before it ran while the machine that hosts the test machines was at twenty to fifty times the
+load it has processors for, and they are worth keeping for what they showed about a cluster
+that is slow:
+
+| Run | What happened |
+| --- | --- |
+| 1 | The first control plane was upgraded in 3:02. On the second, `kubeadm upgrade node` waited its five minutes for the new etcd pod and gave up; kubeadm put the old etcd back and said so. EntKube stopped the upgrade there with kubeadm's last lines as the reason, and opened nothing it had not closed. The cluster's address had been silent for 285 seconds. The machine's own log stood still for four minutes at that time |
+| 2 | The first control plane took 10:28. On the second, etcd was upgraded and the API server's pod was not seen within five minutes; kubeadm rolled that back too. Stopped with the reason. Silent for 418 seconds |
+| 3 | All four upgraded, in 15:03; the second control plane took 7:24. Silent for 175 seconds at one point: kube-vip's logs on the three control planes show every one of them failing to reach its own API server for about two minutes while the second machine's etcd was restarted, and the address moving three times |
+
+So on a cluster whose machines are starved, an upgrade can stop at a control plane with
+kubeadm's "did not change after 5m0s". kubeadm restores what it replaced, the cluster keeps the
+release it had with one or more control planes already on the new one, and asking again goes on
+from that machine. That asking again goes on was not run on real machines after a failure of
+this kind: both failed runs were taken down by the test.
+
+In all four runs kube-vip logged, right after a control plane's API server came back, that the
+administrator may not read its lease ("forbidden"), for a few seconds. It took the lease again
+afterwards each time.
+
+On Talos, through `TalosKubernetesUpgradeLiveTests`: three control planes and a worker on Talos
+v1.14.7, built with Kubernetes 1.37.0 and taken to 1.37.1. The test calls the background task's
+pass itself.
+
+| Step | What happened |
+| --- | --- |
+| Asked for 1.36.0 | Refused by EntKube's own rule: older than what the cluster runs |
+| Asked for 1.37.99 | Refused with what `talosctl` said in its dry run: "version of Kubernetes 1.37.99 is too new to be used with Talos 1.14.7". Nothing was written down as running |
+| Asked for 1.37.1 | Taken after the dry run, which took 1 minute 8 seconds. Every kubelet was still on 1.37.0 afterwards: asking only looks |
+| The background task's pass | One `talosctl upgrade-k8s --to 1.37.1`, done in 6 minutes 20 seconds |
+| Afterwards | All four nodes reported a 1.37.1 kubelet, the cluster's record said 1.37.1, the cluster was free for the next change, and etcd had three healthy voting members |
+| Asked for 1.37.1 again | Refused: the cluster already runs it |
+
+The test passed on its first run, in twelve minutes including building the cluster.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -1017,6 +1107,18 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   the upgrade buttons on the Machines panel were not looked at in a browser. The machine
   configuration EntKube would generate for a machine added later was not compared with the
   upgraded machines' own.
+- Upgrading Kubernetes, beyond the tables in "What upgrading Kubernetes showed": a step to the
+  next minor release on either kind of cluster (only patch releases of 1.37 were run, so the
+  change of package source on kubeadm was never needed), a cluster with one control plane, an
+  upgrade asked for again after kubeadm rolled a control plane back (the two runs that failed
+  that way were taken down by the test), "Stop" in the middle, EntKube restarted in the middle,
+  two copies of EntKube on one upgrade, a machine that does not answer when its turn comes, work
+  that may not be moved (unit tests only), Debian and Ubuntu 22.04, real hardware. On Talos it
+  was not measured whether the cluster's address answered throughout, nor checked that no machine
+  started anew; that the work on the machines stays where it is was not looked at either. The
+  fifteen-second timer was not exercised. The box on the Machines panel was not looked at in a
+  browser. Whether the pod network and the other add-ons EntKube installs support the newer
+  Kubernetes is not checked by anything.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

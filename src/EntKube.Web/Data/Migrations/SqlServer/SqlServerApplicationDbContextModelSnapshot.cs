@@ -1362,6 +1362,20 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Property<int>("IntendedControlPlanes")
                         .HasColumnType("int");
 
+                    b.Property<string>("KubernetesUpgradeNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<DateTime?>("KubernetesUpgradeStartedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("KubernetesUpgradeTo")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<bool>("KubernetesUpgradeWithoutMovingWork")
+                        .HasColumnType("bit");
+
                     b.Property<string>("KubernetesVersion")
                         .IsRequired()
                         .HasMaxLength(50)

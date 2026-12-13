@@ -116,6 +116,56 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
             .ExecuteUpdateAsync(set => set.SetProperty(m => m.KubeletCertificateExpiresAt, runsOut).SetProperty(m => m.KubeletCertificateCheckedAt, seenAt), ct);
     }
 
+    /// <summary>Write down which Kubernetes the cluster runs, once every machine does. Machines added later get this one.</summary>
+    public async Task SetKubernetesVersionAsync(Guid bareMetalClusterId, string version, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId)
+            .ExecuteUpdateAsync(set => set.SetProperty(b => b.KubernetesVersion, version), ct);
+    }
+
+    /// <summary>
+    /// Begin an upgrade of Kubernetes: write down the release and the choice. Done in one
+    /// statement, so that two requests arriving together cannot both begin one, and so that
+    /// it does not begin while the machines are being restarted one at a time. Returns false
+    /// when it did not begin.
+    /// </summary>
+    public async Task<bool> BeginKubernetesUpgradeAsync(Guid bareMetalClusterId, string to, bool withoutMovingWork, DateTime now, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        int begun = await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId && b.KubernetesUpgradeStartedAt == null && b.RestartAllStartedAt == null)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(b => b.KubernetesUpgradeTo, to)
+                .SetProperty(b => b.KubernetesUpgradeStartedAt, now)
+                .SetProperty(b => b.KubernetesUpgradeWithoutMovingWork, withoutMovingWork)
+                .SetProperty(b => b.KubernetesUpgradeNote, (string?)null), ct);
+
+        return begun == 1;
+    }
+
+    /// <summary>
+    /// End an upgrade of Kubernetes, however it ended, with a note that says what happened.
+    /// Returns false when none was running, so that two who end it at the same moment do
+    /// not both write their note.
+    /// </summary>
+    public async Task<bool> EndKubernetesUpgradeAsync(Guid bareMetalClusterId, string note, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        int ended = await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId && b.KubernetesUpgradeStartedAt != null)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(b => b.KubernetesUpgradeStartedAt, (DateTime?)null)
+                .SetProperty(b => b.KubernetesUpgradeTo, (string?)null)
+                .SetProperty(b => b.KubernetesUpgradeNote, note.Length <= 2000 ? note : note.Substring(0, 2000)), ct);
+
+        return ended == 1;
+    }
+
     /// <summary>
     /// Write down which image the cluster's machines are installed from. After an upgrade
     /// that is the new release, and a machine added later is installed from it.
@@ -142,7 +192,7 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
         using FleetDbContext db = dbFactory.CreateDbContext();
 
         int begun = await db.BareMetalClusters
-            .Where(b => b.Id == bareMetalClusterId && b.RestartAllStartedAt == null)
+            .Where(b => b.Id == bareMetalClusterId && b.RestartAllStartedAt == null && b.KubernetesUpgradeStartedAt == null)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(b => b.RestartAllStartedAt, now)
                 .SetProperty(b => b.RestartAllWithoutMovingWork, withoutMovingWork)

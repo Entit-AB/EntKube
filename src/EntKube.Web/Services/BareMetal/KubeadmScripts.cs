@@ -1028,6 +1028,112 @@ public static partial class KubeadmScripts
     public static bool ReadNodeIsReady(string output) =>
         ReadPairs(output).TryGetValue("ready", out string? ready) && ready == "True";
 
+    // ──────── Upgrading Kubernetes ────────
+
+    private const string Apt = """
+        APT="apt-get -y -qq -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 -o Acquire::http::Timeout=30"
+        """;
+
+    /// <summary>
+    /// Ask a machine which Kubernetes its kubelet is. The kubelet is the last thing an
+    /// upgrade changes on a machine, so a machine whose kubelet is the new release has had
+    /// the whole upgrade.
+    /// </summary>
+    public static string KubeletRuns() => Wrap("kubelet-runs", """
+        echo "kubelet=$(kubelet --version | awk '{print $2}')"
+        """);
+
+    /// <summary>Read what <see cref="KubeletRuns"/> printed, as a release like 1.37.3, or null when it is not one.</summary>
+    public static string? ReadKubeletRuns(string output) =>
+        ReadPairs(output).TryGetValue("kubelet", out string? said) && IsVersion(said.TrimStart('v')) ? said.TrimStart('v') : null;
+
+    /// <summary>
+    /// The first half of a machine's upgrade: the new kubeadm, and what kubeadm then does.
+    ///
+    /// The packages of each minor release come from their own source, so the source is
+    /// pointed at the new one first. Then kubeadm is installed alone; the kubelet stays as
+    /// it is until the work has been moved off the machine.
+    ///
+    /// On a control plane kubeadm is asked what the cluster as a whole has been upgraded to.
+    /// While that is not yet the new release, this machine is the first, and it upgrades the
+    /// cluster: the control-plane pods on this machine, and what all machines share. Every
+    /// control plane after it, and every worker, only brings itself in line with that.
+    /// </summary>
+    public static string UpgradeKubeadm(string kubernetesVersion, bool controlPlane)
+    {
+        string version = Version(kubernetesVersion);
+        string minor = version[..version.LastIndexOf('.')];
+
+        string inLine = """
+            kubeadm upgrade node > /var/log/entkube-kubeadm-upgrade.log 2>&1 || { tail -n 20 /var/log/entkube-kubeadm-upgrade.log >&2; exit 1; }
+            echo "upgraded=machine"
+            """;
+
+        string asAControlPlane = $$"""
+            {{WaitForTheApi}}
+            cluster=$(kubectl -n kube-system get configmap kubeadm-config --request-timeout=10s -o jsonpath='{.data.ClusterConfiguration}' | awk '$1 == "kubernetesVersion:" {print $2}')
+
+            if [ "$cluster" != "v{{version}}" ]; then
+              kubeadm upgrade apply "v{{version}}" --yes > /var/log/entkube-kubeadm-upgrade.log 2>&1 || { tail -n 20 /var/log/entkube-kubeadm-upgrade.log >&2; exit 1; }
+              echo "upgraded=cluster"
+            else
+              {{inLine.ReplaceLineEndings("\n  ")}}
+            fi
+            """;
+
+        return Wrap("upgrade-kubeadm", $$"""
+            {{Apt}}
+            curl -fsSL --retry 3 "https://pkgs.k8s.io/core:/stable:/v{{minor}}/deb/Release.key" | gpg --dearmor --yes -o /etc/apt/keyrings/entkube-kubernetes.gpg
+            echo "deb [signed-by=/etc/apt/keyrings/entkube-kubernetes.gpg] https://pkgs.k8s.io/core:/stable:/v{{minor}}/deb/ /" > /etc/apt/sources.list.d/entkube-kubernetes.list
+            $APT update
+            apt-mark unhold kubeadm > /dev/null 2>&1 || true
+            $APT install "kubeadm={{version}}-*" > /dev/null
+            apt-mark hold kubeadm > /dev/null
+
+            {{(controlPlane ? asAControlPlane : inLine)}}
+            """);
+    }
+
+    /// <summary>What <see cref="UpgradeKubeadm"/> did: upgraded the cluster as a whole, or brought this machine in line. Null when it said neither.</summary>
+    public static string? ReadUpgraded(string output) =>
+        ReadPairs(output).TryGetValue("upgraded", out string? what) && what is "cluster" or "machine" ? what : null;
+
+    /// <summary>
+    /// The second half: the new kubelet and kubectl, and the kubelet started again. The pods
+    /// on the machine keep running through a kubelet restart, but their containers are
+    /// started again when the new kubelet sees them differently, which is why the work is
+    /// moved off the machine before this.
+    /// </summary>
+    public static string UpgradeKubelet(string kubernetesVersion)
+    {
+        string version = Version(kubernetesVersion);
+
+        return Wrap("upgrade-kubelet", $$"""
+            {{Apt}}
+            apt-mark unhold kubelet kubectl > /dev/null 2>&1 || true
+            $APT install "kubelet={{version}}-*" "kubectl={{version}}-*" > /dev/null
+            apt-mark hold kubelet kubectl > /dev/null
+            systemctl daemon-reload
+            systemctl restart kubelet
+            echo "kubelet=$(kubelet --version | awk '{print $2}')"
+            """);
+    }
+
+    /// <summary>
+    /// Run on a control plane: ask Kubernetes whether a machine's node is ready, and which
+    /// kubelet it has reported in with. After an upgrade both have to be right: a node can
+    /// stay "ready" for a while on the word of the kubelet that was just stopped.
+    /// </summary>
+    public static string NodeRuns(string nodeName) => Wrap("node-runs", $$"""
+        {{WaitForTheApi}}
+        echo "ready=$(kubectl get node {{NodeName(nodeName)}} --request-timeout=10s -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+        echo "kubelet=$(kubectl get node {{NodeName(nodeName)}} --request-timeout=10s -o jsonpath='{.status.nodeInfo.kubeletVersion}')"
+        """);
+
+    /// <summary>Read what <see cref="NodeRuns"/> printed: is the node ready, and on this release?</summary>
+    public static bool ReadNodeRuns(string output, string kubernetesVersion) =>
+        ReadNodeIsReady(output) && ReadKubeletRuns(output) == kubernetesVersion;
+
     // ──────── Checking what goes into a script ────────
 
     private static Dictionary<string, string> ReadPairs(string output)

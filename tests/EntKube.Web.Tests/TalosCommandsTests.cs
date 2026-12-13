@@ -50,6 +50,36 @@ public class TalosCommandsTests
     }
 
     [Fact]
+    public void UpgradeKubernetes_AsksOneControlPlaneToTakeTheWholeClusterToTheRelease()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.UpgradeKubernetes("/work/talosconfig", "10.0.0.21", "1.37.3", onlyLook: false);
+
+        // Assert
+        arguments.Should().Equal(
+            "--talosconfig", "/work/talosconfig", "--endpoints", "10.0.0.21", "--nodes", "10.0.0.21",
+            "upgrade-k8s", "--to", "1.37.3");
+    }
+
+    [Fact]
+    public void UpgradeKubernetes_OnlyLooking_ChangesNothing()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.UpgradeKubernetes("/work/talosconfig", "10.0.0.21", "1.37.3", onlyLook: true);
+
+        // Assert
+        arguments.Should().EndWith(["upgrade-k8s", "--to", "1.37.3", "--dry-run"]);
+    }
+
+    [Theory]
+    [InlineData("v1.37.3")]
+    [InlineData("1.37.3 --from 1.0.0")]
+    public void UpgradeKubernetes_RefusesAReleaseThatIsNotOne(string release)
+    {
+        FluentActions.Invoking(() => TalosCommands.UpgradeKubernetes("/work/talosconfig", "10.0.0.21", release, onlyLook: true)).Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
     public void ReadVersion_AsksTheMachineItselfWhichTalosItRuns()
     {
         // Act

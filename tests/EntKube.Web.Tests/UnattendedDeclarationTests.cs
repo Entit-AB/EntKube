@@ -61,6 +61,7 @@ public class UnattendedDeclarationTests
         "SupportMailPoller:support-mail-poller",
         "TalosKubeconfigSchedule:talos-kubeconfig-schedule",
         "RollingRestart:bare-metal-rolling-restart",
+        "KubernetesUpgrade:bare-metal-kubernetes-upgrade",
         "TelemetryAlertEvaluator:telemetry-alert-evaluator",
         "TicketFollowUpSweep:ticket-follow-up",
         "ErrorScanSweep:error-scan",

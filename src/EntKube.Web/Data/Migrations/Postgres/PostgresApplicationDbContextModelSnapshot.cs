@@ -1361,6 +1361,20 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.Property<int>("IntendedControlPlanes")
                         .HasColumnType("integer");
 
+                    b.Property<string>("KubernetesUpgradeNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime?>("KubernetesUpgradeStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("KubernetesUpgradeTo")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<bool>("KubernetesUpgradeWithoutMovingWork")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("KubernetesVersion")
                         .IsRequired()
                         .HasMaxLength(50)

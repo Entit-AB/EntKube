@@ -91,6 +91,14 @@ public class RollingRestart(
             return BareMetalOutcome.Refused($"This cluster has no settled machines to {(upgrade ? "upgrade" : "restart")}.", clusterId);
         }
 
+        if (cluster.KubernetesUpgradeStartedAt is not null)
+        {
+            // Both take one machine at a time, and taking turns between them would work.
+            // But nobody means to restart the machines in the middle of an upgrade.
+
+            return BareMetalOutcome.Refused("Kubernetes is being upgraded on this cluster. Let that finish, or stop it first.", clusterId);
+        }
+
         int? inLine = await records.QueueRestartOfAllAsync(cluster.Id, withoutMovingWork, upgrade, now, ct);
 
         if (inLine is null)
