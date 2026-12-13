@@ -185,6 +185,14 @@ public class BareMetalClusters(
     public Task<BareMetalOutcome> SetSnapshotDestinationAsync(Guid tenantId, Guid clusterId, Guid? storageLinkId, CancellationToken ct = default) =>
         talos.SetSnapshotDestinationAsync(tenantId, clusterId, storageLinkId, ct);
 
+    /// <summary>
+    /// Choose how often this cluster's etcd is snapshotted and for how long the snapshots
+    /// are kept. The same for both kinds of cluster: the schedule does not care what the
+    /// machines run.
+    /// </summary>
+    public Task<BareMetalOutcome> SetSnapshotScheduleAsync(Guid tenantId, Guid clusterId, int everyHours, int keepDays, CancellationToken ct = default) =>
+        talos.SetSnapshotScheduleAsync(tenantId, clusterId, everyHours, keepDays, ct);
+
     public async Task<BareMetalOutcome> AddMachineAsync(
         Guid tenantId, Guid clusterId, string address, BareMetalMachineRole role, string? fingerprint,
         bool withoutSnapshot = false, CancellationToken ct = default) =>

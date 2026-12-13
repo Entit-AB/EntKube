@@ -86,6 +86,29 @@
                         </div>
                     </div>
 
+                    @* How often, and for how long. Shown for a cluster with somewhere to keep
+                       snapshots; without that the schedule does nothing for it. *@
+                    @if (cluster.SnapshotStorageLinkId is not null)
+                    {
+                        <div class="row g-2 align-items-end mt-1">
+                            <div class="col-md-3">
+                                <label class="form-label small mb-0" for="bm-snapshot-every">Take one every (hours)</label>
+                                <input id="bm-snapshot-every" type="number" min="1" max="@SnapshotPlan.MaxEveryHours" class="form-control form-control-sm" @bind="snapshotEveryHours" disabled="@busy" />
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small mb-0" for="bm-snapshot-keep">Keep each for (days)</label>
+                                <input id="bm-snapshot-keep" type="number" min="1" max="@SnapshotPlan.MaxKeepDays" class="form-control form-control-sm" @bind="snapshotKeepDays" disabled="@busy" />
+                            </div>
+                            <div class="col-md-3">
+                                <button class="btn btn-sm btn-outline-primary w-100" disabled="@busy" @onclick="SetSnapshotSchedule">Save</button>
+                            </div>
+                        </div>
+                        <div class="small text-muted mt-1">
+                            @SnapshotPlan.InWords(cluster.SnapshotEveryHours ?? SnapshotPlan.DefaultEveryHours, cluster.SnapshotKeepDays ?? SnapshotPlan.DefaultKeepDays)
+                            A snapshot is also taken before each change to the control plane.
+                        </div>
+                    }
+
                     @if (recentSnapshots.Count > 0)
                     {
                         <details class="mt-3">
@@ -763,6 +786,8 @@
     private bool confirmRestartAll;
     private bool confirmIsUpgrade;
     private bool confirmKubernetesUpgrade;
+    private int snapshotEveryHours = SnapshotPlan.DefaultEveryHours;
+    private int snapshotKeepDays = SnapshotPlan.DefaultKeepDays;
     private string kubernetesTarget = "";
     private bool allAreUpgraded;
     private IReadOnlyDictionary<string, string?>? talosVersions;
@@ -809,6 +834,8 @@
         {
             storageLinks = await Storage.GetStorageLinksAsync(TenantId);
             chosenStorageLinkId = cluster.SnapshotStorageLinkId ?? Guid.Empty;
+            snapshotEveryHours = cluster.SnapshotEveryHours ?? SnapshotPlan.DefaultEveryHours;
+            snapshotKeepDays = cluster.SnapshotKeepDays ?? SnapshotPlan.DefaultKeepDays;
             recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
             lastSnapshot = recentSnapshots.FirstOrDefault();
 
@@ -908,6 +935,30 @@
     /// Choose where this cluster's snapshots are kept. It decides whether the cluster can be
     /// restored at all, so it takes the cluster's top level.
     /// </summary>
+    /// <summary>
+    /// Save how often snapshots are taken and how long they are kept. The service checks
+    /// the numbers; a shorter keeping time removes older snapshots, and its answer says so.
+    /// </summary>
+    private async Task SetSnapshotSchedule()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Saving the snapshot schedule.";
+
+        try
+        {
+            await ShowAsync(await Clusters.SetSnapshotScheduleAsync(TenantId, ClusterId, snapshotEveryHours, snapshotKeepDays), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
     private async Task SetSnapshotDestination()
     {
         if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))

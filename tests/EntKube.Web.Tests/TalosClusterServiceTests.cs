@@ -846,7 +846,7 @@ public partial class TalosClusterServiceTests : IDisposable
             .ToList();
 
         // Act / Assert
-        SnapshotRetention.Expired(old, DateTime.UtcNow).Should().BeEmpty();
+        SnapshotRetention.Expired(old, DateTime.UtcNow, TimeSpan.FromDays(7)).Should().BeEmpty();
     }
 
     [Fact]

@@ -1221,6 +1221,42 @@ public class TalosClusterService(
     }
 
     /// <summary>
+    /// Choose how often this cluster's etcd is snapshotted and how long the snapshots are
+    /// kept. Nothing is taken or removed here: the schedule reads the choice the next time
+    /// it runs, within a few minutes. A shorter keeping time removes what is then too old,
+    /// and the answer says so, because that cannot be taken back.
+    /// </summary>
+    public async Task<BareMetalOutcome> SetSnapshotScheduleAsync(Guid tenantId, Guid clusterId, int everyHours, int keepDays, CancellationToken ct = default)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        BareMetalCluster? cluster = await db.BareMetalClusters.FirstOrDefaultAsync(b => b.ClusterId == clusterId && b.TenantId == tenantId, ct);
+
+        if (cluster is null)
+        {
+            return BareMetalOutcome.Refused("Bare-metal cluster not found.");
+        }
+
+        string? wrong = SnapshotPlan.WhatIsWrong(everyHours, keepDays);
+
+        if (wrong is not null)
+        {
+            return BareMetalOutcome.Refused(wrong, clusterId);
+        }
+
+        bool keptShorter = TimeSpan.FromDays(keepDays) < SnapshotPlan.KeepFor(cluster);
+
+        cluster.SnapshotEveryHours = everyHours;
+        cluster.SnapshotKeepDays = keepDays;
+        await db.SaveChangesAsync(ct);
+
+        return BareMetalOutcome.Done(
+            SnapshotPlan.InWords(everyHours, keepDays).Replace("A snapshot is taken", "From now on a snapshot is taken")
+            + (keptShorter ? " Snapshots older than that are removed the next time the schedule runs, within a few minutes." : ""),
+            clusterId);
+    }
+
+    /// <summary>
     /// A snapshot outside any change: asked for by an operator, or taken by the schedule.
     /// It holds the cluster's "changing" mark while it runs, so that no control plane is
     /// added or removed underneath it, and so that two snapshots are never taken at once.

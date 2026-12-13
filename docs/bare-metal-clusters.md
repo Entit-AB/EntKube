@@ -42,8 +42,14 @@ Phase 1, for Talos:
   sealed with another key is refused when opened.
 - **A snapshot every hour** for every cluster that has a storage link for them, taken by a
   background schedule. A snapshot is kept for a week, and the three newest are kept however old.
+  Both are the operator's to change for each cluster on the Machines panel: between 1 and 168
+  hours from one snapshot to the next, and between 1 and 365 days kept (`SnapshotPlan`). A
+  choice that keeps snapshots for no longer than the time between two of them is refused. A
+  shorter keeping time takes effect the next time the schedule runs, within five minutes, and the
+  answer says so.
   The advisor warns about a cluster with nowhere to keep snapshots, and reports one whose newest
-  snapshot is missing or stale.
+  snapshot is missing or stale: older than two of the cluster's own intervals, and never before
+  two days.
 - **Restore.** "Restore the control plane from a snapshot" on the Machines panel rebuilds a lost
   control plane on one machine. It is refused while etcd still works, and the snapshot is fetched
   and opened before any machine is wiped. Every other known control plane is wiped; the others are
@@ -329,8 +335,7 @@ Code: `KubeadmScripts` (the scripts, as text, and the reading of their answers),
 dates), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving the work before a
 restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
-Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
-one week), Talos upgrades to any release but EntKube's own, upgrading the pod network and the
+Not built yet: Talos upgrades to any release but EntKube's own, upgrading the pod network and the
 other add-ons along with Kubernetes, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift (so EntKube does not
 know which machines wait for a restart), and replacing the three certificate authorities, which
@@ -1121,6 +1126,12 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   Kubernetes is not checked by anything.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
+- The snapshot interval and keeping time as settings: no cluster was run with them. The rules,
+  the schedule taking a snapshot only when a cluster's own interval has passed, and old snapshots
+  going when the keeping time is shortened are in unit tests, with pretended machines and a
+  pretended store. The fields on the Machines panel were not looked at in a browser. That the
+  advisor waits two of a cluster's own intervals before it calls a snapshot stale is tested as a
+  rule (`SnapshotPlan.StaleAfter`); that the advisor asks the rule is not.
 - Everything about power control and the autoscaler interface.
 
 ## Open decisions

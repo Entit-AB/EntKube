@@ -1404,6 +1404,12 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.Property<bool>("SharedApiAddress")
                         .HasColumnType("boolean");
 
+                    b.Property<int?>("SnapshotEveryHours")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SnapshotKeepDays")
+                        .HasColumnType("integer");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uuid");
 
