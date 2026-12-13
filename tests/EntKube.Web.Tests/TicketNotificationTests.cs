@@ -81,6 +81,17 @@ public class TicketNotificationTests : IDisposable
     /// <summary>The sweep's first pass starts the cursor; this is the pass after it.</summary>
     private async Task<int> PassAsync(Guid? tenant = null) => await bell.GenerateAsync(tenant ?? ours, DateTime.UtcNow.AddSeconds(1));
 
+    // A P1 is to be answered within two working hours, and working hours are counted on
+    // weekdays between eight and five, Swedish time. So "two days ago" is not always long
+    // enough: a ticket raised late on a Friday and looked at on the Sunday has used up less
+    // than an hour, and nothing is late yet. These two moments are fixed for that reason: an
+    // ordinary Tuesday at ten in the morning in Sweden, and the Wednesday after at eleven. A
+    // whole working day lies between them, whatever day the tests are run on.
+
+    private static readonly DateTime RaisedOnATuesdayMorning = new DateTime(2026, 3, 10, 9, 0, 0, DateTimeKind.Utc);
+
+    private static readonly DateTime TheWednesdayAfter = new DateTime(2026, 3, 11, 10, 0, 0, DateTimeKind.Utc);
+
     private List<UserNotification> For(string userId) =>
         [.. db.UserNotifications.AsNoTracking().Where(n => n.UserId == userId).OrderBy(n => n.CreatedAt)];
 
@@ -246,8 +257,8 @@ public class TicketNotificationTests : IDisposable
     public async Task An_escalation_is_announced_once_per_deadline()
     {
         Ticket t = await tickets.CreateAsync(ours, customer, null, "Down", "", TicketChannel.Email,
-            TicketPriority.P1, DateTime.UtcNow.AddDays(-2), "Karin", "karin@kund.example");
-        DateTime now = DateTime.UtcNow;
+            TicketPriority.P1, RaisedOnATuesdayMorning, "Karin", "karin@kund.example");
+        DateTime now = TheWednesdayAfter;
 
         List<TicketSlaStatus> queue = await tickets.GetTenantQueueAsync(ours, now);
         (await bell.EscalationsAsync(ours, queue, now)).Should().BeGreaterThan(0);
@@ -331,8 +342,8 @@ public class TicketNotificationTests : IDisposable
     {
         await MailAsync(Anna, NotifyByMail.Escalation);
         await tickets.CreateAsync(ours, customer, null, "Down", "", TicketChannel.Email,
-            TicketPriority.P1, DateTime.UtcNow.AddDays(-2), "Karin", "karin@kund.example");
-        DateTime now = DateTime.UtcNow;
+            TicketPriority.P1, RaisedOnATuesdayMorning, "Karin", "karin@kund.example");
+        DateTime now = TheWednesdayAfter;
         List<TicketSlaStatus> queue = await tickets.GetTenantQueueAsync(ours, now);
 
         await bell.EscalationsAsync(ours, queue, now);
