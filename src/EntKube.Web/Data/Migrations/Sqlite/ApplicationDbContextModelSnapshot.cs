@@ -1471,6 +1471,21 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .HasMaxLength(253)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("OsPackageListsFrom")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("OsPatchesCheckedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("OsPatchesWaiting")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool?>("OsRestartNeeded")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("OsSecurityPatchesWaiting")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("TEXT");
 

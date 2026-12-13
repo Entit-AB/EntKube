@@ -411,6 +411,10 @@
                             <th title="The Talos release each machine says it runs, asked when the control plane is checked. This EntKube works with @BareMetalPlan.TalosVersion.">Talos</th>
                             <th title="The certificate the machine's kubelet answers with lasts a year. Talos has a new one made only when the machine starts again.">Restart before</th>
                         }
+                        else
+                        {
+                            <th title="What each machine last said about the updates of its operating system. EntKube asks once a day and installs nothing: the machines' packages are their owner's to look after.">OS patches</th>
+                        }
                         <th></th>
                     </tr>
                 </thead>
@@ -503,6 +507,33 @@
                                     }
                                 </td>
                             }
+                            else
+                            {
+                                @* A kubeadm machine is ordinary Linux. What it said about its updates is
+                                   kept from the last time EntKube asked, so this costs no connection. *@
+                                <td>
+                                    @if (OsPatchWatch.InWords(machine) is not string patches)
+                                    {
+                                        <span class="text-muted">not asked yet</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="@(OsPatchWatch.NeedsAPerson(machine) ? "text-warning" : "")"
+                                              title="Said @machine.OsPatchesCheckedAt!.Value.ToString("yyyy-MM-dd HH:mm") UTC. EntKube installs nothing: patch the machine as its owner does, and restart it with the button on this row.">
+                                            @if (OsPatchWatch.NeedsAPerson(machine))
+                                            {
+                                                <i class="bi bi-exclamation-triangle me-1"></i>
+                                            }
+                                            @patches
+                                        </span>
+
+                                        @if (OsPatchWatch.Caveat(machine, DateTime.UtcNow) is string caveat)
+                                        {
+                                            <div class="small text-muted">@caveat</div>
+                                        }
+                                    }
+                                </td>
+                            }
                             <td class="text-end">
                                 @if (CanManage && confirmRemoveId == machine.Id)
                                 {
@@ -580,6 +611,15 @@
                     }
                 </tbody>
             </table>
+
+            @if (CanManage && cluster.Base == BareMetalBase.Kubeadm)
+            {
+                <div class="small text-muted mb-3">
+                    “OS patches” is what each machine said when EntKube last asked, which it does once a day. EntKube installs
+                    nothing on the machines and restarts none of them by itself.
+                    <button class="btn btn-sm btn-link p-0 align-baseline" disabled="@busy" @onclick="LookAtOsPatches">Ask the machines again</button>
+                </div>
+            }
 
             @if (CanManage)
             {
@@ -952,6 +992,31 @@
         try
         {
             await ShowAsync(await Clusters.SetSnapshotScheduleAsync(TenantId, ClusterId, snapshotEveryHours, snapshotKeepDays), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>
+    /// Ask every machine now which updates of its operating system wait. The watch asks
+    /// once a day by itself; this is for the operator who has just patched a machine and
+    /// wants to see it.
+    /// </summary>
+    private async Task LookAtOsPatches()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Asking the machines which updates wait.";
+
+        try
+        {
+            await ShowAsync(await Clusters.LookAtOsPatchesAsync(TenantId, ClusterId), lookAtEtcd: false);
         }
         finally
         {

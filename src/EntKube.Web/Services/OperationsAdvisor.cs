@@ -203,6 +203,7 @@ public class OperationsAdvisorService(
         findings.AddRange(await BuildBackupFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildControlPlaneCertificateFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildKubeletCertificateFindingsAsync(tenantId, now, ct));
+        findings.AddRange(await BuildOsPatchFindingsAsync(tenantId, ct));
         findings.AddRange(await BuildSearchFindingsAsync(tenantId, now, ct));
         findings.AddRange(await BuildPostureFindingsAsync(tenantId, ct));
         findings.AddRange(await BuildCapacityFindingsAsync(tenantId, now, ct));
@@ -835,6 +836,61 @@ public class OperationsAdvisorService(
                 LinkSection = "nodes",
                 ClusterId = b.ClusterId,
                 Source = "certificate",
+            });
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The Linux machines of kubeadm clusters that have security patches waiting, or that
+    /// wait for a restart. EntKube asks each machine once a day and installs nothing: the
+    /// machines' packages are their owner's to look after. One finding per cluster, naming
+    /// the machines and what each one said.
+    ///
+    /// There is no deadline to give: a patch that waits has no day on which it breaks
+    /// anything. It is a warning for this week.
+    /// </summary>
+    private async Task<List<OperationsFinding>> BuildOsPatchFindingsAsync(Guid tenantId, CancellationToken ct)
+    {
+        List<OperationsFinding> result = new List<OperationsFinding>();
+
+        using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        List<BareMetalCluster> clusters = await db.BareMetalClusters
+            .Where(b => b.TenantId == tenantId && b.Base == BareMetalBase.Kubeadm)
+            .Include(b => b.Cluster)
+            .Include(b => b.Machines)
+            .ToListAsync(ct);
+
+        foreach (BareMetalCluster b in clusters)
+        {
+            IReadOnlyList<BareMetalMachine> machines = EntKube.Web.Services.BareMetal.OsPatchWatch.MachinesThatNeedAPerson(b);
+
+            if (machines.Count == 0)
+            {
+                continue;
+            }
+
+            string which = string.Join("; ", machines.Select(m => $"{m.Address}: {EntKube.Web.Services.BareMetal.OsPatchWatch.InWords(m)}"));
+            string title = machines.Count == 1
+                ? $"A machine of cluster “{b.Cluster.Name}” needs its operating system looked after"
+                : $"{machines.Count} machines of cluster “{b.Cluster.Name}” need their operating system looked after";
+
+            result.Add(new OperationsFinding
+            {
+                Id = $"os-patches:{b.Id}",
+                Category = AdvisorCategory.Security,
+                Severity = AdvisorSeverity.Warning,
+                Horizon = AdvisorHorizon.ThisWeek,
+                Title = title,
+                Detail = $"Security patches wait on these machines, or something is installed that only a restart brings into use. {which}. This is what each machine said when EntKube last asked; a machine that installs its patches by itself at night clears the first part without anybody's help.",
+                ScopeLabel = $"Cluster: {b.Cluster.Name}",
+                TimingText = "no deadline",
+                Remediation = "Install the patches on the machine the way its owner does (on Ubuntu and Debian: apt-get update, then apt-get dist-upgrade). EntKube does not install them. A machine that waits for a restart can be restarted with the button beside it on the cluster's Machines tab, which moves its work to other machines first. EntKube asks the machine again within the hour, or at once with “Ask the machines again”.",
+                LinkSection = "nodes",
+                ClusterId = b.ClusterId,
+                Source = "os-patches",
             });
         }
 

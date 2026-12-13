@@ -1477,6 +1477,21 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(253)
                         .HasColumnType("nvarchar(253)");
 
+                    b.Property<DateTime?>("OsPackageListsFrom")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("OsPatchesCheckedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("OsPatchesWaiting")
+                        .HasColumnType("int");
+
+                    b.Property<bool?>("OsRestartNeeded")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("OsSecurityPatchesWaiting")
+                        .HasColumnType("int");
+
                     b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("datetime2");
 

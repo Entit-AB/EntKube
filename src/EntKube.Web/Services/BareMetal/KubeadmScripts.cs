@@ -53,6 +53,13 @@ public sealed record KubeadmStart(string? Id, bool KubeletRuns, bool? ApiAnswers
 }
 
 /// <summary>
+/// What a machine said about the updates of its operating system: how many wait to be
+/// installed, how many of those are security patches, whether it waits for a restart, and
+/// when it last asked for new package lists (null when it could not say).
+/// </summary>
+public sealed record OsPatchReport(int Waiting, int Security, bool RestartNeeded, DateTime? ListsFrom);
+
+/// <summary>
 /// The scripts EntKube runs on a machine to make it part of a kubeadm cluster, and the reading
 /// of what they print. Nothing here talks to a machine: each method returns the text of a
 /// script, so every one of them can be read and tested as text.
@@ -1135,6 +1142,76 @@ public static partial class KubeadmScripts
         ReadNodeIsReady(output) && ReadKubeletRuns(output) == kubernetesVersion;
 
     // ──────── Checking what goes into a script ────────
+
+    // ──────── Patches of the operating system ────────
+
+    /// <summary>
+    /// Ask a machine which updates of its operating system wait, without changing anything
+    /// on it.
+    ///
+    /// apt is asked to rehearse a full upgrade (<c>-s</c>): it prints one line beginning
+    /// with "Inst" for each package it would install, and names where the package comes
+    /// from, which is how a security patch is told from the rest. The kubelet, kubeadm and
+    /// kubectl are held, so apt leaves them out: Kubernetes is upgraded from EntKube, never
+    /// by a system update. The rehearsal takes no lock, so it does not hold up whoever is
+    /// installing something on the machine at that moment.
+    ///
+    /// The machine waits for a restart when a package said so by leaving
+    /// <c>/var/run/reboot-required</c>, or when a newer kernel is installed than the one
+    /// that runs.
+    ///
+    /// The machine's package lists are not refreshed. So the answer is as new as the
+    /// machine's own last look, and the script says when that was.
+    /// </summary>
+    public static string OsPatches() => Wrap("os-patches", """
+        plan=$(apt-get -s -o Debug::NoLocking=true dist-upgrade)
+        echo "waiting=$(printf '%s\n' "$plan" | grep -c '^Inst ' || true)"
+        echo "security=$(printf '%s\n' "$plan" | grep '^Inst ' | grep -ci 'security' || true)"
+
+        newest=$(ls /boot/vmlinuz-* 2> /dev/null | sed 's|^/boot/vmlinuz-||' | sort -V | tail -n 1)
+
+        if [ -e /var/run/reboot-required ] || { [ -n "$newest" ] && [ "$newest" != "$(uname -r)" ]; }; then
+          echo "restart=yes"
+        else
+          echo "restart=no"
+        fi
+
+        lists=/var/lib/apt/periodic/update-success-stamp
+        [ -e "$lists" ] || lists=/var/lib/apt/lists/partial
+        echo "lists-from=$(stat -c %Y "$lists" 2> /dev/null || echo unknown)"
+        """);
+
+    /// <summary>
+    /// Read what <see cref="OsPatches"/> printed. An answer that does not say all three
+    /// things plainly is no answer: a machine that was cut short has not said that nothing
+    /// waits.
+    /// </summary>
+    public static OsPatchReport? ReadOsPatches(string output)
+    {
+        Dictionary<string, string> said = ReadPairs(output);
+
+        bool counted = said.TryGetValue("waiting", out string? waitingText) && int.TryParse(waitingText, out int _)
+            && said.TryGetValue("security", out string? securityText) && int.TryParse(securityText, out int _);
+
+        if (!counted || !said.TryGetValue("restart", out string? restart) || restart is not ("yes" or "no"))
+        {
+            return null;
+        }
+
+        int waiting = int.Parse(said["waiting"]);
+        int security = int.Parse(said["security"]);
+
+        if (waiting < 0 || security < 0)
+        {
+            return null;
+        }
+
+        DateTime? listsFrom = said.TryGetValue("lists-from", out string? stamp) && long.TryParse(stamp, out long seconds) && seconds > 0
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+            : null;
+
+        return new OsPatchReport(waiting, security, restart == "yes", listsFrom);
+    }
 
     private static Dictionary<string, string> ReadPairs(string output)
     {
