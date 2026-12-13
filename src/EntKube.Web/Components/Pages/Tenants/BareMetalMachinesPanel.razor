@@ -226,7 +226,7 @@
 
             <div class="border rounded p-3 mb-3">
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <div class="fw-semibold me-auto">Restart all machines</div>
+                    <div class="fw-semibold me-auto">@(cluster.Base == BareMetalBase.Talos ? "Restart or upgrade all machines" : "Restart all machines")</div>
 
                     @if (cluster.RestartAllStartedAt is not null)
                     {
@@ -245,12 +245,29 @@
                             <input class="form-check-input" type="checkbox" id="bm-restart-all-move" @bind="moveWorkFirst" disabled="@busy" />
                             <label class="form-check-label" for="bm-restart-all-move">Move what runs on each machine to other machines first</label>
                         </span>
-                        <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="RestartAllMachines">Yes, restart them all</button>
+                        @if (allAreUpgraded)
+                        {
+                            <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="UpgradeAllMachines">Yes, upgrade them all</button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="RestartAllMachines">Yes, restart them all</button>
+                        }
+
                         <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRestartAll = false">Cancel</button>
                     }
                     else if (CanManage)
                     {
-                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="AskAboutRestartingAll">Restart all, one at a time…</button>
+                        @* Only Talos is upgraded from here: on a kubeadm machine the operating
+                           system belongs to whoever looks after the machine. *@
+                        @if (cluster.Base == BareMetalBase.Talos)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy"
+                                    title="Take every machine to Talos @BareMetalPlan.TalosVersion, the release this EntKube works with. A machine that already runs it is left alone."
+                                    @onclick="() => AskAboutAll(upgrade: true)">Upgrade Talos on all, one at a time…</button>
+                        }
+
+                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => AskAboutAll(upgrade: false)">Restart all, one at a time…</button>
                     }
                 </div>
 
@@ -258,9 +275,18 @@
                 {
                     <div class="small mt-2">
                         <span class="spinner-border spinner-border-sm me-1"></span>
-                        Restarting the machines one at a time since @cluster.RestartAllStartedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC.
+                        @(cluster.RestartAllUpgrades ? $"Upgrading the machines to Talos {BareMetalPlan.TalosVersion}" : "Restarting the machines") one at a time since @cluster.RestartAllStartedAt.Value.ToString("yyyy-MM-dd HH:mm") UTC.
                         @waiting still @(waiting == 1 ? "waits" : "wait") for @(waiting == 1 ? "its" : "their") turn.
                         This goes on in the background; you can close the page.
+                    </div>
+                }
+                else if (confirmRestartAll && allAreUpgraded)
+                {
+                    <div class="small text-muted mt-2">
+                        Every machine is taken to Talos @BareMetalPlan.TalosVersion, one at a time: workers first, then control planes.
+                        An upgrade restarts the machine. EntKube waits for each to be back on the new release before it takes the
+                        next, leaves a machine that already runs it alone, and stops at the first machine that cannot be upgraded.
+                        It goes on in the background and takes a few minutes for each machine, more when there is much to move.
                     </div>
                 }
                 else if (confirmRestartAll)
@@ -286,6 +312,7 @@
                         <th>etcd</th>
                         @if (cluster.Base == BareMetalBase.Talos)
                         {
+                            <th title="The Talos release each machine says it runs, asked when the control plane is checked. This EntKube works with @BareMetalPlan.TalosVersion.">Talos</th>
                             <th title="The certificate the machine's kubelet answers with lasts a year. Talos has a new one made only when the machine starts again.">Restart before</th>
                         }
                         <th></th>
@@ -343,6 +370,26 @@
                                the machine brings a new one. EntKube reads the day off each machine. *@
                             @if (cluster.Base == BareMetalBase.Talos)
                             {
+                                @* Which release the machine runs is asked of the machine itself, together
+                                   with the look at the control plane. Nothing about it is kept. *@
+                                <td>
+                                    @if (talosVersions is null)
+                                    {
+                                        <span class="text-muted">not checked</span>
+                                    }
+                                    else if (RunsTalos(machine) is not string runs)
+                                    {
+                                        <span class="text-muted">no answer</span>
+                                    }
+                                    else if (runs == BareMetalPlan.TalosVersion)
+                                    {
+                                        <span>@runs</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-warning" title="@TalosUpgradeRules.MayUpgrade(runs, BareMetalPlan.TalosVersion).Reason">@runs</span>
+                                    }
+                                </td>
                                 <td>
                                     @if (machine.KubeletCertificateExpiresAt is null)
                                     {
@@ -375,7 +422,13 @@
                                 {
                                     @* What a restart costs depends on the machine: a worker takes its
                                        workloads down with it, a control plane may take the API with it. *@
-                                    <span class="small me-2">@RestartQuestion(machine, seat)</span>
+                                    <span class="small me-2">
+                                        @if (confirmIsUpgrade)
+                                        {
+                                            <span>Upgrade this machine from Talos @RunsTalos(machine) to @BareMetalPlan.TalosVersion? An upgrade restarts it. </span>
+                                        }
+                                        @RestartQuestion(machine, seat)
+                                    </span>
 
                                     @* With one machine there is nowhere to move anything to, so the choice is not offered. *@
                                     @if (cluster.Machines.Count(m => m.State == BareMetalMachineState.Member) > 1)
@@ -389,7 +442,15 @@
                                         </span>
                                     }
 
-                                    <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="() => RestartMachine(machine.Id)">Restart</button>
+                                    @if (confirmIsUpgrade)
+                                    {
+                                        <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="() => UpgradeMachine(machine.Id)">Upgrade</button>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-sm btn-warning me-1" disabled="@busy" @onclick="() => RestartMachine(machine.Id)">Restart</button>
+                                    }
+
                                     <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => confirmRestartId = null">Cancel</button>
                                 }
                                 else if (CanManage)
@@ -402,6 +463,16 @@
                                                 title="Restart this machine" @onclick="() => AskAboutRestart(machine.Id)">
                                             <i class="bi bi-arrow-clockwise"></i>
                                         </button>
+
+                                        @* Offered only where the machine has said it runs a release
+                                           that this EntKube's one may follow. *@
+                                        @if (RunsTalos(machine) is string behind && TalosUpgradeRules.MayUpgrade(behind, BareMetalPlan.TalosVersion).Allowed)
+                                        {
+                                            <button class="btn btn-sm btn-outline-warning me-1" disabled="@busy"
+                                                    title="Upgrade this machine to Talos @BareMetalPlan.TalosVersion" @onclick="() => AskAboutRestart(machine.Id, upgrade: true)">
+                                                <i class="bi bi-arrow-up-circle"></i>
+                                            </button>
+                                        }
                                     }
 
                                     <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="() => confirmRemoveId = machine.Id">
@@ -617,6 +688,9 @@
     private Guid? confirmRestartId;
     private bool moveWorkFirst = true;
     private bool confirmRestartAll;
+    private bool confirmIsUpgrade;
+    private bool allAreUpgraded;
+    private IReadOnlyDictionary<string, string?>? talosVersions;
     private string newAddress = "";
     private BareMetalMachineRole newRole = BareMetalMachineRole.Worker;
     private string newFingerprint = "";
@@ -846,12 +920,17 @@
         try
         {
             view = await Clusters.ObserveControlPlaneAsync(TenantId, ClusterId);
+            talosVersions = await Clusters.TalosVersionsAsync(TenantId, ClusterId);
         }
         finally
         {
             busy = false;
         }
     }
+
+    /// <summary>The Talos release a machine said it runs, or null when it was not asked or did not answer.</summary>
+    private string? RunsTalos(BareMetalMachine machine) =>
+        talosVersions is not null && talosVersions.TryGetValue(machine.Address, out string? runs) ? runs : null;
 
     /// <summary>
     /// Bring another machine into the cluster. This configures hardware and, for a control
@@ -949,16 +1028,70 @@
     /// Every time the question is opened it starts from the careful choice: move the work
     /// first. Having unticked it for one machine should not carry over to the next.
     /// </summary>
-    private void AskAboutRestart(Guid machineId)
+    private void AskAboutRestart(Guid machineId, bool upgrade = false)
     {
         moveWorkFirst = true;
+        confirmIsUpgrade = upgrade;
         confirmRestartId = machineId;
     }
 
-    private void AskAboutRestartingAll()
+    private void AskAboutAll(bool upgrade)
     {
         moveWorkFirst = true;
+        allAreUpgraded = upgrade;
         confirmRestartAll = true;
+    }
+
+    /// <summary>
+    /// Put every machine in line for an upgrade to the Talos release this EntKube works
+    /// with. As with a restart of all machines, nothing happens while the operator waits.
+    /// </summary>
+    private async Task UpgradeAllMachines()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Putting the machines in line.";
+        confirmRestartAll = false;
+
+        try
+        {
+            await ShowAsync(await Clusters.UpgradeAllMachinesAsync(TenantId, ClusterId, withoutMovingWork: !moveWorkFirst), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>
+    /// Upgrade one machine and wait for it. The service asks the machine which release it
+    /// runs and applies the same rules as a restart before it touches anything.
+    /// </summary>
+    private async Task UpgradeMachine(Guid machineId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = moveWorkFirst
+            ? "Moving what runs on the machine to other machines, upgrading it and waiting for it to come back."
+            : "Upgrading the machine and waiting for it to come back.";
+        confirmRestartId = null;
+
+        try
+        {
+            await ShowAsync(await Clusters.UpgradeMachineAsync(TenantId, ClusterId, machineId, withoutMovingWork: !moveWorkFirst));
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 
     /// <summary>
@@ -994,7 +1127,7 @@
         }
 
         busy = true;
-        busyText = "Stopping the restart of all machines.";
+        busyText = "Stopping.";
 
         try
         {
@@ -1055,6 +1188,7 @@
         if (lookAtEtcd)
         {
             view = await Clusters.ObserveControlPlaneAsync(TenantId, ClusterId);
+            talosVersions = await Clusters.TalosVersionsAsync(TenantId, ClusterId);
         }
     }
 }

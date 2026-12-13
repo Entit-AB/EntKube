@@ -50,6 +50,72 @@ public class TalosCommandsTests
     }
 
     [Fact]
+    public void ReadVersion_AsksTheMachineItselfWhichTalosItRuns()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.ReadVersion("/work/talosconfig", "10.0.0.31");
+
+        // Assert
+        arguments.Should().Equal(
+            "--talosconfig", "/work/talosconfig", "--endpoints", "10.0.0.31", "--nodes", "10.0.0.31",
+            "get", "version", "--output", "json");
+    }
+
+    [Fact]
+    public void ParseVersion_ReadsTheReleaseTheMachineSaysItRuns()
+    {
+        // Arrange — as a machine installed with v1.14.6 answered.
+        const string answer = """
+            {
+                "metadata": { "id": "version", "namespace": "runtime", "type": "Versions.runtime.talos.dev" },
+                "node": "10.9.0.12",
+                "spec": {
+                    "name": "Talos",
+                    "version": "v1.14.6"
+                }
+            }
+            """;
+
+        // Act & Assert
+        TalosCommands.ParseVersion(answer).Should().Be("v1.14.6");
+    }
+
+    [Fact]
+    public void ParseVersion_SkipsAWarningPrintedBeforeTheAnswer()
+    {
+        // Arrange — talosctl says this when it is newer than the machine it talks to.
+        const string answer = "WARNING: 10.9.0.12: server version 1.14.6 is older than client version 1.14.7\n"
+            + """{ "node": "10.9.0.12", "spec": { "name": "Talos", "version": "v1.14.6" } }""";
+
+        // Act & Assert
+        TalosCommands.ParseVersion(answer).Should().Be("v1.14.6");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("rpc error: code = Unavailable desc = connection refused")]
+    [InlineData("""{ "spec": { "name": "Talos" } }""")]
+    [InlineData("""{ "spec": { "version": "" } }""")]
+    public void ParseVersion_OfSomethingThatIsNoAnswer_IsNothing(string answer)
+    {
+        // Act & Assert
+        TalosCommands.ParseVersion(answer).Should().BeNull();
+    }
+
+    [Fact]
+    public void Upgrade_NamesTheImage_LeavesTheMovingOfWorkToEntKube_AndWaitsForTheMachine()
+    {
+        // Act
+        IReadOnlyList<string> arguments = TalosCommands.Upgrade("/work/talosconfig", "10.0.0.31", "factory.talos.dev/metal-installer/abc:v1.14.7");
+
+        // Assert — "--drain=false": EntKube has moved the work already, or was told not to.
+        // talosctl waits by itself until the machine is back, and says why when it is not.
+        arguments.Should().Equal(
+            "--talosconfig", "/work/talosconfig", "--endpoints", "10.0.0.31", "--nodes", "10.0.0.31",
+            "upgrade", "--image", "factory.talos.dev/metal-installer/abc:v1.14.7", "--drain=false", "--progress", "plain", "--timeout", "20m0s");
+    }
+
+    [Fact]
     public void ReadBootId_AsksTheMachineForWhatIsNewEveryTimeItStarts()
     {
         // Act

@@ -1,7 +1,7 @@
 # Clusters on bare metal
 
 **Status: Talos clusters, kubeadm clusters and the basics that make either usable are built;
-enrolment at boot, autoscaling and upgrades are design.** The section "What is built" says what
+enrolment at boot, autoscaling and Kubernetes upgrades are design.** The section "What is built" says what
 exists. The sections "What a test cluster showed", "What the kubeadm machines showed" and "What
 asking once showed" record what was run.
 
@@ -121,9 +121,35 @@ Phase 1, for Talos:
   the vault, ends there too, with the failure as its reason. The same line and the same
   background task serve kubeadm clusters. See "What restarting all machines showed".
 
+- **Talos on a machine can be upgraded, one machine or all of them one at a time.** EntKube
+  upgrades to one release only: the one its own `talosctl` belongs to (`BareMetalPlan.TalosVersion`,
+  v1.14.7 now). The Machines panel shows which release each machine says it runs, asked of the
+  machines when the control plane is checked, and offers an upgrade button on a machine that is
+  behind. An upgrade is a restart with one more thing in it, and takes the same steps: the same
+  rules for a control plane, one change at a time, the work moved to other machines first (or
+  not, as chosen), the same waiting until the machine is back. Before anything is touched the
+  machine is asked which release it runs. **Refused**: a machine already on the release (to
+  restart it there is the restart button), a machine on a newer release, a machine more than one
+  minor release behind (Talos is upgraded one minor at a time; the answer names the release to
+  go to first), and a machine that does not say. The image is the stock one from
+  `factory.talos.dev` for a cluster with no installer image of its own; for a cluster that has
+  one, it is the same image name with the new release as its tag, and when that name does not
+  end in a release, or names a digest, the upgrade is refused with the reason. `talosctl
+  upgrade` is run with `--drain=false`, because EntKube has moved the work already and Talos
+  would otherwise open a node again that somebody had closed on purpose. **Afterwards the
+  machine is asked again which release it runs**: Talos keeps the old release beside the new one
+  and starts the old one when the new one does not come up, so "it is back" does not mean "it is
+  upgraded", and such a machine is reported as not upgraded. After a successful upgrade a cluster
+  with an installer image of its own remembers the new tag, so machines added later are
+  installed with the new release. "Upgrade Talos on all" uses the line and the background task
+  of "Restart all machines": same order, same stop at the first machine that cannot be done;
+  a machine that already runs the release has had its turn and is not restarted. Kubernetes
+  itself is not upgraded by any of this. kubeadm machines are not upgraded from here: their
+  Linux belongs to whoever looks after them. See "What upgrading Talos showed".
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
-`TalosKubeletCertificateWatch`, `RollingRestart`),
+`TalosKubeletCertificateWatch`, `RollingRestart`, `TalosUpgradeRules`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -270,7 +296,7 @@ dates), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving the 
 restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
 Not built yet: a setting for the snapshot interval and retention (they are fixed at one hour and
-one week), Talos and Kubernetes upgrades, enrolment at boot and autoscaling. For kubeadm also:
+one week), Kubernetes upgrades, Talos upgrades to any release but EntKube's own, enrolment at boot and autoscaling. For kubeadm also:
 SSH keys with a passphrase, reporting operating-system patches and drift (so EntKube does not
 know which machines wait for a restart), and replacing the three certificate authorities, which
 last ten years.
@@ -721,6 +747,38 @@ above), and that is worth knowing before pressing the button on a cluster people
 run the three control planes go down one after the other, and each time the shared address has to
 move if that machine held it. Seventeen seconds is the longest of those moments, not their sum.
 
+## What upgrading Talos showed
+
+First by hand, with `talosctl` v1.14.7 against two virtual machines installed with v1.14.6, to see
+what the command does before building on it:
+
+| Asked | What happened |
+| --- | --- |
+| `talosctl upgrade` with an image tag that does not exist | Failed within a second: "error pulling upgrade image ... NotFound". The machine was untouched |
+| A worker whose node had been closed by hand, upgraded with `--drain=false` | Back on v1.14.7 after 35 seconds, started anew. The node was still closed afterwards |
+| The only control plane, with the defaults (drain on) | Back after 116 seconds. `talosctl` closed the node, and opened it again afterwards by itself |
+| The release the machine already runs | Installed again, and the machine restarted |
+
+The machine configuration's `install.image` still named the old tag after an upgrade. Since Talos
+1.14 the installer images are `factory.talos.dev/metal-installer/<schematic>:<release>`.
+
+Then through `TalosUpgradeLiveTests`: three control planes and a worker installed with v1.14.6
+from the stock image, upgraded to v1.14.7 by the service, with the application's own way to
+Kubernetes for moving the work. The test calls the background task's pass itself.
+
+| Step | What happened |
+| --- | --- |
+| The four machines asked which release they run | All four said v1.14.6 |
+| The worker upgraded while the cluster named an installer image that does not exist | Refused after 2 seconds with what the machine said ("error pulling image ... not found"). The worker still ran v1.14.6 and the cluster was free for the next change |
+| The worker upgraded by hand, with the work moved first | Done in 26 seconds: "upgraded from Talos v1.14.6 to v1.14.7 and is running again". The cluster's installer image now carried the tag v1.14.7 |
+| The same worker asked again | Refused: it already runs v1.14.7. Its kubelet's certificate was the same one afterwards, so it was not restarted |
+| All four asked to upgrade | Done in 3 minutes 56 seconds. The worker was passed over; the three control planes were taken one at a time. All four said v1.14.7, the control planes had started anew, and etcd had three healthy voting members at the end |
+
+The test passed on its first run, in ten and a half minutes including building the cluster.
+
+Talos v1.14.8 existed when this was run. EntKube upgrades to v1.14.7 because that is the release
+its `talosctl` belongs to; a newer Talos comes with a newer EntKube.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -865,7 +923,7 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
 ## Not verified
 
 - Talos on real hardware. Installing to a disk and wiping it were run on virtual machines (UEFI,
-  a virtio disk); upgrading a machine is not built.
+  a virtio disk).
 - Asking once, beyond what the table above shows: local volumes chosen in the wizard, a cluster
   whose control planes run workloads, a site that cannot reach `factory.talos.dev` and gives its
   own image, and the background runner picking the queued install up (the test installed the
@@ -950,6 +1008,15 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   seventeen seconds cannot be laid at one cause. A run that fails outright at a machine (keys gone
   from the vault) ends with the reason in unit tests only. A machine that needs no restart is
   restarted like the others: EntKube does not read `/var/run/reboot-required`.
+- Upgrading Talos, beyond the tables in "What upgrading Talos showed": an upgrade across a minor
+  release (only v1.14.6 to v1.14.7 was run), a cluster with an installer image of its own and
+  system extensions, a machine that goes back to the old release because the new one does not
+  start (unit tests only, with a pretended machine), an upgrade of all that stops at a machine,
+  `talosctl` giving up after its twenty minutes, real hardware. Whether the cluster stayed
+  reachable during the upgrade of the control planes was not measured. The release column and
+  the upgrade buttons on the Machines panel were not looked at in a browser. The machine
+  configuration EntKube would generate for a machine added later was not compared with the
+  upgraded machines' own.
 - Whether Talos refuses to shrink a healthy three-member control plane to one by repeated graceful
   leaves. Rule 4 does not depend on the answer.
 - Everything about power control and the autoscaler interface.

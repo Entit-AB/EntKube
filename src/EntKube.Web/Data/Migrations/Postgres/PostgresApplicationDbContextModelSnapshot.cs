@@ -17,7 +17,7 @@ namespace EntKube.Web.Data.Migrations.Postgres
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -1376,6 +1376,9 @@ namespace EntKube.Web.Data.Migrations.Postgres
 
                     b.Property<DateTime?>("RestartAllStartedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("RestartAllUpgrades")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("RestartAllWithoutMovingWork")
                         .HasColumnType("boolean");

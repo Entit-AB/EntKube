@@ -117,12 +117,27 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
     }
 
     /// <summary>
+    /// Write down which image the cluster's machines are installed from. After an upgrade
+    /// that is the new release, and a machine added later is installed from it.
+    /// </summary>
+    public async Task SetInstallImageAsync(Guid bareMetalClusterId, string image, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        await db.BareMetalClusters
+            .Where(b => b.Id == bareMetalClusterId)
+            .ExecuteUpdateAsync(set => set.SetProperty(b => b.InstallImage, image), ct);
+    }
+
+    /// <summary>
     /// Begin a restart of all machines: mark the cluster, and put every settled member in
     /// line. The cluster is marked in one statement, so that two requests arriving together
     /// cannot both begin one. Returns how many machines are in line, or null when a restart
-    /// of all machines was already running.
+    /// of all machines was already running. <paramref name="upgrades"/> says whether each
+    /// machine is upgraded in its turn or only restarted; it is written every time, so that
+    /// a plain restart after an upgrade does not upgrade anything.
     /// </summary>
-    public async Task<int?> QueueRestartOfAllAsync(Guid bareMetalClusterId, bool withoutMovingWork, DateTime now, CancellationToken ct)
+    public async Task<int?> QueueRestartOfAllAsync(Guid bareMetalClusterId, bool withoutMovingWork, bool upgrades, DateTime now, CancellationToken ct)
     {
         using FleetDbContext db = dbFactory.CreateDbContext();
 
@@ -131,6 +146,7 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
             .ExecuteUpdateAsync(set => set
                 .SetProperty(b => b.RestartAllStartedAt, now)
                 .SetProperty(b => b.RestartAllWithoutMovingWork, withoutMovingWork)
+                .SetProperty(b => b.RestartAllUpgrades, upgrades)
                 .SetProperty(b => b.RestartAllNote, (string?)null), ct);
 
         if (begun == 0)

@@ -269,6 +269,26 @@ public static class TalosCommands
     public static IReadOnlyList<string> Reboot(string talosconfig, string address) =>
         [.. Enrolled(talosconfig, address, address), "reboot", "--wait=false"];
 
+    /// <summary>Ask a machine which Talos release it runs.</summary>
+    public static IReadOnlyList<string> ReadVersion(string talosconfig, string address) =>
+        [.. Enrolled(talosconfig, address, address), "get", "version", "--output", "json"];
+
+    /// <summary>
+    /// Tell a machine to install another Talos release from an image and restart into it.
+    /// It keeps its disks, its configuration and its place in the cluster, and it keeps the
+    /// release it had beside the new one: Talos goes back to it when the new one does not start.
+    ///
+    /// "--drain=false": Talos would close the machine's node and move the work off it by
+    /// itself, and open the node afterwards whoever had closed it. EntKube has moved the work
+    /// already, the same way as before a restart, or was told not to.
+    ///
+    /// Here we do wait, unlike for a restart: talosctl follows the machine until it is back,
+    /// and when the image cannot be fetched it says so at once and the machine is untouched.
+    /// That reason is worth more to the operator than "it has not come back".
+    /// </summary>
+    public static IReadOnlyList<string> Upgrade(string talosconfig, string address, string image) =>
+        [.. Enrolled(talosconfig, address, address), "upgrade", "--image", image, "--drain=false", "--progress", "plain", "--timeout", "20m0s"];
+
     /// <summary>
     /// Wipe a machine and send it back to waiting for a configuration. A graceful reset
     /// drains the node and, on a control plane, gives up its etcd seat first.
@@ -330,6 +350,34 @@ public static class TalosCommands
     /// <summary>Put the two answers together: every seat, and whether the machine behind it is serving.</summary>
     public static IReadOnlyList<EtcdMember> Observe(IReadOnlyList<TalosEtcdSeat> seats, IReadOnlySet<string> healthyAddresses) =>
         seats.Select(s => new EtcdMember(s.Id, s.Hostname, s.Address, s.IsLearner, healthyAddresses.Contains(s.Address))).ToList();
+
+    /// <summary>
+    /// Read which Talos release a machine says it runs, e.g. <c>v1.14.6</c>. talosctl prints
+    /// a warning first when it is newer than the machine, so the answer is read from where
+    /// it begins. Null when the machine did not answer with a release.
+    /// </summary>
+    public static string? ParseVersion(string output)
+    {
+        int begins = output.IndexOf('{');
+
+        if (begins < 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(output[begins..]);
+            string? version = document.RootElement.GetProperty("spec").GetProperty("version").GetString();
+
+            return string.IsNullOrWhiteSpace(version) ? null : version.Trim();
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            // Not an answer at all: an error message, or something cut short.
+            return null;
+        }
+    }
 
     /// <summary>Read the stage a machine reports about itself.</summary>
     public static TalosMachineStage ParseMachineStage(string output)

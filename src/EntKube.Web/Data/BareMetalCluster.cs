@@ -165,6 +165,12 @@ public class BareMetalCluster
     public bool RestartAllWithoutMovingWork { get; set; }
 
     /// <summary>
+    /// Whether that run upgrades Talos on each machine as it takes it, instead of only
+    /// restarting it. An upgrade restarts the machine too, so the same line serves both.
+    /// </summary>
+    public bool RestartAllUpgrades { get; set; }
+
+    /// <summary>
     /// How the last restart of all machines ended, for the operator to read: that every
     /// machine was restarted, or where it stopped, why, and which machines were left.
     /// Null while one is running and before the first.

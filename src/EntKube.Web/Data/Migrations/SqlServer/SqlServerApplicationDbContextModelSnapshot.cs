@@ -17,7 +17,7 @@ namespace EntKube.Web.Data.Migrations.SqlServer
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -1377,6 +1377,9 @@ namespace EntKube.Web.Data.Migrations.SqlServer
 
                     b.Property<DateTime?>("RestartAllStartedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<bool>("RestartAllUpgrades")
+                        .HasColumnType("bit");
 
                     b.Property<bool>("RestartAllWithoutMovingWork")
                         .HasColumnType("bit");
