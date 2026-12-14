@@ -1313,6 +1313,16 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("AutoscaleLargest")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("AutoscaleSmallest")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AutoscalerCertificateFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Base")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -1432,6 +1442,8 @@ namespace EntKube.Web.Data.Migrations.Sqlite
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AutoscalerCertificateFingerprint");
+
                     b.HasIndex("ClusterId")
                         .IsUnique();
 
@@ -1491,6 +1503,13 @@ namespace EntKube.Web.Data.Migrations.Sqlite
 
                     b.Property<int?>("OsSecurityPatchesWaiting")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProviderId")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RemovalQueuedAt")
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("TEXT");

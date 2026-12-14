@@ -1,7 +1,8 @@
 # Clusters on bare metal
 
 **Status: Talos clusters, kubeadm clusters and the basics that make either usable are built, and
-so is enrolment at boot for Talos workers; autoscaling is design.** The section "What is built" says what
+so are enrolment at boot for Talos workers and scaling a Talos cluster by itself out of the
+machines that wait; switching machines on and off for it is design.** The section "What is built" says what
 exists. The sections "What a test cluster showed", "What the kubeadm machines showed" and "What
 asking once showed" record what was run.
 
@@ -216,11 +217,64 @@ Phase 1, for Talos:
   own, and is added by its address as before. See "What a machine that announces itself showed"
   for why the machine fetches its configuration and is not sent it.
 
+- **A Talos cluster can grow and shrink by itself, out of the machines that announce themselves.**
+  The decision when is not EntKube's: it is the upstream Kubernetes cluster autoscaler's, installed
+  in the cluster from its own chart, which asks an outside provider three things over gRPC: which
+  groups of machines there are, "make this one larger by N", and "take these nodes out". EntKube
+  is that provider (`externalgrpc.proto`, copied from the autoscaler and compiled as it is).
+
+  There is one group per cluster: **the workers that announced themselves**. It grows by accepting
+  machines from the list of those that wait, the ones that have waited longest first, and each is
+  then handed its configuration when it asks, exactly as when a person accepts it. It shrinks by
+  wiping the machine the autoscaler names, after which the machine starts anew, announces itself
+  and waits again. So the pool is the machines that are switched on and waiting; EntKube does
+  not switch machines on or off. The autoscaler is told a largest size of "what is there plus
+  what waits", capped by what a person allowed, so it never asks for a machine that does not
+  exist. Machines added by their address, and all control planes, are never mentioned to the
+  autoscaler, so it cannot take them out.
+
+  A node is told apart by a name the kubelet writes on it when it registers
+  (`spec.providerID`, `entkube://<id>`), which cannot be added to a node afterwards. So every
+  worker that announces itself gets it in its configuration, whether or not the cluster scales
+  by itself that day.
+
+  **Who may call.** The autoscaler's interface has one way to say who is calling: a certificate.
+  "Let the cluster scale by itself" on the Machines panel makes a certificate for that cluster's
+  autoscaler and shows, once, what to install in the cluster: a Secret with the certificate, its
+  key, EntKube's address and the certificate to know EntKube by, and the `helm` command that
+  points the upstream chart at it. EntKube keeps the certificate's fingerprint and nothing else.
+  Every call is looked up by the fingerprint of the certificate it came with, so a call can only
+  be about the caller's own cluster; a certificate nobody was given, or one that has run out
+  (they last two years), is turned away at every call. Making a new certificate, or turning it
+  off, makes the old one useless at once.
+
+  **Where it calls.** A listener of its own, on a port of its own, that answers nothing but this
+  interface; the web application's port does not. It is off unless whoever runs EntKube sets it
+  up, under `Autoscaling` in the configuration: `Port`, `Address` (the name and port the clusters
+  reach it by), `CertificatePath` and `KeyPath` (PEM files; the certificate's name must be the
+  one in `Address`), and `AuthorityPath` when somebody else signed that certificate. The files
+  are read again when they change. The port has to be reachable from the clusters and must not
+  pass through anything that ends TLS, because the caller's certificate is the only thing that
+  says who they are.
+
+  **What changes when it is on.** Without it, no machine is handed a configuration that a
+  person has not accepted. With it, a machine that announces itself with the cluster's key is
+  accepted whenever the autoscaler asks for one more. The key in the image is then enough to
+  get a worker into the cluster, for whoever can start a machine on a network that reaches
+  EntKube. The panel says so before it is turned on.
+
+  Taking a machine out takes minutes and the autoscaler waits five seconds for its answer, so
+  the machines are marked and the background task wipes them, one per cluster every fifteen
+  seconds at most, and not while the cluster is being changed in another way. A request is
+  refused whole if it names a machine that is not in the group or would leave fewer machines
+  than the smallest size. See "What a cluster that scales by itself showed".
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
 `TalosKubeletCertificateWatch`, `RollingRestart`, `TalosUpgradeRules`, `KubernetesUpgrade`,
 `KubernetesUpgradeRules`, `TalosEnrolment` with `EnrolmentRules`, `EnrolmentEndpoint`,
-`TalosEnrolmentFollowUp`),
+`TalosEnrolmentFollowUp`, `BareMetalAutoscaling` with `AutoscalingRules`, `AutoscalerListener`
+with `AutoscalerProvider`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -386,7 +440,9 @@ clusters), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving t
 restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
 Not built yet: Talos upgrades to any release but EntKube's own, upgrading the pod network and the
-other add-ons along with Kubernetes, enrolment at boot for control planes, and autoscaling. For kubeadm also:
+other add-ons along with Kubernetes, enrolment at boot for control planes, and for a cluster
+that scales by itself: switching machines on and off, virtual machines as a source of machines,
+growing a group that has no machine yet, and scaling a kubeadm cluster. For kubeadm also:
 SSH keys with a passphrase, installing operating-system patches (they are reported, and that is
 all), reporting drift of a machine's configuration from what EntKube set up, machines that do
 not use apt, and replacing the three certificate authorities, which last ten years.
@@ -1004,6 +1060,39 @@ thrown away. This is why a machine that asks again from its own address within t
 the hand-out is handed its configuration once more. In the three runs above the acceptance came
 by hand, some seconds later, and the first copy arrived.
 
+## What a cluster that scales by itself showed
+
+Through `AutoscalingLiveTests`, with the real `talosctl`, the upstream autoscaler installed from
+its own chart (9.61.0, autoscaler 1.37.0) with the Secret EntKube produced, and EntKube's
+listener reached over TLS through a relay that only carried bytes. One machine added by address
+as the control plane; the others started from the kernel with the line. The autoscaler was told
+to look every ten seconds and to call a machine idle after one minute instead of ten.
+
+Three things came out before the run that passed:
+
+| What was tried | What happened |
+| --- | --- |
+| The name for the node given to the kubelet the old way, under `.machine.kubelet` in the machine's configuration | `talosctl` made the configuration without a word. The machine refused it, every time it fetched it: "kubelet config is already set in v1alpha1 config (.machine.kubelet)". Talos 1.14 writes the kubelet's settings in a document of their own (`KubeletConfig`), and the name goes there |
+| A machine accepted within a second or two of its first question | The configuration was handed out and never arrived. See "What a machine that announces itself showed" |
+| The upstream chart installed with only the provider and the Secret named | "STATUS: deployed" after one second, and nothing in the cluster: the chart makes no Deployment unless it is given a cluster name. The instructions EntKube shows now give it one |
+
+The run that passed:
+
+| Step | What happened |
+| --- | --- |
+| The first worker started with the line and was accepted by hand | It joined, and its node carried `entkube://<id>` as `spec.providerID`. The control plane's node carried none |
+| "Let the cluster scale by itself", between 1 and 3; the Secret applied and the chart installed | Its pod was ready 11 seconds later. 21 seconds after the install the autoscaler's own status listed the group `announced-workers` with one ready node, smallest 1, largest 1: nothing waited, so there was nothing to grow by |
+| A second machine started with the line | It was on the list and waited. After a minute nobody had accepted it: no pod needed a machine |
+| Two pods that will not share a machine | The second machine was accepted, without a person, 12 seconds after the pods were created. It was a member of the cluster after 1:30, and both pods ran after 1:36, one on each worker |
+| The pods deleted | The autoscaler asked for a machine to be taken out 7:51 later. It named the first worker, the one a person had accepted. Three seconds later one worker was left |
+| The machine that was taken out | Wiped; it started anew and was on the list again, waiting, 9 seconds after the autoscaler asked |
+| Three minutes more | The last worker was still there (the smallest size is 1), and the machine that waited had not been accepted |
+| Turned off | The autoscaler's next call was answered "No cluster of this EntKube was given the certificate this call was made with", and it logged that |
+
+The autoscaler made four connections in the eighteen minutes. Why it took nearly
+eight minutes to give the idle machine back, with one minute configured, was not looked into;
+its own defaults would make that longer still.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -1128,8 +1217,30 @@ not make machines appear. On bare metal there are two honest sources:
 
 The decision when to scale stays with the upstream cluster autoscaler. It has an external provider
 mode in which it calls a gRPC service for "which groups exist", "grow this group by N" and "delete
-these nodes". EntKube would be that service, so the scaling logic is not rewritten. **The exact
-interface must be read from the autoscaler's current `externalgrpc.proto` before this is built.**
+these nodes". EntKube is that service, so the scaling logic is not rewritten. **Built, for the
+first of the two sources and without the power switch:** the pool is the machines that are
+switched on and wait on the list of those that announced themselves. See "What is built" and
+"What a cluster that scales by itself showed".
+
+What reading the autoscaler's `externalgrpc.proto` and its client settled before building:
+
+- The autoscaler's settings for an outside provider are an address and three certificate files,
+  nothing else. There is no token and no path, so a certificate on each side is the only way to
+  say who calls, and with no certificate configured the autoscaler dials in the clear. That is
+  why EntKube has a listener of its own for this and makes a certificate per cluster.
+- It tells machines apart by `spec.providerID` on the node, and the ids the provider lists must
+  be those. A node without one cannot be matched to a machine.
+- A group with no machine in it can only grow if the provider can describe what a machine of the
+  group would look like (`NodeGroupTemplateNodeInfo`, a serialized Kubernetes node). EntKube
+  leaves that call unanswered, as the interface allows. So **the first worker that announces
+  itself is accepted by a person**; from one machine on, the autoscaler takes that machine as
+  the pattern.
+- It waits five seconds for each answer by default, so nothing slow may happen inside a call.
+- Prices, per-group options and graphics-card types are optional or empty, and are.
+
+Still design: switching a machine on through its management controller when the list is empty
+and off after it was taken out (today it is wiped and left running, waiting), and virtual
+machines.
 
 ## kubeadm over SSH
 
@@ -1145,7 +1256,7 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
 2. **Day two.** Scheduled and pre-change snapshots, guided restore, replace a control plane, Talos
    and Kubernetes upgrades one machine at a time, advisor findings.
 3. **Enrolment at boot** and the pool of waiting machines. Built for workers.
-4. **Autoscaling**: the provider service, then the standby pool, then virtual machines.
+4. **Autoscaling**: the provider service (built), then the standby pool, then virtual machines.
 5. **kubeadm over SSH.** Built ahead of phases 3 and 4, together with the load balancer and
    volumes, because a cluster nobody can expose a Service on or claim a volume in is not usable.
 
@@ -1295,7 +1406,21 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   balancer and the volumes wait for the first worker" does when that worker comes in this way is
   wired (`MachineJoined`) and its call is unit-tested; the install itself was not run from here.
   Nothing limits how often the address may be asked.
-- Everything about power control and the autoscaler interface.
+- Scaling a cluster by itself, beyond the tables in "What a cluster that scales by itself
+  showed": the listener behind a real name with a certificate from an authority (the rig used
+  one that signed itself and an IP address), the certificate files being read again when they
+  change (tested against the listener with a test client, not with the autoscaler), the `Autoscaling` section being read from the configuration and the
+  listener started by the application itself (the test built both by hand), a port that passes
+  through a proxy, a group that grows by more than one machine at a time, a machine that is
+  accepted for the autoscaler and never comes up (the autoscaler then asks for it to be given
+  up; unit tests only), a machine named for removal while the cluster is being changed in
+  another way, the autoscaler's own default timings, a certificate that has run out, two
+  clusters' autoscalers at once, more than one copy of EntKube, and what happens to pods with
+  local storage or a disruption budget on the machine that is taken out (the machine is
+  removed the way the "Remove" button removes a worker; in the run nothing ran on it).
+  The background timer was not exercised: the test ran the pass itself every fifteen seconds.
+  The section on the Machines panel and its buttons were not looked at in a browser.
+- Everything about power control.
 
 ## Open decisions
 

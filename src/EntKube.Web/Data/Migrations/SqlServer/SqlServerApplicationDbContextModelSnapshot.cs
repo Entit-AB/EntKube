@@ -1319,6 +1319,16 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("AutoscaleLargest")
+                        .HasColumnType("int");
+
+                    b.Property<int>("AutoscaleSmallest")
+                        .HasColumnType("int");
+
+                    b.Property<string>("AutoscalerCertificateFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("Base")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -1438,6 +1448,8 @@ namespace EntKube.Web.Data.Migrations.SqlServer
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AutoscalerCertificateFingerprint");
+
                     b.HasIndex("ClusterId")
                         .IsUnique();
 
@@ -1497,6 +1509,13 @@ namespace EntKube.Web.Data.Migrations.SqlServer
 
                     b.Property<int?>("OsSecurityPatchesWaiting")
                         .HasColumnType("int");
+
+                    b.Property<string>("ProviderId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime?>("RemovalQueuedAt")
+                        .HasColumnType("datetime2");
 
                     b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("datetime2");

@@ -451,8 +451,17 @@ public class TalosClusterService(
     /// to whoever answers that machine. It holds the cluster's keys; the caller hands it to the
     /// machine and keeps it nowhere.
     /// </summary>
-    public async Task<string> WorkerConfigurationAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
-        await WithConfigurationAsync(tenantId, clusterId, async files => await File.ReadAllTextAsync(files.Worker, ct), ct);
+    /// <param name="providerId">
+    /// The name the machine's node is to carry towards the cluster's autoscaler. The kubelet
+    /// writes it on the node when it registers, and it cannot be changed afterwards, so it
+    /// is part of the configuration and not something done to the node later.
+    /// </param>
+    public async Task<string> WorkerConfigurationAsync(Guid tenantId, Guid clusterId, string? providerId = null, CancellationToken ct = default) =>
+        await WithConfigurationAsync(
+            tenantId, clusterId,
+            async files => await File.ReadAllTextAsync(files.Worker, ct),
+            ct,
+            workerPatch: providerId is null ? null : TalosCommands.ProviderIdPatch(providerId));
 
     /// <summary>
     /// Does the machine at this address answer as one of the cluster's, and say that
@@ -2061,7 +2070,7 @@ public class TalosClusterService(
     /// never stored: it lives in an owner-only folder for the length of the work.
     /// </summary>
     private async Task<T> WithConfigurationAsync<T>(
-        Guid tenantId, Guid clusterId, Func<ConfigurationFiles, Task<T>> work, CancellationToken ct)
+        Guid tenantId, Guid clusterId, Func<ConfigurationFiles, Task<T>> work, CancellationToken ct, string? workerPatch = null)
     {
         string? secrets = await vault.GetClusterSecretValueAsync(tenantId, clusterId, SecretsBundleName, ct)
             ?? throw new InvalidOperationException("This cluster's Talos secrets are not in the vault, so no configuration can be produced for it.");
@@ -2090,7 +2099,8 @@ public class TalosClusterService(
                 TalosCommands.GenerateConfig(
                     name, cluster.Endpoint, secretsFile, directory, cluster.KubernetesVersion, cluster.InstallDisk, mirrors,
                     cluster.InstallImage, cluster.WorkloadsOnControlPlanes,
-                    replicatedVolumes: cluster.Volumes == BareMetalStorage.Replicated),
+                    replicatedVolumes: cluster.Volumes == BareMetalStorage.Replicated,
+                    workerPatch: workerPatch),
                 Quick, "produce the cluster's configuration", ct);
 
             ConfigurationFiles files = new ConfigurationFiles(

@@ -83,6 +83,15 @@ internal static class FleetServices
             await sp.GetRequiredService<EntKube.Web.Services.BareMetal.BareMetalEssentialsInstaller>().InstallPlannedAsync(tenantId, clusterId, ct));
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosEnrolment>();
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosEnrolmentFollowUp>();
+
+        // Clusters that grow and shrink by themselves. The settings say whether this EntKube
+        // takes calls from autoscalers at all; the listener is every instance's own, because
+        // an autoscaler's call lands on whichever instance the load balancer picks.
+        services.AddSingleton(sp =>
+            sp.GetRequiredService<IConfiguration>().GetSection("Autoscaling").Get<EntKube.Web.Services.BareMetal.AutoscalerSettings>()
+            ?? new EntKube.Web.Services.BareMetal.AutoscalerSettings());
+        services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalAutoscaling>();
+        services.AddPerInstanceWork<EntKube.Web.Services.BareMetal.AutoscalerListener>();
         services.AddScoped<EntKube.Web.Services.BareMetal.RollingRestart>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.RollingRestartHost>();
         services.AddScoped<EntKube.Web.Services.BareMetal.KubernetesUpgrade>();

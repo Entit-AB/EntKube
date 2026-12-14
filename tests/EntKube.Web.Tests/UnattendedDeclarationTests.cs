@@ -36,6 +36,7 @@ public class UnattendedDeclarationTests
         "AlertEscalationService:alert-escalation",
         "AlertSyncService:alert-sync",
         "AppL4RouteHealthService:app-l4-route-health",
+        "AutoscalerListener:bare-metal-autoscaler",
         "BootstrapRunnerService:bootstrap-runner",
         "CertificateDistributionReconcileService:certificate-distribution-reconcile",
         "CostScanService:cost-scan",

@@ -972,7 +972,7 @@ public partial class TalosClusterServiceTests
         machines.Asked.Clear();
 
         // Act
-        await new TalosEnrolmentFollowUp(testDb.Factory, Enrolment(), NullLogger<TalosEnrolmentFollowUp>.Instance).RunOnceAsync(EnrolDay.AddMinutes(3));
+        await new TalosEnrolmentFollowUp(testDb.Factory, Enrolment(), Autoscaling(), NullLogger<TalosEnrolmentFollowUp>.Instance).RunOnceAsync(EnrolDay.AddMinutes(3));
 
         // Assert
         (await StoredMachine(clusterId, "10.0.0.41")).State.Should().Be(BareMetalMachineState.Member);

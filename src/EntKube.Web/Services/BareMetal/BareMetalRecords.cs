@@ -53,7 +53,8 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
     }
 
     /// <summary>Write down a machine that is about to join.</summary>
-    public async Task<Guid> RememberMachineAsync(Guid bareMetalClusterId, string address, BareMetalMachineRole role, string? fingerprint, CancellationToken ct)
+    public async Task<Guid> RememberMachineAsync(
+        Guid bareMetalClusterId, string address, BareMetalMachineRole role, string? fingerprint, CancellationToken ct, string? providerId = null)
     {
         using FleetDbContext db = dbFactory.CreateDbContext();
 
@@ -64,6 +65,7 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
             Address = address,
             Role = role,
             Fingerprint = fingerprint,
+            ProviderId = providerId,
         };
 
         db.BareMetalMachines.Add(machine);

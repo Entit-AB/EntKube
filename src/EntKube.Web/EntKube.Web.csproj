@@ -25,6 +25,7 @@
     <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
     <PackageReference Include="Cronos" Version="0.8.4" />
     <PackageReference Include="HtmlSanitizer" Version="11.0.26" />
+    <PackageReference Include="Grpc.AspNetCore" Version="2.71.0" />
     <PackageReference Include="KubernetesClient" Version="19.0.2" />
     <PackageReference Include="Lucene.Net" Version="4.8.0-beta00017" />
     <PackageReference Include="Lucene.Net.Analysis.Common" Version="4.8.0-beta00017" />
@@ -104,5 +105,14 @@
   -->
   <ItemGroup>
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
+  </ItemGroup>
+
+  <!--
+    The interface the Kubernetes cluster autoscaler calls an outside provider through. The
+    server is what EntKube runs; the client is made as well so that the tests can call it
+    the way an autoscaler does.
+  -->
+  <ItemGroup>
+    <Protobuf Include="Services/BareMetal/Protos/externalgrpc.proto" GrpcServices="Both" />
   </ItemGroup>
 </Project>
