@@ -66,6 +66,10 @@ public class KubeadmClusterService(
     public const string SnapshotKeyName = "kubeadm-snapshot-key";
 
     private static readonly TimeSpan Quick = TimeSpan.FromSeconds(60);
+
+    // apt works out a whole upgrade to say what waits. That took a few seconds on the test
+    // machines; a machine with slow disks and many packages gets three minutes.
+    private static readonly TimeSpan PatchLook = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan Slow = TimeSpan.FromMinutes(10);
 
     // Preparing a machine downloads packages; on a slow line that alone can take a while.
@@ -1618,6 +1622,91 @@ public class KubeadmClusterService(
         KubeconfigBundle? ours = await vault.GetKubeconfigBundleByIdAsync(tenantId, secretId, ct);
 
         return CertificateWatch.KubeconfigRunsOut(ours?.ConfigYaml);
+    }
+
+    // ──────── Patches of the operating system ────────
+
+    /// <summary>
+    /// Ask the machines of a cluster which updates of their operating system wait, and
+    /// write down what each one says. The machines are asked at the same time. Nothing is
+    /// installed and nothing is restarted: EntKube reports, and a person decides.
+    ///
+    /// A machine that does not answer, or whose answer cannot be read, keeps what was
+    /// written down for it before, with the day it was seen. Only machines that are members
+    /// of the cluster are asked.
+    ///
+    /// Returns how many machines answered.
+    /// </summary>
+    /// <param name="onlyWhatIsDue">
+    /// True for the watch that comes by every hour: a machine seen within the day is left
+    /// alone, unless a person was told about it. False when an operator asks: every machine.
+    /// </param>
+    public async Task<int> LookAtOsPatchesAsync(
+        Guid tenantId, Guid clusterId, DateTime now, bool onlyWhatIsDue, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return 0;
+        }
+
+        return (await AskAboutOsPatchesAsync(access, now, onlyWhatIsDue, ct)).Count(answer => answer.Answered);
+    }
+
+    /// <summary>
+    /// The same look, asked for by an operator from the Machines panel: every machine, and
+    /// an answer in words that names the machines that did not answer.
+    /// </summary>
+    public async Task<BareMetalOutcome> LookAtOsPatchesNowAsync(Guid tenantId, Guid clusterId, DateTime now, CancellationToken ct = default)
+    {
+        Access? access = await OpenAsync(tenantId, clusterId, ct);
+
+        if (access is null)
+        {
+            return BareMetalOutcome.Refused(NotFound);
+        }
+
+        List<(string Address, bool Answered)> answers = await AskAboutOsPatchesAsync(access, now, onlyWhatIsDue: false, ct);
+
+        if (answers.Count == 0)
+        {
+            return BareMetalOutcome.Done("This cluster has no machines to ask yet.", clusterId);
+        }
+
+        List<string> silent = answers.Where(a => !a.Answered).Select(a => a.Address).ToList();
+
+        string counted = $"{answers.Count - silent.Count} of {answers.Count} machines answered.";
+
+        return BareMetalOutcome.Done(
+            silent.Count == 0 ? counted : $"{counted} No answer from {string.Join(", ", silent)}: what is shown for them is from the last time they did.",
+            clusterId);
+    }
+
+    private async Task<List<(string Address, bool Answered)>> AskAboutOsPatchesAsync(
+        Access access, DateTime now, bool onlyWhatIsDue, CancellationToken ct)
+    {
+        async Task<(string Address, bool Answered)> AskAsync(BareMetalMachine machine)
+        {
+            ShellAnswer answer = await shell.RunAsync(access.To(machine), KubeadmScripts.OsPatches(), PatchLook, ct);
+            OsPatchReport? report = answer.Succeeded ? KubeadmScripts.ReadOsPatches(answer.Output) : null;
+
+            if (report is null)
+            {
+                return (machine.Address, false);
+            }
+
+            await records.SetOsPatchesAsync(machine.Id, report, now, ct);
+            return (machine.Address, true);
+        }
+
+        List<BareMetalMachine> toAsk = access.Cluster.Machines
+            .Where(m => m.State == BareMetalMachineState.Member)
+            .Where(m => !onlyWhatIsDue || OsPatchWatch.LookIsDue(m, now))
+            .OrderBy(m => m.Address, StringComparer.Ordinal)
+            .ToList();
+
+        return [.. await Task.WhenAll(toAsk.Select(AskAsync))];
     }
 
     // ──────── Looking at the control plane ────────

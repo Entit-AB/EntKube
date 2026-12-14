@@ -1476,6 +1476,21 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(253)
                         .HasColumnType("character varying(253)");
 
+                    b.Property<DateTime?>("OsPackageListsFrom")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("OsPatchesCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("OsPatchesWaiting")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("OsRestartNeeded")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("OsSecurityPatchesWaiting")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("timestamp with time zone");
 

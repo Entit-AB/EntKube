@@ -2111,6 +2111,21 @@ public partial class KubeadmClusterServiceTests : IDisposable
         /// <summary>Does Kubernetes call its node ready for work?</summary>
         public bool NodeReady { get; set; } = true;
 
+        /// <summary>How many updates of its operating system wait to be installed.</summary>
+        public int PatchesWaiting { get; set; }
+
+        /// <summary>How many of those are security patches.</summary>
+        public int SecurityPatchesWaiting { get; set; }
+
+        /// <summary>Has something been installed that only a restart brings into use?</summary>
+        public bool WaitsForARestart { get; set; }
+
+        /// <summary>When the machine last asked for new package lists. A fresh machine did so this morning.</summary>
+        public DateTime? ListsFrom { get; set; } = new DateTime(2026, 12, 14, 6, 0, 0, DateTimeKind.Utc);
+
+        /// <summary>What the machine answers about its patches instead, when a test wants an answer that was cut short.</summary>
+        public string? PatchAnswer { get; set; }
+
         /// <summary>The Kubernetes release its kubelet is.</summary>
         public string Kubelet { get; set; } = "1.37.3";
 
@@ -2278,6 +2293,7 @@ public partial class KubeadmClusterServiceTests : IDisposable
                 "upgrade-kubeadm" => UpgradeKubeadm(linux, script),
                 "upgrade-kubelet" => UpgradeKubelet(linux, script),
                 "node-runs" => NodeRuns(script),
+                "os-patches" => linux.PatchAnswer ?? OsPatches(linux),
                 "node-is-ready" => $"ready={(rack.Values.Single(l => script.Contains($"kubectl get node {l.Hostname} ")).NodeReady ? "True" : "False")}\n",
                 _ => "",
             };
@@ -2394,6 +2410,14 @@ public partial class KubeadmClusterServiceTests : IDisposable
             return $"ready={(node.NodeReady ? "True" : "False")}\nkubelet=v{node.NodeReports}\n";
         }
 
+        private static string OsPatches(Linux linux)
+        {
+            string lists = linux.ListsFrom is null ? "unknown" : new DateTimeOffset(linux.ListsFrom.Value).ToUnixTimeSeconds().ToString();
+
+            return $"waiting={Math.Max(linux.PatchesWaiting, linux.SecurityPatchesWaiting)}\nsecurity={linux.SecurityPatchesWaiting}\n"
+                + $"restart={(linux.WaitsForARestart ? "yes" : "no")}\nlists-from={lists}\n";
+        }
+
         private string Restart(Linux linux)
         {
             Restarts.Add(linux.Address);
@@ -2401,6 +2425,7 @@ public partial class KubeadmClusterServiceTests : IDisposable
             if (!linux.NeverRestarts)
             {
                 linux.Starts++;
+                linux.WaitsForARestart = false;
                 linux.Silent = linux.SilentAfterARestartFor;
                 linux.EtcdDown = linux.EtcdStaysDownAfterARestart;
             }

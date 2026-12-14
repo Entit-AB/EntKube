@@ -285,6 +285,19 @@ public class BareMetalClusters(
     public Task<IReadOnlyDictionary<string, string?>> TalosVersionsAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
         talos.TalosVersionsAsync(tenantId, clusterId, ct);
 
+    /// <summary>
+    /// Ask every machine of a kubeadm cluster, now, which updates of its operating system
+    /// wait, and write down what each says. Nothing is installed. A Talos cluster is
+    /// refused with the reason: its machines have no packages.
+    /// </summary>
+    public async Task<BareMetalOutcome> LookAtOsPatchesAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? await kubeadm.LookAtOsPatchesNowAsync(tenantId, clusterId, DateTime.UtcNow, ct)
+            : BareMetalOutcome.Refused(PatchesAreForKubeadm, clusterId);
+
+    public const string PatchesAreForKubeadm =
+        "Only the Linux machines of a kubeadm cluster have operating-system patches to report. A Talos machine has no packages: it is patched by upgrading Talos.";
+
     /// <summary>Stop a restart of all machines that is under way. What was not yet restarted is left alone.</summary>
     public Task<BareMetalOutcome> StopRestartingAllMachinesAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
         restartOfAll.StopAsync(tenantId, clusterId, ct);

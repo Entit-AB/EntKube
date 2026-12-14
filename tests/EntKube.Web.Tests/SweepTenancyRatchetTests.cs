@@ -97,7 +97,7 @@ public class SweepTenancyRatchetTests
         ["RedisUserReconcileService"] = ["RedisService"],
         ["ScrapeMonitorReconcileService"] = ["ScrapeMonitorService"],
         ["EtcdSnapshotScheduleHost"] = ["EtcdSnapshotSchedule"],
-        ["KubeadmCertificateScheduleHost"] = ["KubeadmCertificateSchedule"],
+        ["KubeadmCertificateScheduleHost"] = ["KubeadmCertificateSchedule", "KubeadmOsPatchWatch"],
         ["TalosKubeconfigScheduleHost"] = ["TalosKubeconfigSchedule", "TalosKubeletCertificateWatch"],
         ["RollingRestartHost"] = ["RollingRestart"],
         ["KubernetesUpgradeHost"] = ["KubernetesUpgrade"],

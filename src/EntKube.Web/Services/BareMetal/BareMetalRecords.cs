@@ -116,6 +116,21 @@ public sealed class BareMetalRecords(IDbContextFactory<FleetDbContext> dbFactory
             .ExecuteUpdateAsync(set => set.SetProperty(m => m.KubeletCertificateExpiresAt, runsOut).SetProperty(m => m.KubeletCertificateCheckedAt, seenAt), ct);
     }
 
+    /// <summary>Write down what a machine said about the updates of its operating system, and when it said so.</summary>
+    public async Task SetOsPatchesAsync(Guid machineId, OsPatchReport report, DateTime seenAt, CancellationToken ct)
+    {
+        using FleetDbContext db = dbFactory.CreateDbContext();
+
+        await db.BareMetalMachines
+            .Where(m => m.Id == machineId)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(m => m.OsPatchesWaiting, report.Waiting)
+                .SetProperty(m => m.OsSecurityPatchesWaiting, report.Security)
+                .SetProperty(m => m.OsRestartNeeded, report.RestartNeeded)
+                .SetProperty(m => m.OsPackageListsFrom, report.ListsFrom)
+                .SetProperty(m => m.OsPatchesCheckedAt, seenAt), ct);
+    }
+
     /// <summary>Write down which Kubernetes the cluster runs, once every machine does. Machines added later get this one.</summary>
     public async Task SetKubernetesVersionAsync(Guid bareMetalClusterId, string version, CancellationToken ct)
     {

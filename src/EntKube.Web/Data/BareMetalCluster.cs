@@ -309,6 +309,33 @@ public class BareMetalMachine
     public DateTime? KubeletCertificateCheckedAt { get; set; }
 
     /// <summary>
+    /// How many updates of the machine's operating system wait to be installed, as the
+    /// machine last said. Only kept for the Linux machines of a kubeadm cluster: a Talos
+    /// machine has no packages, and is patched by upgrading Talos. Null until EntKube has
+    /// managed to ask.
+    /// </summary>
+    public int? OsPatchesWaiting { get; set; }
+
+    /// <summary>How many of those updates are security patches.</summary>
+    public int? OsSecurityPatchesWaiting { get; set; }
+
+    /// <summary>
+    /// Whether something has been installed on the machine that only a restart brings into
+    /// use: a new kernel, most often.
+    /// </summary>
+    public bool? OsRestartNeeded { get; set; }
+
+    /// <summary>
+    /// When the machine itself last asked for new package lists. What it says is waiting is
+    /// only as new as this: EntKube asks the machine and does not make it look again.
+    /// Null when the machine could not say.
+    /// </summary>
+    public DateTime? OsPackageListsFrom { get; set; }
+
+    /// <summary>When the machine last answered EntKube about its patches.</summary>
+    public DateTime? OsPatchesCheckedAt { get; set; }
+
+    /// <summary>
     /// Set while this machine waits for its turn in a restart of all the cluster's machines,
     /// to when that restart was asked for. Null once the machine has been restarted, and for
     /// every machine when no such restart is running.

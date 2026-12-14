@@ -65,6 +65,7 @@ public class ClusterPageWriteGuardTests
         new(Machines, "StopUpgradingKubernetes", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "SetSnapshotDestination", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "SetSnapshotSchedule", TenantFeature.Clusters, AccessLevel.Manage),
+        new(Machines, "LookAtOsPatches", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "TakeSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "RestoreFromSnapshot", TenantFeature.Clusters, AccessLevel.Manage),
         new(Machines, "DecommissionCluster", TenantFeature.Clusters, AccessLevel.Manage),

@@ -232,7 +232,10 @@ public class KubeadmCertificateSchedule(
     }
 }
 
-/// <summary>Runs the certificate schedule every hour for as long as EntKube is up.</summary>
+/// <summary>
+/// Runs the certificate schedule every hour for as long as EntKube is up, and after it the
+/// watch over the machines' operating-system patches (<see cref="KubeadmOsPatchWatch"/>).
+/// </summary>
 public class KubeadmCertificateScheduleHost(IServiceScopeFactory scopeFactory, ILogger<KubeadmCertificateScheduleHost> logger) : BackgroundService
 {
     private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(5);
@@ -250,11 +253,24 @@ public class KubeadmCertificateScheduleHost(IServiceScopeFactory scopeFactory, I
                 {
                     using IServiceScope scope = scopeFactory.CreateScope();
                     using IDisposable unattended = scope.DeclareUnattended("kubeadm-certificate-schedule");
-                    await scope.ServiceProvider.GetRequiredService<KubeadmCertificateSchedule>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
+
+                    try
+                    {
+                        await scope.ServiceProvider.GetRequiredService<KubeadmCertificateSchedule>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogError(ex, "The kubeadm certificate schedule could not run");
+                    }
+
+                    // The same hour, the same machines: ask them which updates of their
+                    // operating system wait. A failure above does not keep this from running.
+
+                    await scope.ServiceProvider.GetRequiredService<KubeadmOsPatchWatch>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    logger.LogError(ex, "The kubeadm certificate schedule could not run");
+                    logger.LogError(ex, "The operating-system patch watch could not run");
                 }
 
                 await Task.Delay(Pause, stoppingToken);

@@ -324,22 +324,41 @@ For machines that keep their operating system: Ubuntu 22.04 or 24.04, Debian 12 
   each by address, each restarted exactly as its own button does it over SSH. The first machine
   that cannot be restarted ends the run, a run waits while something else is changing the
   cluster's machines, and "Stop" ends it after the machine that is restarting right now. The
-  usual reason on a general-purpose Linux is a new kernel waiting on every machine. EntKube does
-  not look at whether a machine asks for a restart: the operator decides.
+  usual reason on a general-purpose Linux is a new kernel waiting on every machine. Every
+  machine is restarted, whether it asks for a restart or not: the operator decides.
   See "What restarting all machines of a kubeadm cluster showed".
+- **Operating-system patches are reported, and nothing more.** A kubeadm machine is ordinary
+  Linux, and its packages are its owner's to look after. Once a day EntKube asks each machine
+  that is a member which updates wait: apt rehearses a full upgrade (`apt-get -s dist-upgrade`,
+  which installs nothing and takes no lock), and the machine counts what would be installed and
+  how much of it comes from a security source. The kubelet, kubeadm and kubectl are held, so they
+  are not counted. A machine waits for a restart when a package left `/var/run/reboot-required`
+  or when a newer kernel is installed than the one that runs. The package lists are not
+  refreshed: the answer is as new as the machine's own last look, and the machine says when
+  that was. What each machine said is kept on its row (`OsPatchesWaiting`,
+  `OsSecurityPatchesWaiting`, `OsRestartNeeded`, `OsPackageListsFrom`, `OsPatchesCheckedAt`), so
+  the Machines panel shows it without connecting to anything, with a line underneath when the
+  machine has not answered for two days or its lists are more than a week old. "Ask the
+  machines again" asks all of them at once. The advisor warns, once per cluster, about machines
+  with security patches waiting or waiting for a restart, and such a machine is asked every hour
+  until it no longer does. Ordinary updates that wait are shown and nobody is told. EntKube
+  installs no patch and restarts no machine by itself: the restart button on the machine's row
+  does the restart, moving the work first. Talos machines are not part of this; they have no
+  packages. See "What asking the machines about their patches showed".
 - **Scripts travel on the SSH connection's input**, never on a command line, wrapped in one shell
   function whose own input is closed. Every value written into one is checked first.
 
 Code: `KubeadmScripts` (the scripts, as text, and the reading of their answers),
 `KubeadmClusterService`, `KubeadmCertificateSchedule` (with `CertificateWatch`, the rules about
-dates), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving the work before a
+dates), `OsPatchWatch` (the rules about patches) and `KubeadmOsPatchWatch` (which goes round the
+clusters), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving the work before a
 restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
 Not built yet: Talos upgrades to any release but EntKube's own, upgrading the pod network and the
 other add-ons along with Kubernetes, enrolment at boot and autoscaling. For kubeadm also:
-SSH keys with a passphrase, reporting operating-system patches and drift (so EntKube does not
-know which machines wait for a restart), and replacing the three certificate authorities, which
-last ten years.
+SSH keys with a passphrase, installing operating-system patches (they are reported, and that is
+all), reporting drift of a machine's configuration from what EntKube set up, machines that do
+not use apt, and replacing the three certificate authorities, which last ten years.
 
 ## Why Talos first
 
@@ -874,6 +893,40 @@ pass itself.
 
 The test passed on its first run, in twelve minutes including building the cluster.
 
+## What asking the machines about their patches showed
+
+First by hand, on an Ubuntu 24.04.5 machine that had been a kubeadm control plane, built from a
+cloud image some weeks old.
+
+| Asked | What the machine said |
+| --- | --- |
+| `apt-get -s -o Debug::NoLocking=true dist-upgrade` | Answered in 3.2 seconds. 134 lines beginning with "Inst": 128 packages to upgrade and 6 new ones, a new kernel among them. 110 of the lines named `noble-security` as a source |
+| `apt list --upgradable` | 128: it does not count the new packages a full upgrade brings in |
+| The held kubelet, kubeadm and kubectl | Not among the "Inst" lines |
+| `/var/run/reboot-required` | Absent, and the only kernel in `/boot` was the one running: no restart waited |
+| `/var/lib/apt/periodic/update-success-stamp` | Present, an hour old. It moved when `apt-get update` was run by hand, and so did the folder `/var/lib/apt/lists/partial`, which the script falls back on |
+| What the rehearsal changed | apt rewrote its own cache file (`/var/cache/apt/pkgcache.bin`). Nothing else: the list of installed packages was the same before and after |
+| The machine's own timers | `apt-daily`, `apt-daily-upgrade` and unattended upgrades were all on, as the cloud image ships them: this machine refreshes its lists and installs security patches by itself |
+
+Then through `KubeadmOsPatchLiveTests`, on two of those machines as a control plane and a worker.
+The test calls the watch itself.
+
+| Step | What happened |
+| --- | --- |
+| The watch came by | Both machines answered, asked at the same time, in 5.7 seconds together. Each: "134 updates wait, 110 of them security patches", with package lists from that hour. The count of security patches was the one apt gave when asked by hand over a separate connection |
+| What was installed, before and after | The same on both machines |
+| `/var/run/reboot-required` left on the worker, and "ask the machines again" | "2 of 2 machines answered." The worker: "…, waits for a restart" |
+| The worker restarted with its button, the work moved first | Back in 43 seconds |
+| The watch came by half an hour later (by its own clock) | It asked the worker again, because a person had been told about it, and the worker no longer waited for a restart |
+
+Both machines went on saying that 110 security patches wait: nothing in the test installs them,
+and the machines' own nightly run had not come yet. A new cluster on an image that is some weeks
+old starts with this warning.
+
+A machine that had been in a cluster on Kubernetes 1.37.4 could not be used for a new cluster on
+1.37.3: apt refused to take the packages back ("Packages were downgraded and -y was used without
+--allow-downgrades"), and EntKube said so and stopped.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -1102,7 +1155,7 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   Which control plane held the shared address when it went down was not written down, so the
   seventeen seconds cannot be laid at one cause. A run that fails outright at a machine (keys gone
   from the vault) ends with the reason in unit tests only. A machine that needs no restart is
-  restarted like the others: EntKube does not read `/var/run/reboot-required`.
+  restarted like the others: the report of which machines wait for one is not consulted.
 - Upgrading Talos, beyond the tables in "What upgrading Talos showed": an upgrade across a minor
   release (only v1.14.6 to v1.14.7 was run), a cluster with an installer image of its own and
   system extensions, a machine that goes back to the old release because the new one does not
@@ -1132,6 +1185,18 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   pretended store. The fields on the Machines panel were not looked at in a browser. That the
   advisor waits two of a cluster's own intervals before it calls a snapshot stale is tested as a
   rule (`SnapshotPlan.StaleAfter`); that the advisor asks the rule is not.
+- The report of operating-system patches, beyond the tables in "What asking the machines about
+  their patches showed": Debian (only Ubuntu 24.04 was asked), Ubuntu 22.04, a machine whose
+  restart is due to a newer kernel in `/boot` and not to the file (the comparison of kernels is
+  in the script and was only seen to say "no"), a machine with no stamp of its last look at the
+  package lists, a machine whose apt is broken or locked for long, a mirror that names its
+  security source otherwise than with the word "security" (those patches would be counted as
+  ordinary updates), and many machines at once. That a machine which patches itself at night
+  stops being warned about the next day was reasoned, not watched. The column and "Ask the
+  machines again" on the Machines panel were not looked at in a browser. The advisor's finding
+  is built from the tested rule (`OsPatchWatch.MachinesThatNeedAPerson`); the finding itself has
+  no test. The hourly timer was not exercised. Whether unattended upgrades on a machine may
+  restart containerd under running workloads was not looked into.
 - Everything about power control and the autoscaler interface.
 
 ## Open decisions
