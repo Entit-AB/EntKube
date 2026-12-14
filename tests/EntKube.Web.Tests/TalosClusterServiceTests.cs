@@ -19,7 +19,7 @@ namespace EntKube.Web.Tests;
 /// these tests show what EntKube decides and in which order it asks. Whether Talos does what it
 /// is asked was checked against real machines, not here.</para>
 /// </summary>
-public class TalosClusterServiceTests : IDisposable
+public partial class TalosClusterServiceTests : IDisposable
 {
     private static readonly byte[] RootKey = Convert.FromBase64String(TestServices.TestRootKeyBase64);
 
@@ -3393,6 +3393,15 @@ public class TalosClusterServiceTests : IDisposable
         /// <summary>The machines that were told to upgrade, and the image each was given, in the order it happened.</summary>
         public List<(string Address, string Image)> Upgrades { get; } = [];
 
+        /// <summary>Every time Kubernetes was to be upgraded: the machine asked, the release, and whether it was only to look.</summary>
+        public List<(string Address, string To, bool OnlyLook)> KubernetesUpgrades { get; } = [];
+
+        /// <summary>What talosctl says when it cannot upgrade Kubernetes, or null when it can.</summary>
+        public string? KubernetesUpgradeFails { get; set; }
+
+        /// <summary>What talosctl says when it only looks and finds the step is not one it can take.</summary>
+        public string? KubernetesLookFails { get; set; }
+
         /// <summary>Images no registry has. A machine told to upgrade from one says so and stays as it is.</summary>
         public HashSet<string> NoSuchImage { get; } = [];
 
@@ -3546,6 +3555,17 @@ public class TalosClusterServiceTests : IDisposable
                 return VersionUnreadable.Contains(node)
                     ? Ok("no answer worth the name")
                     : Ok($$"""{ "node": "{{node}}", "spec": { "name": "Talos", "version": "{{VersionOf(node)}}" } }""");
+            }
+
+            if (arguments.Contains("upgrade-k8s"))
+            {
+                bool onlyLook = arguments.Contains("--dry-run");
+                KubernetesUpgrades.Add((node, After("--to"), onlyLook));
+                string? wrong = onlyLook ? KubernetesLookFails : KubernetesUpgradeFails;
+
+                return wrong is null
+                    ? Ok("updating \"kube-apiserver\" to version \"" + After("--to") + "\"\nupgraded\n")
+                    : new TalosCommandResult(1, "", "automatically detected the lowest Kubernetes version\n" + wrong);
             }
 
             if (arguments.Contains("upgrade"))

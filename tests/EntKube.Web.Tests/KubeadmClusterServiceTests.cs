@@ -19,7 +19,7 @@ namespace EntKube.Web.Tests;
 /// asked. So these tests show what EntKube decides and in which order it asks. Whether the
 /// scripts do what they say was checked against real machines, not here.</para>
 /// </summary>
-public class KubeadmClusterServiceTests : IDisposable
+public partial class KubeadmClusterServiceTests : IDisposable
 {
     private static readonly byte[] RootKey = Convert.FromBase64String(TestServices.TestRootKeyBase64);
 
@@ -2110,6 +2110,15 @@ public class KubeadmClusterServiceTests : IDisposable
 
         /// <summary>Does Kubernetes call its node ready for work?</summary>
         public bool NodeReady { get; set; } = true;
+
+        /// <summary>The Kubernetes release its kubelet is.</summary>
+        public string Kubelet { get; set; } = "1.37.3";
+
+        /// <summary>Does it install the new kubelet and go on reporting in with the old one?</summary>
+        public bool KubeletNeverReportsIn { get; set; }
+
+        /// <summary>The release its node last reported in with. Normally the kubelet's own.</summary>
+        public string NodeReports { get; set; } = "1.37.3";
     }
 
     /// <summary>
@@ -2187,6 +2196,15 @@ public class KubeadmClusterServiceTests : IDisposable
         /// <summary>The machines that were told to restart, in the order they were told.</summary>
         public List<string> Restarts { get; } = [];
 
+        /// <summary>The release the cluster as a whole has been upgraded to, as kubeadm keeps it.</summary>
+        public string ClusterRuns { get; set; } = "1.37.3";
+
+        /// <summary>Each machine whose kubeadm was upgraded, and whether it upgraded the cluster or only itself.</summary>
+        public List<(string Address, string What)> KubeadmUpgrades { get; } = [];
+
+        /// <summary>The machines whose kubelet was upgraded, in order.</summary>
+        public List<string> KubeletUpgrades { get; } = [];
+
         public string? Uploaded { get; private set; }
 
         public bool DownloadsFail { get; set; }
@@ -2256,6 +2274,10 @@ public class KubeadmClusterServiceTests : IDisposable
                 "reset" => Reset(linux),
                 "look-at-start" => $"start=start-{linux.Starts}-of-{linux.Address}\nkubelet=yes\n{(script.Contains("/readyz") ? $"api={(linux.ApiAnswers ? "yes" : "no")}\n" : "")}",
                 "restart" => Restart(linux),
+                "kubelet-runs" => $"kubelet=v{linux.Kubelet}\n",
+                "upgrade-kubeadm" => UpgradeKubeadm(linux, script),
+                "upgrade-kubelet" => UpgradeKubelet(linux, script),
+                "node-runs" => NodeRuns(script),
                 "node-is-ready" => $"ready={(rack.Values.Single(l => script.Contains($"kubectl get node {l.Hostname} ")).NodeReady ? "True" : "False")}\n",
                 _ => "",
             };
@@ -2334,6 +2356,42 @@ public class KubeadmClusterServiceTests : IDisposable
         {
             linux.InACluster = false;
             return "reset=yes\n";
+        }
+
+        private static string ReleaseIn(string script, string package) =>
+            System.Text.RegularExpressions.Regex.Match(script, package + @"=([0-9.]+)-\*").Groups[1].Value;
+
+        private string UpgradeKubeadm(Linux linux, string script)
+        {
+            string release = ReleaseIn(script, "kubeadm");
+            bool first = script.Contains("kubeadm upgrade apply") && ClusterRuns != release;
+
+            if (first)
+            {
+                ClusterRuns = release;
+            }
+
+            KubeadmUpgrades.Add((linux.Address, first ? "cluster" : "machine"));
+            return $"upgraded={(first ? "cluster" : "machine")}\n";
+        }
+
+        private string UpgradeKubelet(Linux linux, string script)
+        {
+            linux.Kubelet = ReleaseIn(script, "kubelet");
+
+            if (!linux.KubeletNeverReportsIn)
+            {
+                linux.NodeReports = linux.Kubelet;
+            }
+
+            KubeletUpgrades.Add(linux.Address);
+            return $"kubelet=v{linux.Kubelet}\n";
+        }
+
+        private string NodeRuns(string script)
+        {
+            Linux node = rack.Values.Single(l => script.Contains($"kubectl get node {l.Hostname} "));
+            return $"ready={(node.NodeReady ? "True" : "False")}\nkubelet=v{node.NodeReports}\n";
         }
 
         private string Restart(Linux linux)

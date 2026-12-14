@@ -911,4 +911,101 @@ public class KubeadmScriptsTests
         // Assert
         act.Should().Throw<ArgumentException>();
     }
+
+    // ──────── Upgrading Kubernetes ────────
+
+    [Theory]
+    [InlineData("kubelet=v1.37.3\n", "1.37.3")]
+    [InlineData("kubelet=\n", null)]
+    [InlineData("kubelet=v1.37.3-rc.1\n", null)]
+    [InlineData("", null)]
+    public void ReadKubeletRuns_GivesTheRelease_OnlyWhenTheMachineNamedOne(string answer, string? release)
+    {
+        KubeadmScripts.ReadKubeletRuns(answer).Should().Be(release);
+    }
+
+    [Fact]
+    public void UpgradeKubeadm_OnAControlPlane_UpgradesTheClusterOnlyWhileItIsNotYetOnTheRelease()
+    {
+        // Act
+        string script = KubeadmScripts.UpgradeKubeadm("1.38.2", controlPlane: true);
+
+        // Assert — packages of the new minor release, kubeadm alone, and held again.
+        script.Should().StartWith("# entkube: upgrade-kubeadm\n");
+        script.Should().Contain("https://pkgs.k8s.io/core:/stable:/v1.38/deb/ /\" > /etc/apt/sources.list.d/entkube-kubernetes.list");
+        script.Should().Contain("$APT install \"kubeadm=1.38.2-*\"").And.Contain("apt-mark hold kubeadm");
+        script.Should().NotContain("kubelet=1.38.2", "the kubelet waits until the work has been moved");
+
+        // The cluster's own word decides which of the two this machine does.
+        script.Should().Contain("if [ \"$cluster\" != \"v1.38.2\" ]; then");
+        script.Should().Contain("kubeadm upgrade apply \"v1.38.2\" --yes");
+        script.Should().Contain("kubeadm upgrade node");
+        script.IndexOf("kubeadm upgrade apply", StringComparison.Ordinal).Should().BeLessThan(script.IndexOf("kubeadm upgrade node", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void UpgradeKubeadm_OnAWorker_NeverUpgradesTheCluster()
+    {
+        // Act
+        string script = KubeadmScripts.UpgradeKubeadm("1.38.2", controlPlane: false);
+
+        // Assert
+        script.Should().Contain("kubeadm upgrade node").And.NotContain("kubeadm upgrade apply").And.NotContain("kubeadm-config");
+    }
+
+    [Theory]
+    [InlineData("1.38")]
+    [InlineData("v1.38.2")]
+    [InlineData("1.38.2; reboot")]
+    public void TheUpgradeScripts_RefuseAReleaseTheyCannotPutInAScript(string release)
+    {
+        FluentActions.Invoking(() => KubeadmScripts.UpgradeKubeadm(release, controlPlane: true)).Should().Throw<ArgumentException>();
+        FluentActions.Invoking(() => KubeadmScripts.UpgradeKubelet(release)).Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("upgraded=cluster\n", "cluster")]
+    [InlineData("upgraded=machine\n", "machine")]
+    [InlineData("upgraded=\n", null)]
+    [InlineData("", null)]
+    public void ReadUpgraded_SaysWhichOfTheTwoWasDone(string answer, string? what)
+    {
+        KubeadmScripts.ReadUpgraded(answer).Should().Be(what);
+    }
+
+    [Fact]
+    public void UpgradeKubelet_InstallsTheKubeletAndKubectl_AndStartsTheKubeletAgain()
+    {
+        // Act
+        string script = KubeadmScripts.UpgradeKubelet("1.38.2");
+
+        // Assert
+        script.Should().StartWith("# entkube: upgrade-kubelet\n");
+        script.Should().Contain("$APT install \"kubelet=1.38.2-*\" \"kubectl=1.38.2-*\"").And.Contain("apt-mark hold kubelet kubectl");
+        script.IndexOf("systemctl daemon-reload", StringComparison.Ordinal).Should().BeLessThan(script.IndexOf("systemctl restart kubelet", StringComparison.Ordinal));
+        script.Should().NotContain("kubeadm upgrade");
+    }
+
+    [Theory]
+    [InlineData("ready=True\nkubelet=v1.38.2\n", true)]
+    [InlineData("ready=True\nkubelet=v1.37.3\n", false)]
+    [InlineData("ready=False\nkubelet=v1.38.2\n", false)]
+    [InlineData("ready=Unknown\nkubelet=v1.38.2\n", false)]
+    [InlineData("ready=True\n", false)]
+    public void ReadNodeRuns_OnlyWhenTheNodeIsReady_AndItsKubeletIsTheNewRelease(string answer, bool there)
+    {
+        KubeadmScripts.ReadNodeRuns(answer, "1.38.2").Should().Be(there);
+    }
+
+    [Fact]
+    public void NodeRuns_AsksKubernetesAboutThatNode()
+    {
+        // Act
+        string script = KubeadmScripts.NodeRuns("rack-one-cp-1");
+
+        // Assert
+        script.Should().StartWith("# entkube: node-runs\n");
+        script.Should().Contain("kubectl get node rack-one-cp-1 ").And.Contain(".status.nodeInfo.kubeletVersion");
+        FluentActions.Invoking(() => KubeadmScripts.NodeRuns("a; reboot")).Should().Throw<ArgumentException>();
+    }
 }

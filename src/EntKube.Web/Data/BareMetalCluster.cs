@@ -178,6 +178,25 @@ public class BareMetalCluster
     public string? RestartAllNote { get; set; }
 
     /// <summary>
+    /// The Kubernetes release an operator asked this cluster to be upgraded to, while that
+    /// upgrade is running. EntKube works through it in the background.
+    /// </summary>
+    public string? KubernetesUpgradeTo { get; set; }
+
+    /// <summary>When that upgrade was asked for, or null when none is running.</summary>
+    public DateTime? KubernetesUpgradeStartedAt { get; set; }
+
+    /// <summary>The operator's choice for that upgrade: not to move the work off each machine first. kubeadm only.</summary>
+    public bool KubernetesUpgradeWithoutMovingWork { get; set; }
+
+    /// <summary>
+    /// How the last upgrade of Kubernetes ended, for the operator to read: that the cluster
+    /// runs the new release, or where it stopped and why. Null while one is running and
+    /// before the first.
+    /// </summary>
+    public string? KubernetesUpgradeNote { get; set; }
+
+    /// <summary>
     /// What is being done to the control plane right now, in a few words, or null when
     /// nothing is. Control-plane changes run one at a time; this is the marker that says so.
     /// </summary>

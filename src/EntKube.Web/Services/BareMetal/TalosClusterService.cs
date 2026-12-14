@@ -954,6 +954,94 @@ public class TalosClusterService(
         return brief.EndsWith('.') ? brief : brief + ".";
     }
 
+    // ──────── Upgrading Kubernetes ────────
+
+    /// <summary>How long talosctl is left to take a whole cluster to a newer Kubernetes: it fetches images onto every machine and then takes them one at a time.</summary>
+    private static readonly TimeSpan KubernetesUpgradePatience = TimeSpan.FromMinutes(45);
+
+    /// <summary>
+    /// Take the whole cluster to a newer Kubernetes. On Talos this is one order to one
+    /// control plane: talosctl fetches the new images onto every machine, then replaces the
+    /// API server, the controller manager and the scheduler on one control plane at a time,
+    /// then the kubelet on every machine. No machine is restarted, and the work on the
+    /// machines is not moved.
+    ///
+    /// EntKube's part is small: to refuse a step Kubernetes cannot take
+    /// (<see cref="KubernetesUpgradeRules"/>), to make sure nothing else is changing the
+    /// machines meanwhile, and to write the new release down afterwards, so that machines
+    /// added later are configured with it. With <paramref name="onlyLook"/> talosctl checks
+    /// that it can take the step and changes nothing; that is asked before an upgrade is
+    /// accepted at all.
+    ///
+    /// When talosctl gives up halfway, the cluster is partly upgraded and keeps working.
+    /// Asking again goes on: talosctl looks at what each machine runs and does what is left.
+    /// </summary>
+    public async Task<BareMetalOutcome> UpgradeKubernetesAsync(
+        Guid tenantId, Guid clusterId, string to, bool onlyLook, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null || cluster.Base != BareMetalBase.Talos)
+        {
+            return BareMetalOutcome.Refused("Bare-metal cluster not found.");
+        }
+
+        KubernetesUpgradeDecision decision = KubernetesUpgradeRules.MayUpgrade(cluster.KubernetesVersion, to);
+
+        if (!decision.Allowed)
+        {
+            return BareMetalOutcome.Refused(decision.Reason, clusterId);
+        }
+
+        // Any control plane can be asked; the first by address is as good as another.
+
+        BareMetalMachine? asked = cluster.Machines
+            .Where(m => m.Role == BareMetalMachineRole.ControlPlane && m.State == BareMetalMachineState.Member)
+            .OrderBy(m => m.Address, StringComparer.Ordinal)
+            .FirstOrDefault();
+
+        if (asked is null)
+        {
+            return BareMetalOutcome.Refused("This cluster has no settled control plane to ask.", clusterId);
+        }
+
+        return await WithConfigurationAsync(tenantId, clusterId, async files =>
+        {
+            if (onlyLook)
+            {
+                TalosCommandResult looked = await talosctl(TalosCommands.UpgradeKubernetes(files.TalosConfig, asked.Address, to, onlyLook: true), Slow, ct);
+
+                return looked.Succeeded
+                    ? BareMetalOutcome.Done($"Talos can take this cluster from Kubernetes {cluster.KubernetesVersion} to {to}.", clusterId)
+                    : BareMetalOutcome.Refused($"Talos cannot take this cluster from Kubernetes {cluster.KubernetesVersion} to {to}: {LastLine(looked.Said)}", clusterId);
+            }
+
+            if (cluster.HasChangeRunning(DateTime.UtcNow) || !await TryClaimChangeAsync(cluster.Id, $"upgrading Kubernetes to {to}", ct))
+            {
+                return BareMetalOutcome.NotNow(OneAtATime, clusterId);
+            }
+
+            try
+            {
+                TalosCommandResult told = await talosctl(TalosCommands.UpgradeKubernetes(files.TalosConfig, asked.Address, to, onlyLook: false), KubernetesUpgradePatience, ct);
+
+                if (!told.Succeeded)
+                {
+                    return BareMetalOutcome.Refused(
+                        $"Kubernetes was not upgraded on every machine: {LastLine(told.Said)} The cluster keeps working, with some machines on the new release and some on the old. Ask for the upgrade again to go on from there.", clusterId);
+                }
+
+                await records.SetKubernetesVersionAsync(cluster.Id, to, ct);
+
+                return BareMetalOutcome.Done($"This cluster runs Kubernetes {to} now. No machine was restarted.", clusterId);
+            }
+            finally
+            {
+                await ReleaseChangeAsync(cluster.Id, ct);
+            }
+        }, ct);
+    }
+
     /// <summary>
     /// Which Talos release each machine of a cluster says it runs, by address. A machine
     /// that does not answer has none. Asked of the machines themselves, all at once; nothing

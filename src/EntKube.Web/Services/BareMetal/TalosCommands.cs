@@ -290,6 +290,26 @@ public static class TalosCommands
         [.. Enrolled(talosconfig, address, address), "upgrade", "--image", image, "--drain=false", "--progress", "plain", "--timeout", "20m0s"];
 
     /// <summary>
+    /// Upgrade Kubernetes on the whole cluster, asked of one control plane. talosctl does it
+    /// all from here: it fetches the new images onto every machine first, then takes the
+    /// API server, the controller manager and the scheduler of one control plane at a time,
+    /// then the kubelet of every machine. No machine is restarted. With
+    /// <paramref name="onlyLook"/> it checks that the step is one it can take and changes
+    /// nothing.
+    /// </summary>
+    public static IReadOnlyList<string> UpgradeKubernetes(string talosconfig, string address, string to, bool onlyLook)
+    {
+        if (!KubeadmScripts.IsVersion(to))
+        {
+            throw new ArgumentException($"“{to}” is not a Kubernetes version like 1.37.3.");
+        }
+
+        return onlyLook
+            ? [.. Enrolled(talosconfig, address, address), "upgrade-k8s", "--to", to, "--dry-run"]
+            : [.. Enrolled(talosconfig, address, address), "upgrade-k8s", "--to", to];
+    }
+
+    /// <summary>
     /// Wipe a machine and send it back to waiting for a configuration. A graceful reset
     /// drains the node and, on a control plane, gives up its etcd seat first.
     ///
