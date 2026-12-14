@@ -48,18 +48,25 @@ public class RollingRestart(
     {
         IReadOnlyList<BareMetalMachine> waiting = InOrder(cluster);
 
-        return waiting.Count == 0 ? "" : $" Not restarted: {string.Join(", ", waiting.Select(m => m.Address))}.";
+        string what = cluster.RestartAllUpgrades ? "upgraded" : "restarted";
+
+        return waiting.Count == 0 ? "" : $" Not {what}: {string.Join(", ", waiting.Select(m => m.Address))}.";
     }
 
     // ──────── Asking for it, and stopping it ────────
 
     /// <summary>
-    /// An operator wants every machine of the cluster restarted. Nothing is restarted here:
-    /// every settled machine is put in line, and the passes below work through the line in
-    /// the background, one machine at a time, so that it goes on when the page is closed.
+    /// An operator wants every machine of the cluster restarted, or, with
+    /// <paramref name="upgrade"/>, taken to the Talos release this EntKube works with.
+    /// Nothing is done to a machine here: every settled machine is put in line, and the
+    /// passes below work through the line in the background, one machine at a time, so that
+    /// it goes on when the page is closed.
+    ///
+    /// An upgrade restarts each machine as part of itself, so it is the same line and the
+    /// same order. What differs is the order each machine is given in its turn.
     /// </summary>
     public async Task<BareMetalOutcome> AskAsync(
-        Guid tenantId, Guid clusterId, bool withoutMovingWork, DateTime now, CancellationToken ct = default)
+        Guid tenantId, Guid clusterId, bool withoutMovingWork, DateTime now, bool upgrade = false, CancellationToken ct = default)
     {
         BareMetalCluster? cluster = await records.LoadAsync(tenantId, clusterId, ct);
 
@@ -68,28 +75,41 @@ public class RollingRestart(
             return BareMetalOutcome.Refused("Bare-metal cluster not found.");
         }
 
+        if (upgrade && cluster.Base != BareMetalBase.Talos)
+        {
+            // A kubeadm machine runs a Linux somebody else installed and keeps up to date.
+            // There is no Talos on it to upgrade.
+
+            return BareMetalOutcome.Refused("Upgrading the machines' operating system from here is only for Talos clusters. A kubeadm cluster's machines run a Linux that is kept up to date by whoever looks after them.", clusterId);
+        }
+
         if (!cluster.Machines.Any(m => m.State == BareMetalMachineState.Member))
         {
             // A run with nobody in line would be over at once, and would say that every
             // machine was restarted.
 
-            return BareMetalOutcome.Refused("This cluster has no settled machines to restart.", clusterId);
+            return BareMetalOutcome.Refused($"This cluster has no settled machines to {(upgrade ? "upgrade" : "restart")}.", clusterId);
         }
 
-        int? inLine = await records.QueueRestartOfAllAsync(cluster.Id, withoutMovingWork, now, ct);
+        int? inLine = await records.QueueRestartOfAllAsync(cluster.Id, withoutMovingWork, upgrade, now, ct);
 
         if (inLine is null)
         {
-            return BareMetalOutcome.Refused("This cluster's machines are already being restarted one at a time. Let that finish, or stop it first.", clusterId);
+            return BareMetalOutcome.Refused("This cluster's machines are already being restarted or upgraded one at a time. Let that finish, or stop it first.", clusterId);
         }
 
+        string machines = $"{inLine} machine{(inLine == 1 ? "" : "s")}";
+
         return BareMetalOutcome.Done(
-            $"{inLine} machine{(inLine == 1 ? "" : "s")} will be restarted one at a time, workers first and control planes last. It goes on in the background and stops at the first machine that cannot be restarted; this panel shows how far it has come.", clusterId);
+            upgrade
+                ? $"{machines} will be upgraded to Talos {BareMetalPlan.TalosVersion} one at a time, workers first and control planes last. A machine that already runs it is left alone. It goes on in the background and stops at the first machine that cannot be upgraded; this panel shows how far it has come."
+                : $"{machines} will be restarted one at a time, workers first and control planes last. It goes on in the background and stops at the first machine that cannot be restarted; this panel shows how far it has come.",
+            clusterId);
     }
 
     /// <summary>
-    /// An operator stops the restart of all machines. The machines that still waited are
-    /// left alone. A machine that is being restarted at this moment finishes its restart.
+    /// An operator stops the restart, or the upgrade, of all machines. The machines that
+    /// still waited are left alone. A machine that is being taken at this moment finishes.
     /// </summary>
     public async Task<BareMetalOutcome> StopAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default)
     {
@@ -102,9 +122,16 @@ public class RollingRestart(
 
         string left = NotRestarted(cluster);
 
-        return await records.EndRestartOfAllAsync(cluster.Id, $"Stopped by an operator.{left}", ct)
-            ? BareMetalOutcome.Done($"The restart of all machines was stopped.{left} A machine that is restarting right now finishes its restart.", clusterId)
-            : BareMetalOutcome.Refused("This cluster's machines are not being restarted one at a time right now.", clusterId);
+        if (!await records.EndRestartOfAllAsync(cluster.Id, $"Stopped by an operator.{left}", ct))
+        {
+            return BareMetalOutcome.Refused("This cluster's machines are not being restarted or upgraded one at a time right now.", clusterId);
+        }
+
+        return BareMetalOutcome.Done(
+            cluster.RestartAllUpgrades
+                ? $"The upgrade of all machines was stopped.{left} A machine that is upgrading right now finishes its upgrade."
+                : $"The restart of all machines was stopped.{left} A machine that is restarting right now finishes its restart.",
+            clusterId);
     }
 
     // ──────── Working through the line ────────
@@ -184,7 +211,11 @@ public class RollingRestart(
         {
             // Nobody waits any more: every machine has had its turn.
 
-            await records.EndRestartOfAllAsync(cluster.Id, $"Every machine was restarted, one at a time. Finished {now:yyyy-MM-dd HH:mm} UTC.", ct);
+            string finished = cluster.RestartAllUpgrades
+                ? $"Every machine runs Talos {BareMetalPlan.TalosVersion} now. Finished {now:yyyy-MM-dd HH:mm} UTC."
+                : $"Every machine was restarted, one at a time. Finished {now:yyyy-MM-dd HH:mm} UTC.";
+
+            await records.EndRestartOfAllAsync(cluster.Id, finished, ct);
             logger.LogInformation("Every machine of bare-metal cluster {ClusterId} has been restarted", clusterId);
             return;
         }
@@ -231,9 +262,15 @@ public class RollingRestart(
     {
         try
         {
-            return cluster.Base == BareMetalBase.Kubeadm
-                ? await kubeadm.RestartMachineAsync(
-                    tenantId, cluster.ClusterId, machine.Id, cluster.RestartAllWithoutMovingWork, onlyInItsTurn: true, ct)
+            if (cluster.Base == BareMetalBase.Kubeadm)
+            {
+                return await kubeadm.RestartMachineAsync(
+                    tenantId, cluster.ClusterId, machine.Id, cluster.RestartAllWithoutMovingWork, onlyInItsTurn: true, ct);
+            }
+
+            return cluster.RestartAllUpgrades
+                ? await talos.UpgradeMachineAsync(
+                    tenantId, cluster.ClusterId, machine.Id, now, cluster.RestartAllWithoutMovingWork, onlyInItsTurn: true, ct)
                 : await talos.RestartMachineAsync(
                     tenantId, cluster.ClusterId, machine.Id, now, cluster.RestartAllWithoutMovingWork, onlyInItsTurn: true, ct);
         }

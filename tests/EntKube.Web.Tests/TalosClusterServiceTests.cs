@@ -2617,6 +2617,666 @@ public class TalosClusterServiceTests : IDisposable
         (await Stored(clusterId)).RestartAllNote.Should().Contain("Every machine was restarted");
     }
 
+    // ──────── Upgrading Talos on a machine ────────
+
+    private const string Target = BareMetalPlan.TalosVersion;
+    private const string Older = "v1.14.6";
+    private static readonly string StockImage = $"factory.talos.dev/metal-installer/{BareMetalPlan.StockTalosSchematic}:{Target}";
+
+    /// <summary>One control plane and one worker, 10.0.0.31, both on an older Talos than EntKube works with.</summary>
+    private async Task<Guid> AnOlderClusterWithAWorker()
+    {
+        Guid clusterId = await ACluster(controlPlanes: 1);
+        await AWorker(clusterId, "10.0.0.31");
+        machines.RunsUnlessTold = Older;
+        return clusterId;
+    }
+
+    private async Task SetInstallImage(Guid clusterId, string? image)
+    {
+        using ApplicationDbContext db = testDb.CreateContext();
+        (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).InstallImage = image;
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_OfAWorker_MovesItsWorkFirst_UpgradesIt_AndSaysFromWhatToWhat()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — in that order: the work is moved while the machine is still up, and the
+        // node takes work again only when the machine has been seen back on the new release.
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain($"10.0.0.31 was upgraded from Talos {Older} to {Target} and is running again").And.Contain("moved to other machines first");
+        machines.Upgrades.Should().Equal(("10.0.0.31", StockImage));
+        machines.Asked.Single(a => a.Contains("upgrade")).Should().Contain("--drain=false", "EntKube moves the work, not Talos");
+        machines.VersionOf("10.0.0.31").Should().Be(Target);
+        nodesEmptied.Should().Equal(("10.0.0.31", 0));
+        nodesReopened.Should().Equal(("10.0.0.31", 1));
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull("the upgrade is over");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_ReadsItsKubeletCertificateAgain_BecauseAnUpgradeIsARestart()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.KubeletCertificateAfterARestart = RestartDay.AddYears(1);
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        BareMetalMachine upgraded = await StoredMachine(clusterId, "10.0.0.31");
+        upgraded.KubeletCertificateExpiresAt.Should().Be(RestartDay.AddYears(1));
+        upgraded.KubeletCertificateCheckedAt.Should().Be(RestartDay);
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_OfAClusterInstalledFromItsOwnImage_KeepsTheImage_AndRemembersTheNewReleaseForMachinesAddedLater()
+    {
+        // Arrange — the image carries iSCSI for replicated volumes. Stock Talos would lose it.
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        await SetInstallImage(clusterId, $"factory.talos.dev/metal-installer/abc123:{Older}");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.Upgrades.Should().Equal(("10.0.0.31", $"factory.talos.dev/metal-installer/abc123:{Target}"));
+        (await Stored(clusterId)).InstallImage.Should().Be($"factory.talos.dev/metal-installer/abc123:{Target}", "a machine added tomorrow must not be installed with the old release");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_OfAClusterOnStockTalos_LeavesTheClusterWithoutAnImageOfItsOwn()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+
+        // Act
+        await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — "no image of its own" already means the release EntKube works with.
+        (await Stored(clusterId)).InstallImage.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_ThatAlreadyRunsTheRelease_IsRefused_AndNothingIsTouched()
+    {
+        // Arrange — asked anyway, Talos would install the same release again and restart the machine.
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.Runs("10.0.0.31", Target);
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31").And.Contain($"already runs Talos {Target}");
+        machines.Upgrades.Should().BeEmpty();
+        machines.Restarts.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty("nothing is moved off a machine that will not be upgraded");
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("v1.14.8", "newer than")]
+    [InlineData("v1.12.12", "one minor release at a time")]
+    [InlineData("something-else", "cannot tell")]
+    public async Task UpgradeMachine_ThatTheRulesDoNotAllow_IsRefused_AndNothingIsTouched(string runs, string why)
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.Runs("10.0.0.31", runs);
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31").And.Contain(why);
+        machines.Upgrades.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_ThatDoesNotSayWhichReleaseItRuns_IsRefused()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.VersionUnreadable.Add("10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 did not say which Talos release it runs");
+        machines.Upgrades.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_WhenTheClustersImageNamesNoRelease_IsRefused_AndNothingIsTouched()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        await SetInstallImage(clusterId, "registry.internal/talos/installer:production");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("registry.internal/talos/installer:production").And.Contain("does not end in a Talos release");
+        machines.Upgrades.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_WhenTheImageCannotBeFetched_SaysWhy_AndOpensTheNodeAgain()
+    {
+        // Arrange — the site's registry does not hold the new release yet.
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        await SetInstallImage(clusterId, $"registry.internal/talos/installer:{Older}");
+        machines.NoSuchImage.Add($"registry.internal/talos/installer:{Target}");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — the machine is as it was, and so is what the cluster remembers.
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 was not upgraded").And.Contain("error pulling image");
+        machines.Restarts.Should().BeEmpty();
+        machines.VersionOf("10.0.0.31").Should().Be(Older);
+        nodesReopened.Should().Equal(("10.0.0.31", 0));
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.InstallImage.Should().Be($"registry.internal/talos/installer:{Older}");
+        stored.ChangeInProgress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_ThatComesBackOnTheReleaseItHad_SaysSo_AndCountsAsNotDone()
+    {
+        // Arrange — Talos keeps the old release beside the new one and goes back to it
+        // when the new one does not start.
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        await SetInstallImage(clusterId, $"factory.talos.dev/metal-installer/abc123:{Older}");
+        machines.GoesBackToTheOldRelease.Add("10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain($"10.0.0.31 is running again, but on Talos {Older}").And.Contain("goes back");
+        nodesReopened.Should().Equal(("10.0.0.31", 1));
+        (await Stored(clusterId)).InstallImage.Should().Be($"factory.talos.dev/metal-installer/abc123:{Older}", "nothing was upgraded");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_ThatIsNotSeenBack_SaysWhatTalosSaid_AndLetsGoOfTheCluster()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.NeverRestarts("10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert — the last thing talosctl said, not its whole account of the upgrade.
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 was not upgraded").And.Contain("timeout waiting for the node to come back").And.NotContain("retrying");
+        (await Stored(clusterId)).ChangeInProgress.Should().BeNull("a machine that stays away must not lock the cluster");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_WithoutMovingTheWork_AsksNothingOfKubernetes()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(
+            tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay, withoutMovingWork: true);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().NotContain("moved to other machines");
+        machines.Upgrades.Should().ContainSingle();
+        nodesEmptied.Should().BeEmpty();
+        nodesReopened.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_WhenTheWorkMayNotBeMoved_IsRefused_AndTheMachineKeepsItsRelease()
+    {
+        // Arrange — a workload said its one pod may not be interrupted.
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        nodeEmptiedAnswer = new NodeEmptied(WasAlreadyClosed: false, Problem: "Cannot evict pod as it would violate the pod's disruption budget.");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("could not be moved to other machines, so it was not upgraded").And.Contain("disruption budget");
+        outcome.Message.Should().Contain("choose to upgrade it without moving anything first", "the way on is an upgrade, which is what was asked for")
+            .And.NotContain("choose to restart it");
+        machines.Upgrades.Should().BeEmpty();
+        nodesReopened.Should().Equal(("10.0.0.31", 0));
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_GivesTalosctlLongerThanTalosctlGivesItself()
+    {
+        // talosctl is told to give up after twenty minutes, and when it does it says why.
+        // If EntKube stopped waiting first, the operator would get "timed out" and no reason.
+
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        (IReadOnlyList<string> Arguments, TimeSpan Timeout) order = machines.AskedWithPatience.Single(a => a.Arguments.Contains("upgrade"));
+        order.Arguments.Should().Contain("20m0s");
+        order.Timeout.Should().BeGreaterThan(TimeSpan.FromMinutes(20));
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_OfAControlPlane_WhileAnotherIsDown_IsRefused_AndNothingIsTouched()
+    {
+        // Arrange — with one of three away, the two that are left need each other to agree.
+        Guid clusterId = await ACluster();
+        await AControlPlaneMore(clusterId, "10.0.0.22");
+        await AControlPlaneMore(clusterId, "10.0.0.23");
+        machines.RunsUnlessTold = Older;
+        machines.Dies("10.0.0.23");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.22"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("would leave 1 of 3 control planes answering");
+        machines.Upgrades.Should().BeEmpty();
+        nodesEmptied.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_OfAControlPlane_WaitsUntilItsEtcdAnswersAgain()
+    {
+        // Arrange
+        Guid clusterId = await ACluster();
+        await AControlPlaneMore(clusterId, "10.0.0.22");
+        await AControlPlaneMore(clusterId, "10.0.0.23");
+        machines.RunsUnlessTold = Older;
+        machines.EtcdStaysDownAfterARestartFor = 2;
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.22"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        machines.EtcdStaysDownAfterARestartFor.Should().BeLessThan(0, "EntKube kept asking until the seat answered");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_WhileSomethingElseIsChangingTheCluster_IsNotTried()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            BareMetalCluster busy = await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId);
+            busy.ChangeInProgress = "adding 10.0.0.29";
+            busy.ChangeStartedAt = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.NothingWasTried.Should().BeTrue();
+        machines.Upgrades.Should().BeEmpty();
+        (await Stored(clusterId)).ChangeInProgress.Should().Be("adding 10.0.0.29", "the mark is the other change's, not ours to give back");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_MarksTheClusterAsBeingUpgraded_WhileItRuns()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        string? markMeanwhile = null;
+
+        machines.OnRestart = _ =>
+        {
+            using ApplicationDbContext db = testDb.CreateContext();
+            markMeanwhile = db.BareMetalClusters.Single(b => b.ClusterId == clusterId).ChangeInProgress;
+        };
+
+        // Act
+        await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        markMeanwhile.Should().Be("upgrading 10.0.0.31");
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_ThatDoesNotAnswer_IsRefused_BecauseItCannotBeAsked()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.Dies("10.0.0.31");
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("10.0.0.31 does not answer, so it cannot be asked to upgrade");
+        machines.Upgrades.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task UpgradeMachine_OfAnotherTenantsCluster_FindsNothing()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        Guid machineId = await MachineId(clusterId, "10.0.0.31");
+        machines.Asked.Clear();
+
+        // Act
+        BareMetalOutcome outcome = await Build().UpgradeMachineAsync(Guid.NewGuid(), clusterId, machineId, RestartDay);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Be("Machine not found in this cluster.");
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TalosVersions_AreAskedOfEveryMachine_AndAMachineThatDoesNotAnswerHasNone()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.Runs("10.0.0.21", Target);
+        await AWorker(clusterId, "10.0.0.32");
+        machines.Dies("10.0.0.32");
+
+        // Act
+        IReadOnlyDictionary<string, string?> versions = await Build().TalosVersionsAsync(tenantId, clusterId);
+
+        // Assert
+        versions.Should().BeEquivalentTo(new Dictionary<string, string?>
+        {
+            ["10.0.0.21"] = Target,
+            ["10.0.0.31"] = Older,
+            ["10.0.0.32"] = null,
+        });
+    }
+
+    [Fact]
+    public async Task TalosVersions_OfAnotherTenantsCluster_AreNotAskedFor()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        machines.Asked.Clear();
+
+        // Act
+        IReadOnlyDictionary<string, string?> versions = await Build().TalosVersionsAsync(Guid.NewGuid(), clusterId);
+
+        // Assert
+        versions.Should().BeEmpty();
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TalosVersions_OfAKubeadmCluster_AreNotAskedFor()
+    {
+        // Arrange: the machines of a kubeadm cluster run Linux, and talosctl has nothing to
+        // say to them. Asking would only fill the panel with machines that "do not answer".
+        Guid clusterId = await AnOlderClusterWithAWorker();
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).Base = BareMetalBase.Kubeadm;
+            await db.SaveChangesAsync();
+        }
+
+        machines.Asked.Clear();
+
+        // Act
+        IReadOnlyDictionary<string, string?> versions = await Build().TalosVersionsAsync(tenantId, clusterId);
+
+        // Assert
+        versions.Should().BeEmpty();
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TheSharedDoor_AskedToUpgradeAMachineOfAKubeadmCluster_SaysItIsNotBuilt()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        Guid machineId = await MachineId(clusterId, "10.0.0.31");
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).Base = BareMetalBase.Kubeadm;
+            await db.SaveChangesAsync();
+        }
+
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
+
+        // Act
+        BareMetalOutcome one = await door.UpgradeMachineAsync(tenantId, clusterId, machineId);
+        BareMetalOutcome all = await door.UpgradeAllMachinesAsync(tenantId, clusterId, withoutMovingWork: false);
+
+        // Assert
+        one.Succeeded.Should().BeFalse();
+        one.Message.Should().Contain("only for Talos");
+        all.Succeeded.Should().BeFalse();
+        all.Message.Should().Contain("only for Talos");
+        machines.Upgrades.Should().BeEmpty();
+        (await Stored(clusterId)).RestartAllStartedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TheSharedDoor_HandsAnUpgradeOfATalosMachineToTheTalosService()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterWithAWorker();
+        BareMetalClusters door = new BareMetalClusters(Build(), NoKubeadm(), Essentials(), Rolling());
+
+        // Act
+        BareMetalOutcome outcome = await door.UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.31"), withoutMovingWork: true);
+        IReadOnlyDictionary<string, string?> versions = await door.TalosVersionsAsync(tenantId, clusterId);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        nodesEmptied.Should().BeEmpty("the operator's choice not to move the work is passed on");
+        versions["10.0.0.31"].Should().Be(Target);
+        versions["10.0.0.21"].Should().Be(Older);
+    }
+
+    // ──────── Upgrading every machine, one at a time ────────
+
+    private async Task<Guid> AnOlderClusterOfFive()
+    {
+        Guid clusterId = await AClusterOfFive();
+        machines.RunsUnlessTold = Older;
+        return clusterId;
+    }
+
+    [Fact]
+    public async Task UpgradeAll_PutsEveryMachineInLine_AndTouchesNoneOfThemYet()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterOfFive();
+
+        // Act
+        BareMetalOutcome outcome = await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+
+        // Assert
+        outcome.Succeeded.Should().BeTrue(outcome.Message);
+        outcome.Message.Should().Contain("5 machines").And.Contain($"upgraded to Talos {Target}").And.Contain("one at a time");
+        (await StillWaiting(clusterId)).Should().HaveCount(5);
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().Be(RestartDay);
+        stored.RestartAllUpgrades.Should().BeTrue();
+        machines.Asked.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PassAfterPass_EveryMachineIsUpgradedOnce_WorkersFirst_AndThenItSaysSo()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+
+        // Act — more passes than machines: the extra ones must find nothing to do.
+        for (int pass = 0; pass < 8; pass++)
+        {
+            await Rolling().RunOnceAsync(RestartDay.AddMinutes(pass));
+        }
+
+        // Assert
+        machines.Upgrades.Select(u => u.Address).Should().Equal("10.0.0.31", "10.0.0.32", "10.0.0.21", "10.0.0.22", "10.0.0.23");
+        machines.Asked.Should().NotContain(a => a.Contains("reboot"), "an upgrade restarts the machine by itself");
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().BeNull("the run is over");
+        stored.RestartAllNote.Should().StartWith($"Every machine runs Talos {Target} now");
+        stored.ChangeInProgress.Should().BeNull();
+        (await StillWaiting(clusterId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AMachineThatAlreadyRunsTheRelease_HasHadItsTurn_AndTheRunGoesOnWithoutRestartingIt()
+    {
+        // Arrange — the first worker was upgraded by hand last week.
+        Guid clusterId = await AnOlderClusterOfFive();
+        machines.Runs("10.0.0.31", Target);
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+
+        // Act
+        await Rolling().RunOnceAsync(RestartDay);
+        await Rolling().RunOnceAsync(RestartDay.AddMinutes(1));
+
+        // Assert
+        machines.Restarts.Should().Equal("10.0.0.32");
+        nodesEmptied.Should().Equal(("10.0.0.32", 0));
+        (await StillWaiting(clusterId)).Should().Equal("10.0.0.21", "10.0.0.22", "10.0.0.23");
+        (await Stored(clusterId)).RestartAllStartedAt.Should().NotBeNull("three machines are still to come");
+    }
+
+    [Fact]
+    public async Task AMachineThatCannotBeUpgraded_StopsTheWholeRun_AndTheNoteSaysWhereAndWhy()
+    {
+        // Arrange — the second worker runs a release two minor releases back.
+        Guid clusterId = await AnOlderClusterOfFive();
+        machines.Runs("10.0.0.32", "v1.12.12");
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+
+        // Act
+        for (int pass = 0; pass < 6; pass++)
+        {
+            await Rolling().RunOnceAsync(RestartDay.AddMinutes(pass));
+        }
+
+        // Assert — no control plane is upgraded while a worker shows something is wrong.
+        machines.Upgrades.Select(u => u.Address).Should().Equal("10.0.0.31");
+        BareMetalCluster stored = await Stored(clusterId);
+        stored.RestartAllStartedAt.Should().BeNull();
+        stored.RestartAllNote.Should().StartWith("Stopped at 10.0.0.32").And.Contain("one minor release at a time");
+        stored.RestartAllNote.Should().Contain("Not upgraded: 10.0.0.32, 10.0.0.21, 10.0.0.22, 10.0.0.23");
+    }
+
+    [Fact]
+    public async Task StoppingAnUpgradeOfAll_SaysWhichMachinesWereNotUpgraded()
+    {
+        // Arrange — one machine done, four to go.
+        Guid clusterId = await AnOlderClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+        await Rolling().RunOnceAsync(RestartDay);
+
+        // Act
+        BareMetalOutcome stopped = await Rolling().StopAsync(tenantId, clusterId);
+
+        // Assert
+        stopped.Succeeded.Should().BeTrue(stopped.Message);
+        stopped.Message.Should().Contain("The upgrade of all machines was stopped");
+        (await Stored(clusterId)).RestartAllNote.Should().StartWith("Stopped by an operator").And.Contain("Not upgraded: 10.0.0.32, 10.0.0.21, 10.0.0.22, 10.0.0.23");
+    }
+
+    [Fact]
+    public async Task ARestartOfAll_AfterAnUpgradeOfAll_RestartsAndUpgradesNothing()
+    {
+        // Arrange — what the last run was for must not carry over to the next one.
+        Guid clusterId = await AnOlderClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+        await Rolling().StopAsync(tenantId, clusterId);
+
+        // Act
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay.AddHours(1));
+        await Rolling().RunOnceAsync(RestartDay.AddHours(1));
+
+        // Assert
+        (await Stored(clusterId)).RestartAllUpgrades.Should().BeFalse();
+        machines.Upgrades.Should().BeEmpty();
+        machines.Asked.Should().Contain(a => a.Contains("reboot"));
+    }
+
+    [Fact]
+    public async Task UpgradeAll_OfAKubeadmCluster_IsRefused_AndNothingBegins()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterOfFive();
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            (await db.BareMetalClusters.SingleAsync(b => b.ClusterId == clusterId)).Base = BareMetalBase.Kubeadm;
+            await db.SaveChangesAsync();
+        }
+
+        // Act
+        BareMetalOutcome outcome = await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+
+        // Assert
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Message.Should().Contain("only for Talos");
+        (await StillWaiting(clusterId)).Should().BeEmpty();
+        (await Stored(clusterId)).RestartAllStartedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpgradingAMachineByHand_TakesItOutOfTheLine()
+    {
+        // Arrange
+        Guid clusterId = await AnOlderClusterOfFive();
+        await Rolling().AskAsync(tenantId, clusterId, withoutMovingWork: false, RestartDay, upgrade: true);
+
+        // Act
+        BareMetalOutcome byHand = await Build().UpgradeMachineAsync(tenantId, clusterId, await MachineId(clusterId, "10.0.0.23"), RestartDay);
+
+        // Assert
+        byHand.Succeeded.Should().BeTrue(byHand.Message);
+        (await StillWaiting(clusterId)).Should().Equal("10.0.0.21", "10.0.0.22", "10.0.0.31", "10.0.0.32");
+    }
+
     // ──────── Taking a whole cluster down ────────
 
     [Fact]
@@ -2720,6 +3380,27 @@ public class TalosClusterServiceTests : IDisposable
         public Dictionary<string, DateTime> KubeletCertificateUntil { get; } = [];
 
         private readonly Dictionary<string, int> boots = [];
+        private readonly Dictionary<string, string> versions = [];
+
+        /// <summary>The Talos release a machine runs when nothing else was said about it.</summary>
+        public string RunsUnlessTold { get; set; } = BareMetalPlan.TalosVersion;
+
+        /// <summary>Say which Talos release a machine runs.</summary>
+        public void Runs(string address, string version) => versions[address] = version;
+
+        public string VersionOf(string address) => versions.GetValueOrDefault(address, RunsUnlessTold);
+
+        /// <summary>The machines that were told to upgrade, and the image each was given, in the order it happened.</summary>
+        public List<(string Address, string Image)> Upgrades { get; } = [];
+
+        /// <summary>Images no registry has. A machine told to upgrade from one says so and stays as it is.</summary>
+        public HashSet<string> NoSuchImage { get; } = [];
+
+        /// <summary>Machines on which the new release does not start, so that Talos goes back to the one before.</summary>
+        public HashSet<string> GoesBackToTheOldRelease { get; } = [];
+
+        /// <summary>Machines that answer the question about their release with something else.</summary>
+        public HashSet<string> VersionUnreadable { get; } = [];
         private readonly HashSet<string> neverRestarts = [];
         private string? lastRestarted;
 
@@ -2782,6 +3463,9 @@ public class TalosClusterServiceTests : IDisposable
 
         public List<IReadOnlyList<string>> Asked { get; } = [];
 
+        /// <summary>The same commands, each with how long EntKube was willing to wait for it.</summary>
+        public List<(IReadOnlyList<string> Arguments, TimeSpan Timeout)> AskedWithPatience { get; } = [];
+
         /// <summary>How many more times etcd still lists a machine after it was asked to leave.</summary>
         public int SeatLingersAfterLeave { get; set; }
 
@@ -2825,6 +3509,7 @@ public class TalosClusterServiceTests : IDisposable
         public async Task<TalosCommandResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct)
         {
             Asked.Add(arguments);
+            AskedWithPatience.Add((arguments, timeout));
             string After(string flag) => arguments[arguments.ToList().IndexOf(flag) + 1];
 
             if (arguments.Contains("secrets"))
@@ -2854,6 +3539,49 @@ public class TalosClusterServiceTests : IDisposable
                 // A machine has another one of these every time it starts.
 
                 return Ok($"boot-{node}-{boots.GetValueOrDefault(node)}\n");
+            }
+
+            if (arguments.Contains("version"))
+            {
+                return VersionUnreadable.Contains(node)
+                    ? Ok("no answer worth the name")
+                    : Ok($$"""{ "node": "{{node}}", "spec": { "name": "Talos", "version": "{{VersionOf(node)}}" } }""");
+            }
+
+            if (arguments.Contains("upgrade"))
+            {
+                string image = After("--image");
+                Upgrades.Add((node, image));
+
+                if (NoSuchImage.Contains(image))
+                {
+                    // As a real machine answered, within a second and without changing anything.
+                    return new TalosCommandResult(1, "", $"error pulling upgrade image: error from node {node}: rpc error: code = NotFound desc = error pulling image: failed to pull image \"{image}\": not found");
+                }
+
+                if (neverRestarts.Contains(node))
+                {
+                    return new TalosCommandResult(1, "", $"\"{node}\": unavailable, retrying...\ntimeout waiting for the node to come back");
+                }
+
+                // An upgrade is a restart into the new release.
+
+                OnRestart?.Invoke(node);
+                boots[node] = boots.GetValueOrDefault(node) + 1;
+                Restarts.Add(node);
+                lastRestarted = node;
+
+                if (!GoesBackToTheOldRelease.Contains(node))
+                {
+                    versions[node] = image[(image.LastIndexOf(':') + 1)..];
+                }
+
+                if (KubeletCertificateAfterARestart is { } renewed)
+                {
+                    KubeletCertificateUntil[node] = renewed;
+                }
+
+                return Ok($"\"{node}\": post check passed\n");
             }
 
             if (arguments.Contains("reboot"))

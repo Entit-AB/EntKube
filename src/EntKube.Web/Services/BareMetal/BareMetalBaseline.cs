@@ -273,6 +273,12 @@ public static class BareMetalPlan
     public const string TalosVersion = "v1.14.7";
 
     /// <summary>
+    /// The image factory's name for "stock Talos with nothing added". It is what
+    /// <c>talosctl</c> itself names when no image is given.
+    /// </summary>
+    public const string StockTalosSchematic = "376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba";
+
+    /// <summary>
     /// The image factory's name for "stock Talos plus the iscsi-tools and util-linux-tools
     /// extensions". The factory derives it from that list and gives the same answer every time,
     /// so it is written down here and no machine has to ask.

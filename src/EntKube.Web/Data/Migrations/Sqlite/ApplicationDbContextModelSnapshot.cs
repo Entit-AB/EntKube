@@ -15,7 +15,7 @@ namespace EntKube.Web.Data.Migrations.Sqlite
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.13");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("EntKube.Web.Data.AdvisorDigestConfig", b =>
                 {
@@ -1371,6 +1371,9 @@ namespace EntKube.Web.Data.Migrations.Sqlite
 
                     b.Property<DateTime?>("RestartAllStartedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("RestartAllUpgrades")
+                        .HasColumnType("INTEGER");
 
                     b.Property<bool>("RestartAllWithoutMovingWork")
                         .HasColumnType("INTEGER");
@@ -13840,7 +13843,7 @@ namespace EntKube.Web.Data.Migrations.Sqlite
 
                             b1.Property<string>("Name");
 
-                            b1.Property<byte[]>("PublicKey")
+                            b1.Property<string>("PublicKey")
                                 .IsRequired();
 
                             b1.Property<uint>("SignCount");

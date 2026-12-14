@@ -41,6 +41,9 @@ public sealed record NodeEmptied(bool WasAlreadyClosed, string? Problem)
     /// of machine.
     /// </summary>
     public const string RestartAnywayHint = " You can choose to restart it without moving anything first; what runs on it is then ended as the machine goes down and started on other machines afterwards, whatever its disruption budget says.";
+
+    /// <summary>The same, for a machine that was not upgraded.</summary>
+    public const string UpgradeAnywayHint = " You can choose to upgrade it without moving anything first; what runs on it is then ended as the machine goes down and started on other machines afterwards, whatever its disruption budget says.";
 }
 
 /// <summary>
@@ -133,6 +136,9 @@ public class TalosClusterService(
 
     private static readonly TimeSpan Quick = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Slow = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long talosctl is left to follow one machine through an upgrade. It gives up by itself after twenty minutes.</summary>
+    private static readonly TimeSpan UpgradePatience = TimeSpan.FromMinutes(22);
 
     private readonly TalosPacing pace = pacing ?? TalosPacing.Patient;
 
@@ -571,7 +577,7 @@ public class TalosClusterService(
         }, ct);
     }
 
-    // ──────── Restarting a machine ────────
+    // ──────── Restarting a machine, and upgrading Talos on one ────────
 
     /// <summary>
     /// An operator wants a machine restarted: because its kubelet's certificate is about to
@@ -588,9 +594,38 @@ public class TalosClusterService(
     /// EntKube's other part is to say no when the restart would stop the cluster, to make
     /// sure nothing else is changing meanwhile, and to stay until it has seen the machine back.
     /// </summary>
-    public async Task<BareMetalOutcome> RestartMachineAsync(
+    public Task<BareMetalOutcome> RestartMachineAsync(
         Guid tenantId, Guid clusterId, Guid machineId, DateTime now, bool withoutMovingWork = false, bool onlyInItsTurn = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        TakeDownAndBringBackAsync(tenantId, clusterId, machineId, now, withoutMovingWork, onlyInItsTurn, upgrade: false, ct);
+
+    /// <summary>
+    /// An operator wants a machine taken to the Talos release this EntKube works with
+    /// (<see cref="BareMetalPlan.TalosVersion"/>), because the machine was installed by an
+    /// earlier EntKube and runs an older one.
+    ///
+    /// An upgrade is a restart with one more thing in it: before the machine goes down it
+    /// fetches the new release and writes it beside the one it runs, and it comes up in the
+    /// new one. So everything a restart is careful about holds here too, and the same steps
+    /// are taken: the rules for a control plane, one change at a time, the work moved first.
+    /// What is added is asked before anything is touched: which release the machine runs,
+    /// whether the new one may follow it (<see cref="TalosUpgradeRules"/>), and which image
+    /// holds it for this cluster. And afterwards EntKube asks the machine which release it
+    /// runs now, because Talos goes back to the old one when the new one does not start.
+    /// </summary>
+    public Task<BareMetalOutcome> UpgradeMachineAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, bool withoutMovingWork = false, bool onlyInItsTurn = false,
+        CancellationToken ct = default) =>
+        TakeDownAndBringBackAsync(tenantId, clusterId, machineId, now, withoutMovingWork, onlyInItsTurn, upgrade: true, ct);
+
+    /// <summary>
+    /// The steps a restart and an upgrade share, from "may this machine go down at all" to
+    /// "its node takes work again". <paramref name="upgrade"/> says which of the two orders
+    /// the machine is given in the middle.
+    /// </summary>
+    private async Task<BareMetalOutcome> TakeDownAndBringBackAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, DateTime now, bool withoutMovingWork, bool onlyInItsTurn, bool upgrade,
+        CancellationToken ct)
     {
         BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
         BareMetalMachine? machine = cluster?.Machines.FirstOrDefault(m => m.Id == machineId);
@@ -600,12 +635,18 @@ public class TalosClusterService(
             return BareMetalOutcome.Refused("Machine not found in this cluster.");
         }
 
+        // The words for what is being done, used in what the operator reads.
+
+        string toDo = upgrade ? "upgrade" : "restart";
+        string done = upgrade ? "upgraded" : "restarted";
+        string doing = upgrade ? "upgrading" : "restarting";
+
         if (machine.State != BareMetalMachineState.Member)
         {
             // A machine that is still joining, or on its way out, is in the middle of
-            // something else. Restarting it now would break that off halfway.
+            // something else. Taking it down now would break that off halfway.
 
-            return BareMetalOutcome.Refused($"{machine.Address} is not a settled member of this cluster, so it is not restarted from here. Let what is happening to it finish, or remove it and add it again.");
+            return BareMetalOutcome.Refused($"{machine.Address} is not a settled member of this cluster, so it is not {done} from here. Let what is happening to it finish, or remove it and add it again.");
         }
 
         bool holdsASeat = machine.Role == BareMetalMachineRole.ControlPlane;
@@ -642,7 +683,7 @@ public class TalosClusterService(
             // One thing at a time happens to a cluster's machines, workers included: a
             // restart in the middle of an add or a restore is how a change goes wrong.
 
-            if (cluster.HasChangeRunning(DateTime.UtcNow) || !await TryClaimChangeAsync(cluster.Id, $"restarting {machine.Address}", ct))
+            if (cluster.HasChangeRunning(DateTime.UtcNow) || !await TryClaimChangeAsync(cluster.Id, $"{doing} {machine.Address}", ct))
             {
                 return BareMetalOutcome.NotNow(OneAtATime, clusterId);
             }
@@ -651,12 +692,12 @@ public class TalosClusterService(
             {
                 // A restart of all machines works through a line, and more than one copy of
                 // EntKube may be working through it. Now that the cluster is ours, we look
-                // once more: if another copy has restarted this machine since, it is not
-                // restarted a second time.
+                // once more: if another copy has taken this machine since, it is not taken
+                // a second time.
 
                 if (onlyInItsTurn && !await records.IsQueuedForRestartAsync(machine.Id, ct))
                 {
-                    return BareMetalOutcome.NotNow($"{machine.Address} is no longer waiting for a restart.", clusterId);
+                    return BareMetalOutcome.NotNow($"{machine.Address} is no longer waiting for its turn.", clusterId);
                 }
 
                 // Before the order is given we note which start this is. That is how we
@@ -668,7 +709,28 @@ public class TalosClusterService(
                 if (!before.Succeeded || before.Output.Trim().Length == 0)
                 {
                     return BareMetalOutcome.Refused(
-                        $"{machine.Address} does not answer, so it cannot be asked to restart. Restart it by its power switch or from its management console; it rejoins the cluster by itself.", clusterId);
+                        upgrade
+                            ? $"{machine.Address} does not answer, so it cannot be asked to upgrade. Bring it back first; it is upgraded like the others once it answers."
+                            : $"{machine.Address} does not answer, so it cannot be asked to restart. Restart it by its power switch or from its management console; it rejoins the cluster by itself.",
+                        clusterId);
+                }
+
+                // For an upgrade, three questions are settled while the machine is still
+                // untouched: which release it runs, whether the new one may follow it, and
+                // which image holds the new one.
+
+                TalosUpgrade? plan = null;
+
+                if (upgrade)
+                {
+                    (TalosUpgrade? planned, BareMetalOutcome? instead) = await PlanUpgradeAsync(cluster, machine, files.TalosConfig, onlyInItsTurn, ct);
+
+                    if (instead is not null)
+                    {
+                        return instead;
+                    }
+
+                    plan = planned;
                 }
 
                 // Now the work on the machine. With only one machine there is nowhere to
@@ -692,17 +754,17 @@ public class TalosClusterService(
                         string stillClosed = emptied.WasAlreadyClosed ? "" : await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct);
 
                         return BareMetalOutcome.Refused(
-                            $"What runs on {machine.Address} could not be moved to other machines, so it was not restarted: {emptied.Problem.TrimEnd('.')}.{stillClosed}{NodeEmptied.RestartAnywayHint}", clusterId);
+                            $"What runs on {machine.Address} could not be moved to other machines, so it was not {done}: {emptied.Problem.TrimEnd('.')}.{stillClosed}{(upgrade ? NodeEmptied.UpgradeAnywayHint : NodeEmptied.RestartAnywayHint)}", clusterId);
                     }
 
                     openItAfterwards = !emptied.WasAlreadyClosed;
 
                     moved = emptied.WasAlreadyClosed
-                        ? " What ran on it was moved to other machines first. Its node was closed to new work before the restart and was left closed."
+                        ? $" What ran on it was moved to other machines first. Its node was closed to new work before the {toDo} and was left closed."
                         : " What ran on it was moved to other machines first.";
                 }
 
-                BareMetalOutcome outcome = await RestartAndStayAsync(cluster, machine, files.TalosConfig, before.Output.Trim(), now, ct);
+                BareMetalOutcome outcome = await GiveTheOrderAndStayAsync(cluster, machine, files.TalosConfig, before.Output.Trim(), now, plan, ct);
 
                 if (outcome.Succeeded)
                 {
@@ -713,8 +775,8 @@ public class TalosClusterService(
                     await records.UnqueueRestartAsync(machine.Id, ct);
                 }
 
-                // However the restart went, a node we closed is opened again: a machine that
-                // comes back later, by itself or by hand, should take work without anybody
+                // However it went, a node we closed is opened again: a machine that comes
+                // back later, by itself or by hand, should take work without anybody
                 // having to remember that it was closed.
 
                 string leftClosed = openItAfterwards ? await OpenNodeAgainAsync(tenantId, clusterId, machine.Address, ct) : "";
@@ -728,20 +790,93 @@ public class TalosClusterService(
         }, ct);
     }
 
+    /// <summary>What an upgrade of one machine comes to: the release it runs, the one it is taken to, and the image that holds it.</summary>
+    private sealed record TalosUpgrade(string From, string To, string Image);
+
+    /// <summary>
+    /// Settle what an upgrade of this machine would be, without touching the machine.
+    /// Returns the plan, or the answer to give instead when there is nothing to upgrade or
+    /// the upgrade may not be given.
+    /// </summary>
+    private async Task<(TalosUpgrade? Plan, BareMetalOutcome? Instead)> PlanUpgradeAsync(
+        BareMetalCluster cluster, BareMetalMachine machine, string talosConfig, bool onlyInItsTurn, CancellationToken ct)
+    {
+        TalosCommandResult asked = await talosctl(TalosCommands.ReadVersion(talosConfig, machine.Address), Quick, ct);
+        string? runs = asked.Succeeded ? TalosCommands.ParseVersion(asked.Output) : null;
+
+        if (runs is null)
+        {
+            return (null, BareMetalOutcome.Refused(
+                $"{machine.Address} did not say which Talos release it runs, so it is not upgraded. Try again; if it stays silent, look at the machine.", cluster.ClusterId));
+        }
+
+        TalosUpgradeDecision decision = TalosUpgradeRules.MayUpgrade(runs, BareMetalPlan.TalosVersion);
+
+        if (decision.NothingToDo)
+        {
+            if (!onlyInItsTurn)
+            {
+                // Asked anyway, Talos would install the same release again and restart the
+                // machine. Nobody who asks for an upgrade means that.
+
+                return (null, BareMetalOutcome.Refused($"{machine.Address} already runs Talos {BareMetalPlan.TalosVersion}, so there is nothing to upgrade. To restart it, use its restart button.", cluster.ClusterId));
+            }
+
+            // In an upgrade of all machines, a machine that is already there has had its
+            // turn. That is no failure, and the run goes on with the next one.
+
+            await records.UnqueueRestartAsync(machine.Id, ct);
+            return (null, BareMetalOutcome.Done($"{machine.Address} already runs Talos {BareMetalPlan.TalosVersion}; nothing was done to it.", cluster.ClusterId));
+        }
+
+        if (!decision.Allowed)
+        {
+            return (null, BareMetalOutcome.Refused($"{machine.Address} was not upgraded. {decision.Reason}", cluster.ClusterId));
+        }
+
+        TalosUpgradeImage image = TalosUpgradeRules.ImageFor(cluster.InstallImage, BareMetalPlan.TalosVersion);
+
+        if (image.Image is null)
+        {
+            return (null, BareMetalOutcome.Refused($"{machine.Address} was not upgraded. {image.Problem}", cluster.ClusterId));
+        }
+
+        return (new TalosUpgrade(runs, BareMetalPlan.TalosVersion, image.Image), null);
+    }
+
     /// <summary>
     /// Give the order, and stay until the machine has been seen back: started anew, running,
-    /// and for a control plane with its etcd answering. Then read its kubelet's new certificate.
+    /// and for a control plane with its etcd answering. After an upgrade, also on the new
+    /// release. Then read its kubelet's new certificate.
     /// </summary>
-    private async Task<BareMetalOutcome> RestartAndStayAsync(
-        BareMetalCluster cluster, BareMetalMachine machine, string talosConfig, string startBefore, DateTime now, CancellationToken ct)
+    private async Task<BareMetalOutcome> GiveTheOrderAndStayAsync(
+        BareMetalCluster cluster, BareMetalMachine machine, string talosConfig, string startBefore, DateTime now, TalosUpgrade? upgrade,
+        CancellationToken ct)
     {
         try
         {
-            TalosCommandResult told = await talosctl(TalosCommands.Reboot(talosConfig, machine.Address), Quick, ct);
-
-            if (!told.Succeeded)
+            if (upgrade is null)
             {
-                return BareMetalOutcome.Refused($"{machine.Address} did not take the order to restart: {told.Said}", cluster.ClusterId);
+                TalosCommandResult told = await talosctl(TalosCommands.Reboot(talosConfig, machine.Address), Quick, ct);
+
+                if (!told.Succeeded)
+                {
+                    return BareMetalOutcome.Refused($"{machine.Address} did not take the order to restart: {told.Said}", cluster.ClusterId);
+                }
+            }
+            else
+            {
+                // talosctl stays with the machine until it is back, and gives up by itself
+                // after twenty minutes. When the image cannot be fetched it says so within
+                // a second, and the machine is as it was.
+
+                TalosCommandResult told = await talosctl(TalosCommands.Upgrade(talosConfig, machine.Address, upgrade.Image), UpgradePatience, ct);
+
+                if (!told.Succeeded)
+                {
+                    return BareMetalOutcome.Refused(
+                        $"{machine.Address} was not upgraded: {LastLine(told.Said)} Look at the machine list again before trying once more: if the machine is away, it may still be in the middle of the upgrade.", cluster.ClusterId);
+                }
             }
 
             await WaitUntilStartedAnewAsync(talosConfig, machine.Address, startBefore, ct);
@@ -752,6 +887,30 @@ public class TalosClusterService(
                 // serves again. Coming back sooner would invite the next restart too early.
 
                 await WaitUntilSeatAnswersAsync(cluster, talosConfig, machine.Address, ct);
+            }
+
+            if (upgrade is not null)
+            {
+                // Talos keeps the release it had beside the new one, and starts the old one
+                // again when the new one does not come up. So "it is back" is not yet "it is
+                // upgraded": the machine is asked.
+
+                TalosCommandResult asked = await talosctl(TalosCommands.ReadVersion(talosConfig, machine.Address), Quick, ct);
+                string? runsNow = asked.Succeeded ? TalosCommands.ParseVersion(asked.Output) : null;
+
+                if (runsNow != upgrade.To)
+                {
+                    return BareMetalOutcome.Refused(
+                        $"{machine.Address} is running again, but on Talos {runsNow ?? "a release it did not name"}, not {upgrade.To}. Talos goes back to the release it had when the new one does not start. Look at the machine's console for why.", cluster.ClusterId);
+                }
+
+                if (cluster.InstallImage is not null)
+                {
+                    // The cluster remembers which image its machines are installed from, for
+                    // the machines added later. From now on that is the new release.
+
+                    await records.SetInstallImageAsync(cluster.Id, upgrade.Image, ct);
+                }
             }
 
             // A restart is what gives the kubelet a new certificate. We read it now, so
@@ -767,16 +926,60 @@ public class TalosClusterService(
 
             string certificate = runsOut is null ? "" : $" Its kubelet's certificate now runs until {runsOut.Value:yyyy-MM-dd}.";
 
-            return BareMetalOutcome.Done($"{machine.Address} was restarted and is running again.{certificate}", cluster.ClusterId);
+            return BareMetalOutcome.Done(
+                upgrade is null
+                    ? $"{machine.Address} was restarted and is running again.{certificate}"
+                    : $"{machine.Address} was upgraded from Talos {upgrade.From} to {upgrade.To} and is running again.{certificate}",
+                cluster.ClusterId);
         }
         catch (TimeoutException ex)
         {
             // The machine keeps its state as a member: it was told to restart, not
             // taken out, and it is still counted when the control plane is looked at.
 
-            logger.LogWarning(ex, "Restarting {Address} of bare-metal cluster {ClusterId} was not seen to finish", machine.Address, cluster.ClusterId);
+            logger.LogWarning(ex, "Taking {Address} of bare-metal cluster {ClusterId} down and back was not seen to finish", machine.Address, cluster.ClusterId);
             return BareMetalOutcome.Refused(ex.Message, cluster.ClusterId);
         }
+    }
+
+    /// <summary>
+    /// The last thing a command said, as one sentence. talosctl writes a line for every step
+    /// of an upgrade; the reason it gave up is the last of them.
+    /// </summary>
+    private static string LastLine(string said)
+    {
+        string last = said.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "it gave no reason";
+        string brief = last.Length <= 600 ? last : last[..600] + "…";
+
+        return brief.EndsWith('.') ? brief : brief + ".";
+    }
+
+    /// <summary>
+    /// Which Talos release each machine of a cluster says it runs, by address. A machine
+    /// that does not answer has none. Asked of the machines themselves, all at once; nothing
+    /// is changed and nothing is kept.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, string?>> TalosVersionsAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default)
+    {
+        BareMetalCluster? cluster = await LoadAsync(tenantId, clusterId, ct);
+
+        if (cluster is null || cluster.Base != BareMetalBase.Talos || cluster.Machines.Count == 0)
+        {
+            return new Dictionary<string, string?>();
+        }
+
+        return await WithConfigurationAsync<IReadOnlyDictionary<string, string?>>(tenantId, clusterId, async files =>
+        {
+            async Task<(string Address, string? Runs)> AskAsync(BareMetalMachine machine)
+            {
+                TalosCommandResult asked = await talosctl(TalosCommands.ReadVersion(files.TalosConfig, machine.Address), Quick, ct);
+                return (machine.Address, asked.Succeeded ? TalosCommands.ParseVersion(asked.Output) : null);
+            }
+
+            (string Address, string? Runs)[] answers = await Task.WhenAll(cluster.Machines.Select(AskAsync));
+
+            return answers.ToDictionary(a => a.Address, a => a.Runs);
+        }, ct);
     }
 
     /// <summary>

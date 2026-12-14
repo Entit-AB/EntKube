@@ -248,7 +248,34 @@ public class BareMetalClusters(
     /// </summary>
     public Task<BareMetalOutcome> RestartAllMachinesAsync(
         Guid tenantId, Guid clusterId, bool withoutMovingWork, CancellationToken ct = default) =>
-        restartOfAll.AskAsync(tenantId, clusterId, withoutMovingWork, DateTime.UtcNow, ct);
+        restartOfAll.AskAsync(tenantId, clusterId, withoutMovingWork, DateTime.UtcNow, upgrade: false, ct);
+
+    private const string UpgradesAreForTalos = "Upgrading a machine's operating system from here is only for Talos clusters. A kubeadm cluster's machines run a Linux that is kept up to date by whoever looks after them.";
+
+    /// <summary>
+    /// Take one machine to the Talos release this EntKube works with. A kubeadm machine has
+    /// no Talos on it, and the answer says so.
+    /// </summary>
+    public async Task<BareMetalOutcome> UpgradeMachineAsync(
+        Guid tenantId, Guid clusterId, Guid machineId, bool withoutMovingWork = false, CancellationToken ct = default) =>
+        await RunsKubeadmAsync(tenantId, clusterId, ct)
+            ? BareMetalOutcome.Refused(UpgradesAreForTalos, clusterId)
+            : await talos.UpgradeMachineAsync(tenantId, clusterId, machineId, DateTime.UtcNow, withoutMovingWork, ct: ct);
+
+    /// <summary>
+    /// Upgrade every machine of a Talos cluster, one at a time, in the background: the same
+    /// line as a restart of all machines, with an upgrade as each machine's turn.
+    /// </summary>
+    public Task<BareMetalOutcome> UpgradeAllMachinesAsync(
+        Guid tenantId, Guid clusterId, bool withoutMovingWork, CancellationToken ct = default) =>
+        restartOfAll.AskAsync(tenantId, clusterId, withoutMovingWork, DateTime.UtcNow, upgrade: true, ct);
+
+    /// <summary>
+    /// Which Talos release each machine says it runs, by address. Empty for a kubeadm
+    /// cluster, and for a cluster that is not this tenant's.
+    /// </summary>
+    public Task<IReadOnlyDictionary<string, string?>> TalosVersionsAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        talos.TalosVersionsAsync(tenantId, clusterId, ct);
 
     /// <summary>Stop a restart of all machines that is under way. What was not yet restarted is left alone.</summary>
     public Task<BareMetalOutcome> StopRestartingAllMachinesAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
