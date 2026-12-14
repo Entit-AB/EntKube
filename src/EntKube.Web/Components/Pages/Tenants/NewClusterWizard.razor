@@ -202,30 +202,11 @@
         else if (step == Step.RegisterExisting)
         {
             <h6 class="mb-3">Register an existing cluster</h6>
-            <div class="row g-2">
-                <div class="col-md-6">
-                    <label class="form-label small mb-0">Cluster name</label>
-                    <input class="form-control form-control-sm" @bind="regName" />
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label small mb-0">Environment</label>
-                    <select class="form-select form-select-sm" @bind="environmentId">
-                        <option value="@Guid.Empty">— select an environment —</option>
-                        @foreach (Data.Environment env in environments)
-                        {
-                            <option value="@env.Id">@env.Name</option>
-                        }
-                    </select>
-                </div>
-                <div class="col-md-12">
-                    <label class="form-label small mb-0">API server URL</label>
-                    <input class="form-control form-control-sm" placeholder="https://…:6443" @bind="regApiUrl" />
-                </div>
-                <div class="col-md-12">
-                    <label class="form-label small mb-0">Kubeconfig (optional — stored encrypted in the vault)</label>
-                    <textarea class="form-control form-control-sm font-monospace" rows="8" @bind="regKubeconfig"></textarea>
-                </div>
-            </div>
+            @* The same form the Clusters list shows: upload or paste a kubeconfig, pick one of its
+               contexts, and the name, API server and expiry are filled in from it. It carries its
+               own Register button and asks for the permission itself. *@
+            <RegisterExistingCluster TenantId="TenantId" Environments="environments"
+                                     InitialEnvironmentId="InitialEnvironmentId" OnRegistered="ExistingClusterRegistered" />
         }
 
         @* ── Build on your own machines ── *@
@@ -453,13 +434,6 @@
                         Create cluster
                     </button>
                 }
-                else if (step == Step.RegisterExisting)
-                {
-                    <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="RegisterExistingClusterAsync">
-                        @if (busy) { <span class="spinner-border spinner-border-sm me-1"></span> }
-                        Register cluster
-                    </button>
-                }
             </div>
         </div>
     }
@@ -564,9 +538,6 @@
     // no connection form fields of its own — that duplication is what dropped the proxy and
     // egress-route settings from any connection created here.
     private bool showAddConnection;
-
-    // Register existing
-    private string regName = "", regApiUrl = "", regKubeconfig = "";
 
     private static readonly (Step, string, int)[] ProvisionSteps =
     [
@@ -685,29 +656,13 @@
         catch (Exception ex) { error = $"Could not start provisioning: {ex.Message}"; busy = false; }
     }
 
-    private async Task RegisterExistingClusterAsync()
+    /// <summary>
+    /// The shared form registered a cluster that already runs. It asked for the permission and
+    /// stored the kubeconfig; the wizard's part is to take the person to their new cluster.
+    /// </summary>
+    private void ExistingClusterRegistered(KubernetesCluster cluster)
     {
-        // Registering a cluster that already runs brings it into EntKube: the same top level.
-        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
-        {
-            return;
-        }
-
-        error = null;
-        if (string.IsNullOrWhiteSpace(regName)) { error = "Cluster name is required."; return; }
-        if (environmentId == Guid.Empty) { error = "Select an environment."; return; }
-        if (string.IsNullOrWhiteSpace(regApiUrl)) { error = "API server URL is required."; return; }
-        busy = true;
-        try
-        {
-            AuthenticationState authState = await AuthStateProvider.GetAuthenticationStateAsync();
-            KubernetesCluster cluster = await TenantService.CreateClusterAsync(
-                TenantId, environmentId, regName.Trim(), regApiUrl.Trim(),
-                kubeconfig: NullIfBlank(regKubeconfig), updatedBy: authState.User.Identity?.Name);
-            Toasts.Success($"Registered cluster \"{cluster.Name}\".");
-            GoToCluster(cluster.Id, $"Registered {cluster.Name}.");
-        }
-        catch (Exception ex) { error = $"Could not register cluster: {ex.Message}"; busy = false; }
+        GoToCluster(cluster.Id, $"Registered {cluster.Name}.");
     }
 
     /// <summary>

@@ -1,0 +1,181 @@
+@using EntKube.Web.Data
+@using EntKube.Web.Services
+@using EntKube.Web.Components.Pages.Shared
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@inject TenantService TenantService
+@inject ToastService Toasts
+@inject AuthenticationStateProvider AuthStateProvider
+
+@* ═══════════════════════════════════════════════════════════════════════════
+   RegisterExistingCluster — the one form for bringing a cluster that already runs
+   into EntKube. The person uploads or pastes a kubeconfig, sees every context it
+   holds and picks one; the cluster's name, API server, context and kubeconfig
+   expiry are then filled in from that context. All that is left to say is which
+   environment the cluster belongs to.
+
+   Both the Clusters list and the New cluster wizard show this form. They used to
+   carry a copy each, and the wizard's copy fell behind — it asked for the API
+   server by hand and never offered the contexts. One form cannot drift from itself.
+   ═══════════════════════════════════════════════════════════════════════════ *@
+
+<div class="row g-3">
+    <div class="col-12">
+        <label class="form-label small mb-1">Kubeconfig</label>
+        <KubeconfigPicker OnSelectionChanged="OnKubeconfigSelected" />
+    </div>
+
+    @if (draft.Chosen is not null)
+    {
+        @* Everything below comes from the chosen context. The name and the expiry are
+           suggestions the person may change; the API server and context are the context's own. *@
+        <div class="col-md-6">
+            <label class="form-label small mb-1" for="register-cluster-name">Cluster name</label>
+            <input id="register-cluster-name" class="form-control form-control-sm" placeholder="e.g. prod-eu-1"
+                   @bind="draft.Name" @bind:event="oninput" disabled="@registering" />
+        </div>
+        <div class="col-md-6">
+            <label class="form-label small mb-1" for="register-cluster-env">Environment</label>
+            <select id="register-cluster-env" class="form-select form-select-sm" @bind="environmentId" disabled="@registering">
+                <option value="">Select environment…</option>
+                @foreach (Data.Environment env in Environments.OrderBy(e => e.Name))
+                {
+                    <option value="@env.Id">@env.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-6">
+            <label class="form-label small mb-1" for="register-cluster-api">API server</label>
+            <input id="register-cluster-api" class="form-control form-control-sm" value="@draft.ApiServerUrl" readonly />
+        </div>
+        <div class="col-md-3">
+            <label class="form-label small mb-1" for="register-cluster-context">Context</label>
+            <input id="register-cluster-context" class="form-control form-control-sm" value="@draft.ContextName" readonly />
+        </div>
+        <div class="col-md-3">
+            <label class="form-label small mb-1" for="register-cluster-expiry">Kubeconfig expiry <span class="text-muted">(optional)</span></label>
+            <input id="register-cluster-expiry" type="date" class="form-control form-control-sm"
+                   @bind="draft.KubeconfigExpiresAt" disabled="@registering" />
+        </div>
+        <div class="col-12 form-text mt-1">
+            The kubeconfig is stored encrypted in the tenant vault. The expiry is read from its client
+            certificate when it has one; set it yourself for a short-lived token, so EntKube can warn
+            you before it stops working.
+        </div>
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(error))
+{
+    <div class="text-danger small mt-2"><i class="bi bi-exclamation-triangle me-1"></i>@error</div>
+}
+
+<div class="d-flex gap-2 mt-3">
+    <button class="btn btn-sm btn-primary register-cluster-submit" @onclick="RegisterAsync"
+            disabled="@(registering || environmentId is null || !draft.IsComplete)">
+        @if (registering)
+        {
+            <span class="spinner-border spinner-border-sm me-1"></span>
+        }
+        Register cluster
+    </button>
+    @if (OnCancel.HasDelegate)
+    {
+        <button class="btn btn-sm btn-outline-secondary" @onclick="OnCancel" disabled="@registering">Cancel</button>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Guid TenantId { get; set; }
+
+    /// <summary>The tenant's environments, one of which the cluster is registered into.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<Data.Environment> Environments { get; set; } = [];
+
+    /// <summary>The environment to start on, when the person arrived from one.</summary>
+    [Parameter] public Guid? InitialEnvironmentId { get; set; }
+
+    /// <summary>Raised with the new cluster once it is registered and its kubeconfig is in the vault.</summary>
+    [Parameter] public EventCallback<KubernetesCluster> OnRegistered { get; set; }
+
+    /// <summary>When given, a Cancel button is shown beside Register.</summary>
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    // What this person may do in the tenant, handed down by the tenant page.
+    [CascadingParameter] public EffectivePermissions? Permissions { get; set; }
+
+    private readonly ClusterRegistrationDraft draft = new();
+    private Guid? environmentId;
+    private string? error;
+    private bool registering;
+
+    protected override void OnInitialized()
+    {
+        // Start on the environment the person came from. If they came from nowhere in
+        // particular and the tenant has only one environment, there is nothing to choose.
+
+        if (InitialEnvironmentId is Guid initial && Environments.Any(e => e.Id == initial))
+        {
+            environmentId = initial;
+        }
+        else if (Environments.Count == 1)
+        {
+            environmentId = Environments[0].Id;
+        }
+    }
+
+    private void OnKubeconfigSelected(KubeconfigSelection? selection)
+    {
+        // The draft knows what to fill in from the context and what the person typed themselves.
+        draft.Choose(selection);
+        error = null;
+    }
+
+    private async Task RegisterAsync()
+    {
+        // Registering a cluster brings one into being and stores its admin kubeconfig in the
+        // vault, so it takes the top level of Clusters — asked before anything else, so a page
+        // left open while the role was lowered cannot register one.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        if (environmentId is null || draft.Chosen is null || !draft.IsComplete)
+        {
+            return;
+        }
+
+        registering = true;
+        error = null;
+
+        try
+        {
+            // We record who registered it, then create the cluster with exactly what the
+            // chosen context said: its API server, its context name and the kubeconfig itself.
+
+            AuthenticationState authState = await AuthStateProvider.GetAuthenticationStateAsync();
+
+            KubernetesCluster created = await TenantService.CreateClusterAsync(
+                TenantId, environmentId.Value, draft.Name.Trim(), draft.ApiServerUrl,
+                contextName: draft.ContextName, kubeconfig: draft.Chosen.Yaml,
+                kubeconfigExpiresAt: draft.KubeconfigExpiresAt, updatedBy: authState.User.Identity?.Name);
+
+            // Done. The page showing this form decides where the person goes next.
+
+            Toasts.Success($"Registered cluster '{created.Name}'.");
+            await OnRegistered.InvokeAsync(created);
+        }
+        catch (DbUpdateException)
+        {
+            error = "A cluster with that name already exists.";
+        }
+        catch (Exception ex)
+        {
+            error = $"Failed to register: {ex.Message}";
+        }
+        finally
+        {
+            registering = false;
+        }
+    }
+}

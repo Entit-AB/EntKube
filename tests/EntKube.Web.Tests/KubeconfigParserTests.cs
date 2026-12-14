@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using EntKube.Web.Services;
 using FluentAssertions;
 
@@ -10,7 +13,7 @@ namespace EntKube.Web.Tests;
 /// </summary>
 public class KubeconfigParserTests
 {
-    private const string SingleContextKubeconfig = """
+    internal const string SingleContextKubeconfig = """
         apiVersion: v1
         kind: Config
         clusters:
@@ -31,7 +34,7 @@ public class KubeconfigParserTests
             token: secret-token-123
         """;
 
-    private const string MultiContextKubeconfig = """
+    internal const string MultiContextKubeconfig = """
         apiVersion: v1
         kind: Config
         clusters:
@@ -151,5 +154,73 @@ public class KubeconfigParserTests
         List<KubeconfigContext> contexts = KubeconfigParser.ParseContexts(brokenConfig);
 
         contexts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ParseContexts_UserWithAClientCertificate_SaysWhenThatCertificateExpires()
+    {
+        // An admin kubeconfig usually signs in with a client certificate, and that certificate
+        // has an end date. We read it, so the person registering the cluster does not have to
+        // look it up and type it in.
+
+        DateTimeOffset expires = new(2031, 5, 17, 10, 30, 0, TimeSpan.Zero);
+
+        List<KubeconfigContext> contexts = KubeconfigParser.ParseContexts(KubeconfigWithClientCertificate(expires));
+
+        contexts.Should().ContainSingle();
+        contexts[0].CredentialExpiresAt.Should().Be(expires.UtcDateTime);
+    }
+
+    [Fact]
+    public void ParseContexts_UserWithAToken_HasNoExpiryToReport()
+    {
+        // A token carries no end date we can read, so nothing is claimed about it.
+
+        List<KubeconfigContext> contexts = KubeconfigParser.ParseContexts(SingleContextKubeconfig);
+
+        contexts[0].CredentialExpiresAt.Should().BeNull();
+    }
+
+    [Fact]
+    public void ParseContexts_UnreadableClientCertificate_StillListsTheContext()
+    {
+        // A certificate we cannot read costs us the expiry date, never the context itself.
+
+        string kubeconfig = SingleContextKubeconfig.Replace("token: secret-token-123", "client-certificate-data: bm90LWEtY2VydA==");
+
+        List<KubeconfigContext> contexts = KubeconfigParser.ParseContexts(kubeconfig);
+
+        contexts.Should().ContainSingle();
+        contexts[0].CredentialExpiresAt.Should().BeNull();
+    }
+
+    /// <summary>
+    /// A one-context kubeconfig whose user signs in with a client certificate ending at the given moment.
+    /// </summary>
+    internal static string KubeconfigWithClientCertificate(DateTimeOffset expires, string contextName = "cert-context")
+    {
+        using RSA rsa = RSA.Create(2048);
+        CertificateRequest request = new("CN=kubernetes-admin", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 certificate = request.CreateSelfSigned(expires.AddYears(-1), expires);
+        string certificateData = Convert.ToBase64String(Encoding.ASCII.GetBytes(certificate.ExportCertificatePem()));
+
+        return $"""
+            apiVersion: v1
+            kind: Config
+            clusters:
+            - cluster:
+                server: https://k8s.cert.example.com:6443
+              name: cert-cluster
+            contexts:
+            - context:
+                cluster: cert-cluster
+                user: cert-admin
+              name: {contextName}
+            current-context: {contextName}
+            users:
+            - name: cert-admin
+              user:
+                client-certificate-data: {certificateData}
+            """;
     }
 }
