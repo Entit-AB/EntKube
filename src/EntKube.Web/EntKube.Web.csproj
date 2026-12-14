@@ -108,11 +108,11 @@
   </ItemGroup>
 
   <!--
-    The interface the Kubernetes cluster autoscaler calls an outside provider through. The
-    server is what EntKube runs; the client is made as well so that the tests can call it
-    the way an autoscaler does.
+    The interface the Kubernetes cluster autoscaler calls an outside provider through is
+    described in Services/BareMetal/Protos/externalgrpc.proto. The C# made from it is checked
+    in next to it, under Generated/, and is NOT made again at every build: the tool that
+    makes it (protoc, from Grpc.Tools 2.71.0) crashed on the arm64 runner and stopped the
+    image from being built. The description is upstream's and changes rarely; how to make
+    the code again when it does is written in Protos/README.md.
   -->
-  <ItemGroup>
-    <Protobuf Include="Services/BareMetal/Protos/externalgrpc.proto" GrpcServices="Both" />
-  </ItemGroup>
 </Project>
