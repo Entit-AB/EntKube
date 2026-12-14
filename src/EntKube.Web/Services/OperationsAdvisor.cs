@@ -717,7 +717,8 @@ public class OperationsAdvisorService(
 
             EvaluateScheduledBackup(result, now, "etcd", "etcd", b.Id, b.Cluster.Name, b.ClusterId, "nodes",
                 scheduleConfigured: true, hasDestination: true,
-                b.Snapshots.Count > 0 ? b.Snapshots.Max(x => x.TakenAt) : null, null, null);
+                b.Snapshots.Count > 0 ? b.Snapshots.Max(x => x.TakenAt) : null, null, null,
+                staleAfter: EntKube.Web.Services.BareMetal.SnapshotPlan.StaleAfter(b));
         }
 
         return result;
@@ -846,7 +847,8 @@ public class OperationsAdvisorService(
         List<OperationsFinding> result, DateTime now,
         string kind, string idKey, Guid entityId, string name, Guid? clusterId, string linkSection,
         bool scheduleConfigured, bool hasDestination,
-        DateTime? lastSuccessAt, DateTime? latestFailedAt, string? latestFailError)
+        DateTime? lastSuccessAt, DateTime? latestFailedAt, string? latestFailError,
+        TimeSpan? staleAfter = null)
     {
         string scope = $"{kind}: {name}";
 
@@ -917,10 +919,19 @@ public class OperationsAdvisorService(
             });
         }
 
-        TimeSpan age = now - lastSuccessAt.Value;
-        if (age <= TimeSpan.FromDays(2)) return;
+        // How old is too old? Two days for what is backed up daily. A datastore with a plan
+        // of its own says so: a cluster's etcd may be snapshotted as seldom as once a week.
+        // It turns critical five days after that, which is a week for the daily ones.
 
-        (AdvisorSeverity sev, AdvisorHorizon horizon) = age > TimeSpan.FromDays(7)
+        TimeSpan oldAfter = staleAfter ?? TimeSpan.FromDays(2);
+        TimeSpan age = now - lastSuccessAt.Value;
+
+        if (age <= oldAfter)
+        {
+            return;
+        }
+
+        (AdvisorSeverity sev, AdvisorHorizon horizon) = age > oldAfter + TimeSpan.FromDays(5)
             ? (AdvisorSeverity.Critical, AdvisorHorizon.Overdue)
             : (AdvisorSeverity.Warning, AdvisorHorizon.Today);
 
@@ -931,7 +942,9 @@ public class OperationsAdvisorService(
             Severity = sev,
             Horizon = horizon,
             Title = $"{kind} “{name}” backup is {HumanSpan(age)} old",
-            Detail = "The last successful backup is older than the expected daily cadence.",
+            Detail = staleAfter is null
+                ? "The last successful backup is older than the expected daily cadence."
+                : $"The last successful backup is older than this one's schedule allows ({HumanSpan(oldAfter)}).",
             ScopeLabel = scope,
             TimingText = $"last backup {DueText(lastSuccessAt.Value, now)}",
             DueAt = lastSuccessAt.Value,

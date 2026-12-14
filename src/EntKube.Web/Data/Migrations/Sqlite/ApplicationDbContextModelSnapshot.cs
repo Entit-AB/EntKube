@@ -1399,6 +1399,12 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                     b.Property<bool>("SharedApiAddress")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("SnapshotEveryHours")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("SnapshotKeepDays")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("TEXT");
 

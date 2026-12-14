@@ -145,6 +145,18 @@ public class BareMetalCluster
     public Guid? SnapshotStorageLinkId { get; set; }
 
     /// <summary>
+    /// How many hours may pass between two snapshots of this cluster's etcd. Null until an
+    /// operator has chosen, and then it is one hour (<see cref="Services.BareMetal.SnapshotPlan"/>).
+    /// </summary>
+    public int? SnapshotEveryHours { get; set; }
+
+    /// <summary>
+    /// How many days a snapshot is kept. Null until an operator has chosen, and then it is
+    /// a week. The three newest are kept however old they are.
+    /// </summary>
+    public int? SnapshotKeepDays { get; set; }
+
+    /// <summary>
     /// kubeadm only: when the first of the control planes' certificates runs out, as EntKube
     /// last saw it on the machines. kubeadm's certificates last a year; EntKube renews them
     /// well before this day. Null until EntKube has looked for the first time.

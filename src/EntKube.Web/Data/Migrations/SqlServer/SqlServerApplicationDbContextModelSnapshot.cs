@@ -1405,6 +1405,12 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Property<bool>("SharedApiAddress")
                         .HasColumnType("bit");
 
+                    b.Property<int?>("SnapshotEveryHours")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("SnapshotKeepDays")
+                        .HasColumnType("int");
+
                     b.Property<Guid?>("SnapshotStorageLinkId")
                         .HasColumnType("uniqueidentifier");
 
