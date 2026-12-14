@@ -269,12 +269,79 @@ Phase 1, for Talos:
   refused whole if it names a machine that is not in the group or would leave fewer machines
   than the smallest size. See "What a cluster that scales by itself showed".
 
+- **A Talos cluster's machines can be switched on and off through their management
+  controllers, and a cluster that scales by itself grows by the machines that are off.** A
+  server has a small computer of its own that can switch it on and off (iDRAC, iLO, XClarity
+  and others). EntKube speaks Redfish to it, the language those share, over HTTPS. IPMI is not
+  spoken: it sends its password in a way that can be recorded and guessed offline.
+
+  **Adding one.** "Switching machines on and off" on the Machines panel takes a name for the
+  machine, the controller's address, a user name and a password. EntKube asks the controller
+  about its machine before anything is kept: an address where nothing answers, a password that
+  is not taken, or a controller that looks after several machines without being told which one
+  is meant, is refused there and nothing is stored. A hundred controllers per cluster at most.
+  What is kept is the address, which of the controller's machines it is, whether the machine is
+  on, and the UUID and serial number the controller says the machine has. The user name and
+  password go to the vault, as a secret of the cluster, and are deleted from it when the
+  controller is forgotten.
+
+  **Whom EntKube speaks to.** Controllers almost always show a certificate they made
+  themselves, which no authority vouches for. So the certificate is not checked against
+  authorities. The first time, whatever the controller shows is written down, and the person
+  is shown its fingerprint to compare with the controller's own page. From then on only that
+  certificate is spoken to: to anything else nothing is sent, not the password either, and the
+  person is told that the certificate changed and to add the controller again if that was
+  meant. Only `https://` addresses are taken. A controller that answers "go there instead" is
+  not followed. The paths a controller names for its machine and for where orders go are only
+  used when they are plain paths on the controller itself, so a controller cannot send
+  EntKube, with a password in hand, somewhere else. Fifteen seconds is waited for an answer,
+  and no answer longer than a megabyte is read. EntKube goes to the controller straight from
+  where it runs, not through the proxy it may have been given for other things: the
+  controllers' network has to be reachable from EntKube, and those networks are usually
+  closed off on purpose.
+
+  **By hand.** Each controller on the list has Check, Switch on, Switch off and Forget. A
+  machine that is already as wanted is not sent an order. Switching off is at once, the way
+  holding the button does it, and asks the machine nothing. So it takes a second press, and it
+  is refused for a machine EntKube knows to be part of the cluster: that one is removed from
+  the cluster first, which moves its work and wipes it.
+
+  **Which machine is which.** The controller says a UUID and so does a machine that announces
+  itself. When they are the same, that machine is the controller's. Some boards write the
+  first three groups of the UUID backwards in one of the two places, and that reading is
+  taken for the same machine too. What the controller said first is kept: a controller that
+  names another machine later is not believed. A controller that says no UUID can be switched
+  by hand, and the cluster does not grow by its machine.
+
+  **For a cluster that scales by itself.** A machine that is off, whose controller answered
+  the last time and said which machine it is, counts as one the cluster can grow by: the
+  autoscaler is told a largest size that includes them. When it asks for more machines, the
+  ones that wait are accepted first, as before. For the rest, machines are switched on, the
+  one that was added first to begin with; one whose controller does not do as told is passed
+  over for the next. A machine that was switched on is listed to the autoscaler as on its way
+  from that moment. When it has started and announced itself, the background task accepts it,
+  as a person would, and from there it is a machine on its way in like any other. The machine
+  has to start from an image with the cluster's line in it for this; EntKube switches it on
+  and does not decide what it starts from. One that has not announced itself after ten
+  minutes is switched off again, the reason is left on its row, and it is set aside: the
+  cluster does not try it again until a person has checked or switched it. When the
+  autoscaler gives up on a machine that was switched on and has not come, it is switched off
+  again too. And a machine the autoscaler had taken out of the cluster is switched off once
+  it has been wiped and has announced itself again, or ten minutes after the wipe was asked
+  for if it never does; it is then off the list of machines that wait, and counts again as
+  one the cluster can grow by. A machine a person removes from the cluster is not switched
+  off. For a cluster that scales by itself, each controller is asked again how its machine is
+  when the last answer is older than five minutes, five controllers per pass at most.
+
+  See "What switching machines on and off showed".
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
 `TalosKubeletCertificateWatch`, `RollingRestart`, `TalosUpgradeRules`, `KubernetesUpgrade`,
 `KubernetesUpgradeRules`, `TalosEnrolment` with `EnrolmentRules`, `EnrolmentEndpoint`,
 `TalosEnrolmentFollowUp`, `BareMetalAutoscaling` with `AutoscalingRules`, `AutoscalerListener`
-with `AutoscalerProvider`),
+with `AutoscalerProvider`, `BareMetalPower` with `PowerRules`, `RedfishClient` with
+`RedfishRules` and `RedfishHttp`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -441,8 +508,9 @@ restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeRe
 
 Not built yet: Talos upgrades to any release but EntKube's own, upgrading the pod network and the
 other add-ons along with Kubernetes, enrolment at boot for control planes, and for a cluster
-that scales by itself: switching machines on and off, virtual machines as a source of machines,
-growing a group that has no machine yet, and scaling a kubeadm cluster. For kubeadm also:
+that scales by itself: virtual machines as a source of machines, growing a group that has no
+machine yet, and scaling a kubeadm cluster. Switching machines on and off is built for Talos
+clusters only, speaks Redfish only, and does not tell a machine what to start from. For kubeadm also:
 SSH keys with a passphrase, installing operating-system patches (they are reported, and that is
 all), reporting drift of a machine's configuration from what EntKube set up, machines that do
 not use apt, and replacing the three certificate authorities, which last ten years.
@@ -1093,6 +1161,35 @@ The autoscaler made four connections in the eighteen minutes. Why it took nearly
 eight minutes to give the idle machine back, with one minute configured, was not looked into;
 its own defaults would make that longer still.
 
+## What switching machines on and off showed
+
+Through `PowerControlLiveTests`, with the real `talosctl` and the upstream autoscaler as in the
+section above, and a management controller that was not written here: `sushy-emulator` 2.2.0,
+the Redfish emulator the OpenStack project tests its own bare-metal service against, answering
+over TLS with a certificate it made itself and a user name and password, in front of libvirt
+10.7 with two virtual machines defined and switched off. Switching one on through Redfish
+started a real machine from the Talos kernel with the cluster's line; switching it off stopped
+it. What libvirt said about a machine was read apart from what EntKube believed. One control
+plane added by its address. The autoscaler was told to look every ten seconds and to call a
+machine idle after one minute.
+
+| Step | What happened |
+| --- | --- |
+| The controller added without saying which of its machines | Refused: "The controller looks after 2 machines (…). Say which one this is. Nothing was kept." |
+| Added with a wrong password | Refused: "The controller did not accept the user name and password. Nothing was kept." Nothing was on the list after the two |
+| Each machine added with its path | Both read as switched off, each with the UUID libvirt gave it. The fingerprint EntKube showed was the one `openssl` computed from the controller's certificate file |
+| "Switch on" for the first machine | libvirt said it was running. It announced itself 13 seconds later, with the same UUID the controller had said, and was accepted by hand |
+| "Switch off" for that machine once it was a worker | Refused: "machine 1 is the machine at 10.9.0.41, which is part of the cluster. … Remove it from the cluster first." It kept running |
+| "Let the cluster scale by itself", between 1 and 3 | EntKube told the autoscaler "1 workers that announced themselves, 0 more waiting, 1 switched off", and the autoscaler's own status listed the group with `maxSize: 2` |
+| Two pods that will not share a machine | The second machine was switched on 15 seconds after the pods were created (libvirt: running), announced itself after 21 seconds, was accepted without a person, was a member after 1:33, and both pods ran after 1:49 |
+| The pods deleted | The autoscaler had a machine taken out 6:34 later: the first, the one a person had switched on. Fifteen seconds after that it had been wiped, had started anew and announced itself, and was switched off (libvirt: shut off). It was off the list of machines that wait, no longer said to be any machine of the cluster, and the autoscaler was told "1 switched off" and a largest size of 2 again |
+| The two pods once more | The machine that had been wiped and switched off was switched on 15 seconds after the pods were created, announced itself after 21 seconds, was a member after 1:31, and both pods ran after 1:50 |
+| The controller given another certificate | "Check" answered: "What answers at the controller's address shows another certificate than the one it showed when it was added. Nothing was sent to it. If the controller's certificate was replaced, forget the controller here and add it again." The fingerprint on the row stayed the old one |
+
+It passed the first time it was run. The emulator and the machine it switched agreed about the
+UUID letter for letter, so the reading with the first three groups backwards was not needed
+here; it is in unit tests only.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -1218,9 +1315,10 @@ not make machines appear. On bare metal there are two honest sources:
 The decision when to scale stays with the upstream cluster autoscaler. It has an external provider
 mode in which it calls a gRPC service for "which groups exist", "grow this group by N" and "delete
 these nodes". EntKube is that service, so the scaling logic is not rewritten. **Built, for the
-first of the two sources and without the power switch:** the pool is the machines that are
-switched on and wait on the list of those that announced themselves. See "What is built" and
-"What a cluster that scales by itself showed".
+first of the two sources:** the pool is the machines that are switched on and wait on the list
+of those that announced themselves, and the machines that are off and whose management
+controller was added. See "What is built", "What a cluster that scales by itself showed" and
+"What switching machines on and off showed".
 
 What reading the autoscaler's `externalgrpc.proto` and its client settled before building:
 
@@ -1238,9 +1336,8 @@ What reading the autoscaler's `externalgrpc.proto` and its client settled before
 - It waits five seconds for each answer by default, so nothing slow may happen inside a call.
 - Prices, per-group options and graphics-card types are optional or empty, and are.
 
-Still design: switching a machine on through its management controller when the list is empty
-and off after it was taken out (today it is wiped and left running, waiting), and virtual
-machines.
+Still design: virtual machines. A machine without a management controller on the list is, as
+before, wiped and left running when it is taken out, and waits.
 
 ## kubeadm over SSH
 
@@ -1256,7 +1353,8 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
 2. **Day two.** Scheduled and pre-change snapshots, guided restore, replace a control plane, Talos
    and Kubernetes upgrades one machine at a time, advisor findings.
 3. **Enrolment at boot** and the pool of waiting machines. Built for workers.
-4. **Autoscaling**: the provider service (built), then the standby pool, then virtual machines.
+4. **Autoscaling**: the provider service (built), the standby pool with its power switch
+   (built, over Redfish), then virtual machines.
 5. **kubeadm over SSH.** Built ahead of phases 3 and 4, together with the load balancer and
    volumes, because a cluster nobody can expose a Service on or claim a volume in is not usable.
 
@@ -1420,11 +1518,34 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   removed the way the "Remove" button removes a worker; in the run nothing ran on it).
   The background timer was not exercised: the test ran the pass itself every fifteen seconds.
   The section on the Machines panel and its buttons were not looked at in a browser.
-- Everything about power control.
+- Switching machines on and off, beyond the table in "What switching machines on and off
+  showed": **a real server's controller.** Everything was run against `sushy-emulator` in
+  front of virtual machines. iDRAC, iLO, XClarity, Supermicro's and OpenBMC differ in ways the
+  standard allows and the emulator does not show: an order answered with "accepted, ask
+  later" and a task, a machine that is "powering on" for a minute, a controller that locks an
+  account or runs out of sessions when it is asked every five minutes, one that says no UUID
+  or says it with the first groups backwards (unit tests only), one that names several
+  systems of which only one is the server. What a real server starts from when it is switched
+  on was not part of this: the rig's machines always started from the kernel with the line,
+  and EntKube sets nothing about that. Not run against anything real or emulated, unit tests
+  with pretended controllers only: a machine that is switched on and does not announce itself
+  (ten minutes, switched off, set aside), the autoscaler giving up on such a machine, a
+  machine that never announces itself after a wipe, a controller that does not answer when a
+  machine is to be switched off (tried again every pass, for an hour), more than one machine
+  switched on at a time, a hundred controllers, and a password with letters outside ASCII
+  (sent the way the standard says; whether a given controller takes it is its own matter).
+  Whether switching a machine off ten minutes after a wipe was asked for can catch a slow
+  wipe half done was not tried. Two copies of EntKube both running the pass were not tried:
+  each asks how the machine is before it orders, and a machine that is accepted already is not accepted again, but nothing
+  claims a controller for one copy. The background timer was not exercised: the test ran the
+  pass itself every fifteen seconds. The section on the Machines panel and its buttons were
+  not looked at in a browser. Restoring a backup that holds controllers was not run; the
+  backup's own test that every table is carried passes.
 
 ## Open decisions
 
-- Is powering machines on and off in scope, or is the standby pool operated by hand at first?
+- Should a machine that EntKube switches on also be told what to start from (the network, for
+  one start), through its controller? Today that is the machine's own setting.
 - May EntKube require a route to port 50000 on every machine, or is a tunnel opened from the
   machine's side needed from the start?
 - Where do snapshots go by default on a site with no storage link: the management plane's own

@@ -1538,6 +1538,81 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.ToTable("BareMetalMachines", (string)null);
                 });
 
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalPowerSwitch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("BareMetalClusterId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CertificateFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("CredentialSecretId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Endpoint")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<Guid?>("MachineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MachineSerial")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("MachineUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime?>("SetAsideAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTime?>("StateSeenAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("SwitchOffSince")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("SwitchedOnForGrowthAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("SystemPath")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BareMetalClusterId", "Endpoint", "SystemPath")
+                        .IsUnique();
+
+                    b.ToTable("BareMetalPowerSwitches", (string)null);
+                });
+
             modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11283,6 +11358,17 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Navigation("BareMetalCluster");
                 });
 
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalPowerSwitch", b =>
+                {
+                    b.HasOne("EntKube.Web.Data.BareMetalCluster", "BareMetalCluster")
+                        .WithMany("PowerSwitches")
+                        .HasForeignKey("BareMetalClusterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("BareMetalCluster");
+                });
+
             modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
                 {
                     b.HasOne("EntKube.Web.Data.BareMetalCluster", "BareMetalCluster")
@@ -14109,6 +14195,8 @@ namespace EntKube.Web.Data.Migrations.SqlServer
             modelBuilder.Entity("EntKube.Web.Data.BareMetalCluster", b =>
                 {
                     b.Navigation("Machines");
+
+                    b.Navigation("PowerSwitches");
 
                     b.Navigation("Snapshots");
 

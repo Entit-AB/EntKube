@@ -92,6 +92,8 @@ public static partial class ModuleMap
         [typeof(EntKube.Web.Services.BareMetal.TalosEnrolmentFollowUp)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.AutoscalerSettings)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.BareMetalAutoscaling)] = Module.Fleet,
+        [typeof(EntKube.Web.Services.BareMetal.BareMetalPower)] = Module.Fleet,
+        [typeof(EntKube.Web.Services.BareMetal.RedfishTransport)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.AutoscalerListener)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.RollingRestart)] = Module.Fleet,
         [typeof(EntKube.Web.Services.BareMetal.RollingRestartHost)] = Module.Fleet,

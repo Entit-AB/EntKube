@@ -17,6 +17,7 @@ public class FleetDbContext(DbContextOptions<FleetDbContext> options) : ModuleDb
     public DbSet<BareMetalMachine> BareMetalMachines => Set<BareMetalMachine>();
     public DbSet<EtcdSnapshot> EtcdSnapshots => Set<EtcdSnapshot>();
     public DbSet<BareMetalWaitingMachine> BareMetalWaitingMachines => Set<BareMetalWaitingMachine>();
+    public DbSet<BareMetalPowerSwitch> BareMetalPowerSwitches => Set<BareMetalPowerSwitch>();
     public DbSet<OpenStackConnection> OpenStackConnections => Set<OpenStackConnection>();
     public DbSet<EgressAgent> EgressAgents => Set<EgressAgent>();
     public DbSet<MaintenanceWindow> MaintenanceWindows => Set<MaintenanceWindow>();

@@ -28,6 +28,7 @@ internal static class FleetModel
         builder.Entity<BareMetalCluster>().ToTable("BareMetalClusters");
         builder.Entity<BareMetalMachine>().ToTable("BareMetalMachines");
         builder.Entity<EtcdSnapshot>().ToTable("EtcdSnapshots");
+        builder.Entity<BareMetalPowerSwitch>().ToTable("BareMetalPowerSwitches");
         builder.Entity<BareMetalWaitingMachine>().ToTable("BareMetalWaitingMachines");
         builder.Entity<BlueprintRollout>().ToTable("BlueprintRollouts");
         builder.Entity<BlueprintRolloutTarget>().ToTable("BlueprintRolloutTargets");
@@ -143,6 +144,28 @@ internal static class FleetModel
 
         // BareMetalWaitingMachine — a machine that announced itself at boot. One row per
         // machine and cluster, however often it asks.
+
+        // BareMetalPowerSwitch — a machine's management controller. One per controller
+        // address and system within a cluster.
+
+        builder.Entity<BareMetalPowerSwitch>(entity =>
+        {
+            entity.HasKey(p => p.Id);
+            entity.HasIndex(p => new { p.BareMetalClusterId, p.Endpoint, p.SystemPath }).IsUnique();
+            entity.Property(p => p.Name).HasMaxLength(100).IsRequired();
+            entity.Property(p => p.Endpoint).HasMaxLength(300).IsRequired();
+            entity.Property(p => p.SystemPath).HasMaxLength(300).IsRequired();
+            entity.Property(p => p.CertificateFingerprint).HasMaxLength(64).IsRequired();
+            entity.Property(p => p.MachineUuid).HasMaxLength(64);
+            entity.Property(p => p.MachineSerial).HasMaxLength(64);
+            entity.Property(p => p.State).HasConversion<string>().HasMaxLength(20);
+            entity.Property(p => p.LastError).HasMaxLength(2000);
+
+            entity.HasOne(p => p.BareMetalCluster)
+                .WithMany(b => b.PowerSwitches)
+                .HasForeignKey(p => p.BareMetalClusterId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
 
         builder.Entity<BareMetalWaitingMachine>(entity =>
         {

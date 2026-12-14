@@ -1532,6 +1532,81 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                     b.ToTable("BareMetalMachines", (string)null);
                 });
 
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalPowerSwitch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("BareMetalClusterId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CertificateFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("CredentialSecretId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Endpoint")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("MachineId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MachineSerial")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MachineUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("SetAsideAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("StateSeenAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("SwitchOffSince")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("SwitchedOnForGrowthAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SystemPath")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BareMetalClusterId", "Endpoint", "SystemPath")
+                        .IsUnique();
+
+                    b.ToTable("BareMetalPowerSwitches", (string)null);
+                });
+
             modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11266,6 +11341,17 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                     b.Navigation("BareMetalCluster");
                 });
 
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalPowerSwitch", b =>
+                {
+                    b.HasOne("EntKube.Web.Data.BareMetalCluster", "BareMetalCluster")
+                        .WithMany("PowerSwitches")
+                        .HasForeignKey("BareMetalClusterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("BareMetalCluster");
+                });
+
             modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
                 {
                     b.HasOne("EntKube.Web.Data.BareMetalCluster", "BareMetalCluster")
@@ -14092,6 +14178,8 @@ namespace EntKube.Web.Data.Migrations.Sqlite
             modelBuilder.Entity("EntKube.Web.Data.BareMetalCluster", b =>
                 {
                     b.Navigation("Machines");
+
+                    b.Navigation("PowerSwitches");
 
                     b.Navigation("Snapshots");
 
