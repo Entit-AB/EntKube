@@ -6,6 +6,7 @@
 @inject KubernetesUpgrade KubernetesUpgrades
 @inject TalosEnrolment Enrolment
 @inject BareMetalAutoscaling Autoscaling
+@inject BareMetalPower Power
 @inject NavigationManager Navigation
 @inject StorageService Storage
 @inject ToastService Toasts
@@ -847,6 +848,132 @@
                 </div>
             }
 
+            @* Switching the machines on and off through the management controller each server has. *@
+            @if (cluster.Base == BareMetalBase.Talos && CanManage)
+            {
+                <div class="border rounded p-3 mt-3">
+                    <div class="fw-semibold mb-1">Switching machines on and off</div>
+                    <div class="small text-muted mb-2">
+                        A server has a small computer of its own that can switch it on and off, reached at an address of its
+                        own (iDRAC, iLO, XClarity and others; EntKube speaks Redfish to them). Add it here and the machine can
+                        be switched from this page. For a cluster that scales by itself it does more: a machine that is off
+                        counts as one the cluster can grow by, it is switched on when the autoscaler asks for one more and
+                        nothing waits, and a machine the autoscaler had taken out is switched off once it has been wiped.
+                        The password is kept in the vault. The certificate the controller shows when it is added is written
+                        down, and EntKube speaks to nothing else at that address afterwards.
+                    </div>
+
+                    @if (powerSwitches.Count > 0)
+                    {
+                        <table class="table table-sm align-middle small mb-2">
+                            <thead>
+                                <tr>
+                                    <th>Machine</th>
+                                    <th>Controller</th>
+                                    <th>Is</th>
+                                    <th>Which machine</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (BareMetalPowerSwitch powerSwitch in powerSwitches)
+                                {
+                                    BareMetalMachine? itIs = cluster.Machines.FirstOrDefault(m => m.Id == powerSwitch.MachineId);
+
+                                    <tr>
+                                        <td>@powerSwitch.Name</td>
+                                        <td>
+                                            <code>@powerSwitch.Endpoint</code>
+                                            <div class="text-muted" title="The fingerprint of the certificate it showed when it was added">
+                                                @powerSwitch.CertificateFingerprint[..Math.Min(16, powerSwitch.CertificateFingerprint.Length)]…
+                                            </div>
+                                        </td>
+                                        <td>
+                                            @(powerSwitch.State switch
+                                            {
+                                                BareMetalPowerState.On => "on",
+                                                BareMetalPowerState.Off => "off",
+                                                BareMetalPowerState.Changing => "on its way",
+                                                _ => "not known"
+                                            })
+                                            @if (powerSwitch.SwitchedOnForGrowthAt is not null)
+                                            {
+                                                <div class="text-muted">switched on for the autoscaler; waiting for it to announce itself</div>
+                                            }
+                                            @if (powerSwitch.SwitchOffSince is not null)
+                                            {
+                                                <div class="text-muted">taken out by the autoscaler; switched off once it has been wiped</div>
+                                            }
+                                            @if (powerSwitch.LastError is not null)
+                                            {
+                                                <div class="text-danger">@powerSwitch.LastError</div>
+                                            }
+                                            @if (powerSwitch.SetAsideAt is not null)
+                                            {
+                                                <div class="text-muted">The cluster does not grow by it until you have checked it.</div>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (itIs is not null)
+                                            {
+                                                <span>the machine at @itIs.Address</span>
+                                            }
+                                            else if (powerSwitch.MachineUuid is not null)
+                                            {
+                                                <span class="text-muted" title="The UUID the controller says its machine has">@powerSwitch.MachineUuid</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">the controller did not say</span>
+                                            }
+                                        </td>
+                                        <td class="text-end text-nowrap">
+                                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => CheckPowerSwitch(powerSwitch.Id)">Check</button>
+                                            <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => SwitchPowerOn(powerSwitch.Id)">Switch on</button>
+                                            @if (powerOffAsked == powerSwitch.Id)
+                                            {
+                                                <button class="btn btn-sm btn-danger" disabled="@busy" @onclick="() => SwitchPowerOff(powerSwitch.Id)">Switch off now, without asking the machine</button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-sm btn-outline-danger" disabled="@(busy || itIs is not null)"
+                                                        title="@(itIs is not null ? "It is part of the cluster. Remove it from the cluster first." : "Off at once, the way holding the button does it")"
+                                                        @onclick="() => powerOffAsked = powerSwitch.Id">Switch off</button>
+                                            }
+                                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => ForgetPowerSwitch(powerSwitch.Id)">Forget</button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+
+                    <div class="d-flex flex-wrap align-items-end gap-2">
+                        <div>
+                            <label class="form-label small mb-0">Machine</label>
+                            <input class="form-control form-control-sm" placeholder="rack 4 unit 12" maxlength="100" @bind="powerName" />
+                        </div>
+                        <div>
+                            <label class="form-label small mb-0">Controller's address</label>
+                            <input class="form-control form-control-sm" placeholder="https://10.0.9.41" @bind="powerEndpoint" />
+                        </div>
+                        <div>
+                            <label class="form-label small mb-0">User name</label>
+                            <input class="form-control form-control-sm" autocomplete="off" @bind="powerUser" />
+                        </div>
+                        <div>
+                            <label class="form-label small mb-0">Password</label>
+                            <input type="password" class="form-control form-control-sm" autocomplete="new-password" @bind="powerPassword" />
+                        </div>
+                        <div>
+                            <label class="form-label small mb-0" title="Only for a controller that looks after several machines, such as a blade chassis">Which machine (seldom needed)</label>
+                            <input class="form-control form-control-sm" placeholder="/redfish/v1/Systems/1" @bind="powerSystemPath" />
+                        </div>
+                        <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="AddPowerSwitch">Add the controller</button>
+                    </div>
+                </div>
+            }
+
             @* What was chosen when the cluster was created, and where that stands. EntKube installs
                it by itself, once, when a machine that runs workloads has joined. *@
             @if (cluster.HasEssentialsPlanned)
@@ -1052,6 +1179,7 @@
             recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
             lastSnapshot = recentSnapshots.FirstOrDefault();
             waitingMachines = await Enrolment.ListAsync(TenantId, ClusterId);
+            powerSwitches = await Power.ListAsync(TenantId, ClusterId);
 
             // The range shown is the cluster's own when it scales by itself.
 
@@ -1697,6 +1825,141 @@
         }
     }
 
+    // The management controllers on the cluster's list, and what is being typed for a new one.
+    private IReadOnlyList<BareMetalPowerSwitch> powerSwitches = [];
+    private string powerName = "";
+    private string powerEndpoint = "";
+    private string powerUser = "";
+    private string powerPassword = "";
+    private string powerSystemPath = "";
+
+    // Switching off is at once and asks the machine nothing, so it takes a second press.
+    private Guid? powerOffAsked;
+
+    /// <summary>
+    /// Add a machine's management controller. It is asked about its machine before anything
+    /// is kept, and what it shows is told to the person, who compares the certificate.
+    /// </summary>
+    private async Task AddPowerSwitch()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Asking the controller about its machine.";
+
+        try
+        {
+            BareMetalOutcome added = await Power.AddAsync(
+                TenantId, ClusterId, new NewPowerSwitch(powerName, powerEndpoint, powerSystemPath, powerUser, powerPassword), DateTime.UtcNow);
+
+            // The password leaves the page whether it was taken or not; the rest stays to be corrected.
+
+            powerPassword = "";
+
+            if (added.Succeeded)
+            {
+                powerName = "";
+                powerEndpoint = "";
+                powerUser = "";
+                powerSystemPath = "";
+            }
+
+            await ShowAsync(added, lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Ask a controller again how its machine is.</summary>
+    private async Task CheckPowerSwitch(Guid powerSwitchId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Asking the controller how its machine is.";
+
+        try
+        {
+            await ShowAsync(await Power.CheckAsync(TenantId, ClusterId, powerSwitchId, DateTime.UtcNow), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Switch a machine on. When it starts from an image with the cluster's line it announces itself.</summary>
+    private async Task SwitchPowerOn(Guid powerSwitchId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Telling the controller to switch the machine on.";
+
+        try
+        {
+            await ShowAsync(await Power.SwitchAsync(TenantId, ClusterId, powerSwitchId, on: true, DateTime.UtcNow), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Switch a machine off, at once. Refused by the service for a machine that is part of the cluster.</summary>
+    private async Task SwitchPowerOff(Guid powerSwitchId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Telling the controller to switch the machine off.";
+
+        try
+        {
+            powerOffAsked = null;
+            await ShowAsync(await Power.SwitchAsync(TenantId, ClusterId, powerSwitchId, on: false, DateTime.UtcNow), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Take a controller off the list and its password out of the vault. The machine is left as it is.</summary>
+    private async Task ForgetPowerSwitch(Guid powerSwitchId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Taking the controller off the list.";
+
+        try
+        {
+            await ShowAsync(await Power.ForgetAsync(TenantId, ClusterId, powerSwitchId), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
     /// <summary>Stop taking machines this way. The key stops working and the list is emptied.</summary>
     private async Task CloseEnrolment()
     {
@@ -1801,6 +2064,7 @@
         recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
         lastSnapshot = recentSnapshots.FirstOrDefault();
         waitingMachines = await Enrolment.ListAsync(TenantId, ClusterId);
+        powerSwitches = await Power.ListAsync(TenantId, ClusterId);
 
         if (lookAtEtcd)
         {

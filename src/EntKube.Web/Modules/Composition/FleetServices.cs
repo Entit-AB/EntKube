@@ -91,6 +91,11 @@ internal static class FleetServices
             sp.GetRequiredService<IConfiguration>().GetSection("Autoscaling").Get<EntKube.Web.Services.BareMetal.AutoscalerSettings>()
             ?? new EntKube.Web.Services.BareMetal.AutoscalerSettings());
         services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalAutoscaling>();
+
+        // Switching machines on and off through their management controllers. The one way
+        // out to a controller is registered here, so a test can stand a pretend one in.
+        services.AddSingleton<EntKube.Web.Services.BareMetal.RedfishTransport>(_ => EntKube.Web.Services.BareMetal.RedfishHttp.SendAsync);
+        services.AddScoped<EntKube.Web.Services.BareMetal.BareMetalPower>();
         services.AddPerInstanceWork<EntKube.Web.Services.BareMetal.AutoscalerListener>();
         services.AddScoped<EntKube.Web.Services.BareMetal.RollingRestart>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.RollingRestartHost>();

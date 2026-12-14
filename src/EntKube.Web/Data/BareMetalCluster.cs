@@ -234,6 +234,9 @@ public class BareMetalCluster
 
     public ICollection<BareMetalWaitingMachine> WaitingMachines { get; set; } = [];
 
+    /// <summary>The management controllers EntKube may switch this cluster's machines on and off through.</summary>
+    public ICollection<BareMetalPowerSwitch> PowerSwitches { get; set; } = [];
+
     /// <summary>
     /// The fingerprint of the certificate the cluster's autoscaler shows when it calls
     /// EntKube, or nothing when the cluster does not grow and shrink by itself. The
@@ -420,6 +423,91 @@ public class BareMetalWaitingMachine
 
     /// <summary>The machine it became in the cluster, from the hand-out on.</summary>
     public Guid? MachineId { get; set; }
+
+    public BareMetalCluster BareMetalCluster { get; set; } = null!;
+}
+
+/// <summary>Whether a machine is switched on, as its management controller last said.</summary>
+public enum BareMetalPowerState
+{
+    /// <summary>Nobody has asked yet, or the controller said something EntKube does not know.</summary>
+    Unknown,
+
+    On,
+
+    Off,
+
+    /// <summary>On its way from one to the other.</summary>
+    Changing,
+}
+
+/// <summary>
+/// A machine's management controller: the small computer on a server's board that can switch
+/// the server on and off while the server itself is off. EntKube speaks Redfish to it. With
+/// one of these, a machine that is switched off can still be counted on: when the cluster
+/// needs one more worker it is switched on, starts from its image and announces itself.
+///
+/// The user name and password are in the vault. What is kept here is where the controller
+/// is, the certificate it showed the first time, and which machine it said it belongs to.
+/// </summary>
+public class BareMetalPowerSwitch
+{
+    public Guid Id { get; set; }
+
+    public Guid BareMetalClusterId { get; set; }
+
+    /// <summary>What a person calls the machine, such as the label on it.</summary>
+    public required string Name { get; set; }
+
+    /// <summary>Where the controller answers, such as <c>https://10.0.9.41</c>.</summary>
+    public required string Endpoint { get; set; }
+
+    /// <summary>Which of the controller's systems the machine is, such as <c>/redfish/v1/Systems/1</c>. Read from the controller when it has one system only.</summary>
+    public required string SystemPath { get; set; }
+
+    /// <summary>The fingerprint of the certificate the controller showed when it was added. Nothing else is trusted afterwards.</summary>
+    public required string CertificateFingerprint { get; set; }
+
+    /// <summary>The vault secret that holds the user name and the password.</summary>
+    public Guid CredentialSecretId { get; set; }
+
+    /// <summary>The UUID the controller says the machine has. A machine that announces itself with it is this machine.</summary>
+    public string? MachineUuid { get; set; }
+
+    public string? MachineSerial { get; set; }
+
+    public BareMetalPowerState State { get; set; }
+
+    /// <summary>When the controller last said so.</summary>
+    public DateTime? StateSeenAt { get; set; }
+
+    /// <summary>Why the controller could not be asked or did not do as told, the last time.</summary>
+    public string? LastError { get; set; }
+
+    /// <summary>
+    /// When EntKube switched the machine on because the cluster's autoscaler asked for one
+    /// more. Until the machine announces itself it is on its way in; when it does, it is
+    /// accepted without a person.
+    /// </summary>
+    public DateTime? SwitchedOnForGrowthAt { get; set; }
+
+    /// <summary>
+    /// When the autoscaler had the machine taken out of the cluster. It is switched off once
+    /// it has been wiped and has started anew.
+    /// </summary>
+    public DateTime? SwitchOffSince { get; set; }
+
+    /// <summary>
+    /// When the machine was switched on for the autoscaler and did not come, and was set
+    /// aside: the cluster does not try to grow by it again until a person has checked or
+    /// switched it. <see cref="LastError"/> says what happened, and stays until then.
+    /// </summary>
+    public DateTime? SetAsideAt { get; set; }
+
+    /// <summary>The machine of the cluster this is, once it has announced itself and been taken in.</summary>
+    public Guid? MachineId { get; set; }
+
+    public DateTime AddedAt { get; set; }
 
     public BareMetalCluster BareMetalCluster { get; set; } = null!;
 }

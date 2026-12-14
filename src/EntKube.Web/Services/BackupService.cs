@@ -305,6 +305,7 @@ public class BackupService(
             BareMetalMachines = await db.BareMetalMachines.AsNoTracking().ToListAsync(),
             EtcdSnapshots = await db.EtcdSnapshots.AsNoTracking().ToListAsync(),
             BareMetalWaitingMachines = await db.BareMetalWaitingMachines.AsNoTracking().ToListAsync(),
+            BareMetalPowerSwitches = await db.BareMetalPowerSwitches.AsNoTracking().ToListAsync(),
             IdentityBindings = await db.IdentityBindings.AsNoTracking().ToListAsync(),
             ClusterBlueprints = await db.ClusterBlueprints.AsNoTracking().ToListAsync(),
             BlueprintSteps = await db.BlueprintSteps.AsNoTracking().ToListAsync(),
@@ -498,6 +499,7 @@ public class BackupService(
             await InsertEntities(db, db.BareMetalMachines, bundle.BareMetalMachines);
             await InsertEntities(db, db.EtcdSnapshots, bundle.EtcdSnapshots);
             await InsertEntities(db, db.BareMetalWaitingMachines, bundle.BareMetalWaitingMachines);
+            await InsertEntities(db, db.BareMetalPowerSwitches, bundle.BareMetalPowerSwitches);
             await InsertEntities(db, db.CaTrustBundles, bundle.CaTrustBundles);
             await InsertEntities(db, db.CaTrustBundleSources, bundle.CaTrustBundleSources);
             await InsertEntities(db, db.KafkaClusters, bundle.KafkaClusters);

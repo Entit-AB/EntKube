@@ -215,9 +215,11 @@ public static class AutoscalingRules
 /// machines out". EntKube answers from what it has:
 ///
 /// The group is the workers that came in by announcing themselves when they started. It
-/// grows by accepting machines that wait on that list, so it can grow by as many as wait
-/// and no further. It shrinks by wiping a machine, which then starts anew, announces itself
-/// and waits again. Machines added by their address are never mentioned to the autoscaler,
+/// grows by accepting machines that wait on that list, and when none waits by switching on
+/// a machine that is off and whose management controller a person added. So it can grow by
+/// as many as wait or can be switched on, and no further. It shrinks by wiping a machine,
+/// which then starts anew, announces itself and waits again; one that has a controller is
+/// switched off after that. Machines added by their address are never mentioned to the autoscaler,
 /// so it cannot take them away.
 ///
 /// Who calls is known by the certificate they show, which was made for one cluster. So a
@@ -227,6 +229,7 @@ public class BareMetalAutoscaling(
     IDbContextFactory<FleetDbContext> dbFactory,
     TalosEnrolment enrolment,
     TalosClusterService talos,
+    BareMetalPower power,
     AutoscalerSettings settings,
     ILogger<BareMetalAutoscaling> logger)
 {
@@ -405,16 +408,17 @@ public class BareMetalAutoscaling(
         }
 
         // The autoscaler never asks for more than the largest size it is told. So it is told
-        // how far the cluster can really grow right now: by the machines that wait, and no
-        // further than the person allowed. It is never told less than what is already there.
+        // how far the cluster can really grow right now: by the machines that wait and the
+        // machines that can be switched on, and no further than the person allowed. It is
+        // never told less than what is already there.
 
-        int reachable = Math.Min(pool.Cluster.AutoscaleLargest, pool.Size + pool.CanBeAccepted.Count);
+        int reachable = Math.Min(pool.Cluster.AutoscaleLargest, pool.Size + pool.CanBeAccepted.Count + pool.CanBeSwitchedOn.Count);
         int largest = Math.Max(reachable, pool.Size);
         int smallest = Math.Min(pool.Cluster.AutoscaleSmallest, largest);
 
         AutoscalerGroup group = new AutoscalerGroup(
             AutoscalingRules.GroupId, smallest, largest,
-            $"{pool.Size} workers that announced themselves, {pool.CanBeAccepted.Count} more waiting; kept between {pool.Cluster.AutoscaleSmallest} and {pool.Cluster.AutoscaleLargest}");
+            $"{pool.Size} workers that announced themselves, {pool.CanBeAccepted.Count} more waiting, {pool.CanBeSwitchedOn.Count} switched off; kept between {pool.Cluster.AutoscaleSmallest} and {pool.Cluster.AutoscaleLargest}");
 
         return new AutoscalerReply<IReadOnlyList<AutoscalerGroup>>(AutoscalerReplyKind.Done, [group]);
     }
@@ -459,7 +463,9 @@ public class BareMetalAutoscaling(
     /// <summary>
     /// Make the group larger by this many machines. The ones that have waited longest are
     /// accepted first. Each is handed its configuration the next time it asks, exactly as
-    /// when a person accepts it, and only from the address it was seen at.
+    /// when a person accepts it, and only from the address it was seen at. When fewer wait
+    /// than were asked for, machines that are off are switched on for the rest: each is
+    /// accepted when it has started and announced itself.
     /// </summary>
     public async Task<AutoscalerReply<int>> GrowAsync(string? caller, string? groupId, int by, DateTime now, CancellationToken ct = default)
     {
@@ -480,9 +486,9 @@ public class BareMetalAutoscaling(
             return Refused($"{pool.Size} machines and {by} more would be above the {pool.Cluster.AutoscaleLargest} this cluster may have.");
         }
 
-        if (pool.CanBeAccepted.Count == 0)
+        if (pool.CanBeAccepted.Count == 0 && pool.CanBeSwitchedOn.Count == 0)
         {
-            return Refused("No machine is waiting to be taken in. The cluster grows when a machine that starts announces itself.");
+            return Refused("No machine is waiting to be taken in, and none is switched off that could be switched on. The cluster grows when a machine that starts announces itself.");
         }
 
         int accepted = 0;
@@ -502,16 +508,22 @@ public class BareMetalAutoscaling(
                 pool.Cluster.ClusterId, waiting.Address, outcome.Message);
         }
 
-        if (accepted == 0)
+        // Not enough waited. The rest are switched on, and are on their way from now on.
+
+        int switchedOn = accepted < by
+            ? await power.SwitchOnForGrowthAsync(pool.Cluster.TenantId, pool.Cluster.ClusterId, by - accepted, now, ct)
+            : 0;
+
+        if (accepted + switchedOn == 0)
         {
-            return Refused("None of the machines that wait could be accepted. The log says why for each.");
+            return Refused("None of the machines that wait could be accepted, and none could be switched on. The log says why for each.");
         }
 
         logger.LogInformation(
-            "The autoscaler of bare-metal cluster {ClusterId} asked for {Asked} more machines; {Accepted} that waited were accepted",
-            pool.Cluster.ClusterId, by, accepted);
+            "The autoscaler of bare-metal cluster {ClusterId} asked for {Asked} more machines; {Accepted} that waited were accepted and {SwitchedOn} were switched on",
+            pool.Cluster.ClusterId, by, accepted, switchedOn);
 
-        return new AutoscalerReply<int>(AutoscalerReplyKind.Done, accepted);
+        return new AutoscalerReply<int>(AutoscalerReplyKind.Done, accepted + switchedOn);
 
         static AutoscalerReply<int> Refused(string why) => new AutoscalerReply<int>(AutoscalerReplyKind.Refused, 0, why);
     }
@@ -568,19 +580,29 @@ public class BareMetalAutoscaling(
                 .SetProperty(w => w.AcceptedAt, (DateTime?)null)
                 .SetProperty(w => w.AcceptedFromAddress, (string?)null), ct);
 
-        logger.LogInformation(
-            "The autoscaler of bare-metal cluster {ClusterId} asked for {Named} machines to be taken out; {Marked} wait their turn and {TakenBack} had not come yet",
-            pool.Cluster.ClusterId, named.Count, marked, takenBack);
+        // A machine that was switched on and has not announced itself yet: it is switched
+        // off again.
 
-        return new AutoscalerReply<int>(AutoscalerReplyKind.Done, marked + takenBack);
+        List<Guid> comingOn = [.. pool.ComingOn.Where(p => named.Contains(PowerRules.ProviderIdOf(p))).Select(p => p.Id)];
+
+        int switchedOff = comingOn.Count == 0
+            ? 0
+            : await power.GiveUpOnAsync(pool.Cluster.TenantId, pool.Cluster.ClusterId, comingOn, now, ct);
+
+        logger.LogInformation(
+            "The autoscaler of bare-metal cluster {ClusterId} asked for {Named} machines to be taken out; {Marked} wait their turn, {TakenBack} had not come yet and {SwitchedOff} were switched off again",
+            pool.Cluster.ClusterId, named.Count, marked, takenBack, switchedOff);
+
+        return new AutoscalerReply<int>(AutoscalerReplyKind.Done, marked + takenBack + switchedOff);
 
         static AutoscalerReply<int> Refused(string why) => new AutoscalerReply<int>(AutoscalerReplyKind.Refused, 0, why);
     }
 
     /// <summary>
     /// The autoscaler asked for machines that did not come, and gives up on this many. Only
-    /// machines that were accepted and have not taken their configuration can be given up
-    /// on this way; the newest acceptance goes first. A machine that is here is never touched.
+    /// machines that were accepted and have not taken their configuration, and machines that
+    /// were switched on and have not announced themselves, can be given up on this way; the
+    /// one that was asked for last goes first. A machine that is here is never touched.
     /// </summary>
     public async Task<AutoscalerReply<int>> GiveUpOnAsync(string? caller, string? groupId, int howMany, DateTime now, CancellationToken ct = default)
     {
@@ -591,24 +613,43 @@ public class BareMetalAutoscaling(
             return new AutoscalerReply<int>(kind);
         }
 
-        if (howMany < 1 || howMany > pool.Accepted.Count)
+        int notHereYet = pool.Accepted.Count + pool.ComingOn.Count;
+
+        if (howMany < 1 || howMany > notHereYet)
         {
             return new AutoscalerReply<int>(
                 AutoscalerReplyKind.Refused, 0,
-                $"{pool.Accepted.Count} machines are accepted and have not come yet; that is how many can be given up on, and {howMany} was asked.");
+                $"{notHereYet} machines are on their way and have not come yet; that is how many can be given up on, and {howMany} was asked.");
         }
 
-        List<Guid> givenUp = [.. pool.Accepted.OrderByDescending(w => w.AcceptedAt).Take(howMany).Select(w => w.Id)];
+        // Both kinds in one line, the one that was asked for last at the front.
 
-        using FleetDbContext db = dbFactory.CreateDbContext();
+        List<(DateTime Since, Guid? Waiting, Guid? PowerSwitch)> line =
+        [
+            .. pool.Accepted.Select(w => (w.AcceptedAt!.Value, (Guid?)w.Id, (Guid?)null)),
+            .. pool.ComingOn.Select(p => (p.SwitchedOnForGrowthAt!.Value, (Guid?)null, (Guid?)p.Id)),
+        ];
 
-        int takenBack = await db.BareMetalWaitingMachines
-            .Where(w => givenUp.Contains(w.Id) && w.HandedOutAt == null)
-            .ExecuteUpdateAsync(set => set
-                .SetProperty(w => w.AcceptedAt, (DateTime?)null)
-                .SetProperty(w => w.AcceptedFromAddress, (string?)null), ct);
+        List<(DateTime Since, Guid? Waiting, Guid? PowerSwitch)> chosen = [.. line.OrderByDescending(l => l.Since).Take(howMany)];
+        List<Guid> givenUp = [.. chosen.Where(l => l.Waiting is not null).Select(l => l.Waiting!.Value)];
+        List<Guid> switchedOnInVain = [.. chosen.Where(l => l.PowerSwitch is not null).Select(l => l.PowerSwitch!.Value)];
 
-        return new AutoscalerReply<int>(AutoscalerReplyKind.Done, takenBack);
+        int takenBack;
+
+        using (FleetDbContext db = dbFactory.CreateDbContext())
+        {
+            takenBack = await db.BareMetalWaitingMachines
+                .Where(w => givenUp.Contains(w.Id) && w.HandedOutAt == null)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(w => w.AcceptedAt, (DateTime?)null)
+                    .SetProperty(w => w.AcceptedFromAddress, (string?)null), ct);
+        }
+
+        int switchedOff = switchedOnInVain.Count == 0
+            ? 0
+            : await power.GiveUpOnAsync(pool.Cluster.TenantId, pool.Cluster.ClusterId, switchedOnInVain, now, ct);
+
+        return new AutoscalerReply<int>(AutoscalerReplyKind.Done, takenBack + switchedOff);
     }
 
     // ──────── Afterwards ────────
@@ -617,7 +658,9 @@ public class BareMetalAutoscaling(
     /// Take out one machine the autoscaler asked to be rid of: the one that has waited
     /// longest. Its work is moved to other machines, it is wiped, and it starts anew and
     /// announces itself again. Nothing is done while the cluster is being changed in another
-    /// way; the machine keeps its place in the line and its turn comes on a later pass.
+    /// way; the machine keeps its place in the line and its turn comes on a later pass. A
+    /// machine whose management controller a person added is switched off after it has
+    /// started anew: that is noted here and done by a later pass.
     /// </summary>
     public async Task TakeOutNextAsync(Guid tenantId, Guid clusterId, DateTime now, CancellationToken ct = default)
     {
@@ -641,7 +684,13 @@ public class BareMetalAutoscaling(
         // Taking a worker out always ends with the machine off the list: wiped when it
         // answered, only forgotten when it did not. So there is no "it did not work" to handle.
 
+        System.Diagnostics.Stopwatch took = System.Diagnostics.Stopwatch.StartNew();
         BareMetalOutcome outcome = await talos.RemoveMachineAsync(tenantId, clusterId, next.Id, withoutSnapshot: false, ct);
+
+        // The time a wipe is given runs from when it was asked for, which is now, and not
+        // from when the machine's work began to be moved.
+
+        await power.MachineWasTakenOutAsync(cluster.Id, next.Id, now + took.Elapsed, ct);
 
         logger.LogInformation(
             "Took the machine at {Address} out of bare-metal cluster {ClusterId} because its autoscaler asked: {Outcome}",
@@ -652,14 +701,17 @@ public class BareMetalAutoscaling(
 
     /// <summary>
     /// One cluster's group as it stands: the machines the autoscaler is told about, the
-    /// machines that were accepted and have not come, and the machines that could be
-    /// accepted now.
+    /// machines that were accepted and have not come, the machines that could be accepted
+    /// now, the machines that were switched on and have not announced themselves, and the
+    /// machines that could be switched on.
     /// </summary>
     private sealed record Pool(
         BareMetalCluster Cluster,
         IReadOnlyList<AutoscalerMachine> Machines,
         IReadOnlyList<BareMetalWaitingMachine> Accepted,
-        IReadOnlyList<BareMetalWaitingMachine> CanBeAccepted)
+        IReadOnlyList<BareMetalWaitingMachine> CanBeAccepted,
+        IReadOnlyList<BareMetalPowerSwitch> ComingOn,
+        IReadOnlyList<BareMetalPowerSwitch> CanBeSwitchedOn)
     {
         /// <summary>How many machines the group is meant to have: all but the ones on their way out.</summary>
         public int Size => Machines.Count(m => m.State != AutoscalerMachineState.Leaving);
@@ -697,6 +749,7 @@ public class BareMetalAutoscaling(
             .AsNoTracking()
             .Include(b => b.Machines)
             .Include(b => b.WaitingMachines)
+            .Include(b => b.PowerSwitches)
             .FirstOrDefaultAsync(b => b.AutoscalerCertificateFingerprint == caller && b.Base == BareMetalBase.Talos, ct);
 
         if (cluster is null)
@@ -733,16 +786,26 @@ public class BareMetalAutoscaling(
 
         machines.AddRange(accepted.Select(w => new AutoscalerMachine(AutoscalingRules.ProviderIdOf(w.Id), AutoscalerMachineState.Coming)));
 
+        // The machines that were switched on for the autoscaler and have not announced
+        // themselves: on their way too, under a name of their own until they have one.
+
+        IReadOnlyList<BareMetalPowerSwitch> comingOn = PowerRules.ComingOn(cluster);
+
+        machines.AddRange(comingOn.Select(p => new AutoscalerMachine(PowerRules.ProviderIdOf(p), AutoscalerMachineState.Coming)));
+
         // The machines that could be accepted this minute: nobody has accepted them, they
         // asked a moment ago, and their address is not a machine of the cluster already.
+        // One that EntKube is switching on or off just now is not among them: it is counted
+        // above, or it is about to be off.
 
         List<BareMetalWaitingMachine> canBeAccepted = [.. cluster.WaitingMachines
             .Where(w => w.HandedOutAt is null
                 && !accepted.Contains(w)
                 && now - w.LastAskedAt <= EnrolmentRules.StillThereWithin
-                && cluster.Machines.All(m => m.Address != w.Address))
+                && cluster.Machines.All(m => m.Address != w.Address)
+                && !PowerRules.IsBeingSwitched(cluster, w))
             .OrderBy(w => w.FirstAskedAt)];
 
-        return new Pool(cluster, machines, accepted, canBeAccepted);
+        return new Pool(cluster, machines, accepted, canBeAccepted, comingOn, PowerRules.CanBeSwitchedOn(cluster));
     }
 }

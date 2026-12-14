@@ -184,7 +184,7 @@ public partial class TalosClusterServiceTests
     }
 
     private BareMetalAutoscaling Autoscaling() =>
-        new BareMetalAutoscaling(testDb.Factory, Enrolment(), Build(), autoscalerSettings, NullLogger<BareMetalAutoscaling>.Instance);
+        new BareMetalAutoscaling(testDb.Factory, Enrolment(), Build(), Power(), autoscalerSettings, NullLogger<BareMetalAutoscaling>.Instance);
 
     /// <summary>A cluster that takes machines that announce themselves and scales by itself; returns what its autoscaler is known by.</summary>
     private async Task<(Guid ClusterId, string Key, string Caller)> AScalingCluster(int smallest = 0, int largest = 5)
@@ -603,7 +603,7 @@ public partial class TalosClusterServiceTests
         AutoscalerGroup cappedAtTwo = (await Autoscaling().GroupsAsync(caller, EnrolDay)).Value!.Single();
 
         // Assert
-        threeReachable.Should().Be(new AutoscalerGroup(Group, 1, 3, "1 workers that announced themselves, 2 more waiting; kept between 1 and 5"));
+        threeReachable.Should().Be(new AutoscalerGroup(Group, 1, 3, "1 workers that announced themselves, 2 more waiting, 0 switched off; kept between 1 and 5"));
         (cappedAtTwo.Smallest, cappedAtTwo.Largest).Should().Be((1, 2));
     }
 
@@ -812,7 +812,7 @@ public partial class TalosClusterServiceTests
 
         // Assert
         grown.Kind.Should().Be(AutoscalerReplyKind.Refused);
-        grown.Message.Should().StartWith("No machine is waiting to be taken in.");
+        grown.Message.Should().Be("No machine is waiting to be taken in, and none is switched off that could be switched on. The cluster grows when a machine that starts announces itself.");
     }
 
     [Fact]
@@ -1005,7 +1005,7 @@ public partial class TalosClusterServiceTests
 
         // Assert
         tooMany.Kind.Should().Be(AutoscalerReplyKind.Refused);
-        tooMany.Message.Should().Be("2 machines are accepted and have not come yet; that is how many can be given up on, and 3 was asked.");
+        tooMany.Message.Should().Be("2 machines are on their way and have not come yet; that is how many can be given up on, and 3 was asked.");
         none.Kind.Should().Be(AutoscalerReplyKind.Refused);
         one.Value.Should().Be(1);
 
@@ -1026,7 +1026,7 @@ public partial class TalosClusterServiceTests
         await Autoscaling().TakeOutAsync(caller, Group, [worker], EnrolDay);
 
         // Act
-        await new TalosEnrolmentFollowUp(testDb.Factory, Enrolment(), Autoscaling(), NullLogger<TalosEnrolmentFollowUp>.Instance).RunOnceAsync(EnrolDay.AddMinutes(1));
+        await Pass().RunOnceAsync(EnrolDay.AddMinutes(1));
 
         // Assert
         machines.Asked.Where(a => a.Contains("reset")).Should().ContainSingle().Which.Should().Contain(AddressOf(1));

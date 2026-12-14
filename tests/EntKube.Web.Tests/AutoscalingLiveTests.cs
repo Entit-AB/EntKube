@@ -145,7 +145,8 @@ public sealed class AutoscalingLiveTests(ITestOutputHelper output) : IDisposable
         //    autoscaler will reach it at, and a way in from the relay's socket.
 
         AutoscalerSettings settings = AListenersSettings();
-        BareMetalAutoscaling autoscaling = new BareMetalAutoscaling(testDb.Factory, enrolment, talos, settings, NullLogger<BareMetalAutoscaling>.Instance);
+        BareMetalPower power = new BareMetalPower(testDb.Factory, testDb.CreateVaultService(), enrolment, RedfishHttp.SendAsync, NullLogger<BareMetalPower>.Instance);
+        BareMetalAutoscaling autoscaling = new BareMetalAutoscaling(testDb.Factory, enrolment, talos, power, settings, NullLogger<BareMetalAutoscaling>.Instance);
 
         ServiceCollection services = new ServiceCollection();
         services.AddScoped(_ => autoscaling);
@@ -166,7 +167,7 @@ public sealed class AutoscalingLiveTests(ITestOutputHelper output) : IDisposable
 
         // ── The background pass, every fifteen seconds like the host's.
 
-        TalosEnrolmentFollowUp pass = new TalosEnrolmentFollowUp(testDb.Factory, enrolment, autoscaling, NullLogger<TalosEnrolmentFollowUp>.Instance);
+        TalosEnrolmentFollowUp pass = new TalosEnrolmentFollowUp(testDb.Factory, enrolment, autoscaling, power, NullLogger<TalosEnrolmentFollowUp>.Instance);
 
         _ = Task.Run(async () =>
         {

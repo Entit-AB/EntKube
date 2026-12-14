@@ -33,7 +33,7 @@ public class BackupBundle
     /// literal here and a second literal in the import's guard, which is how a bundle
     /// this very code wrote came to be rejected by it.</para>
     /// </summary>
-    public const int CurrentVersion = 25;
+    public const int CurrentVersion = 26;
 
     public int Version { get; set; } = CurrentVersion;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -207,6 +207,10 @@ public class BackupBundle
     // Machines that announced themselves at boot and wait to be accepted. A machine that was
     // handed its configuration just before the backup is followed up through its row here.
     public List<BareMetalWaitingMachine> BareMetalWaitingMachines { get; set; } = [];
+
+    // The management controllers machines are switched on and off through. Their passwords
+    // are in the vault, which is backed up by itself.
+    public List<BareMetalPowerSwitch> BareMetalPowerSwitches { get; set; } = [];
     public List<IdentityBinding> IdentityBindings { get; set; } = [];
 
     // Cluster blueprints (ordered recipes + variables)
