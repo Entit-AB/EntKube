@@ -1318,6 +1318,16 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int>("AutoscaleLargest")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("AutoscaleSmallest")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AutoscalerCertificateFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("Base")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -1437,6 +1447,8 @@ namespace EntKube.Web.Data.Migrations.Postgres
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AutoscalerCertificateFingerprint");
+
                     b.HasIndex("ClusterId")
                         .IsUnique();
 
@@ -1496,6 +1508,13 @@ namespace EntKube.Web.Data.Migrations.Postgres
 
                     b.Property<int?>("OsSecurityPatchesWaiting")
                         .HasColumnType("integer");
+
+                    b.Property<string>("ProviderId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime?>("RemovalQueuedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("RestartQueuedAt")
                         .HasColumnType("timestamp with time zone");

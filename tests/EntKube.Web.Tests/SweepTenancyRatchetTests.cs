@@ -106,6 +106,11 @@ public class SweepTenancyRatchetTests
     /// <summary>Sweeps with no tenant-scoped work to do, and why.</summary>
     private static readonly Dictionary<string, string> NoTenantScopedWork = new(StringComparer.Ordinal)
     {
+        ["AutoscalerListener"] =
+            "not a sweep: it opens a port and answers calls. Every call is made with a certificate "
+            + "that belongs to exactly one cluster, and BareMetalAutoscaling looks only at that "
+            + "cluster's rows, so the caller's cluster (and with it the tenant) is an input to every "
+            + "answer. It goes through no list of tenants on its own",
         ["FeedbackRetentionService"] =
             "deletes by age alone: it names no tenant, decides nothing about one and reaches no "
             + "cluster, the same shape as UptimeTrackingService's retention prune. Scoping it would "

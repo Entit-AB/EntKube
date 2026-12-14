@@ -396,8 +396,13 @@ public class TalosEnrolment(
             // configuration is made from: the Talos service looks the cluster up again under
             // that tenant before it reads anything from the vault.
 
-            string configuration = await talos.WorkerConfigurationAsync(cluster.TenantId, cluster.ClusterId, ct);
-            Guid machineId = await records.RememberMachineAsync(cluster.Id, address, BareMetalMachineRole.Worker, fingerprint: null, ct);
+            // The machine's node is to carry a name the cluster's autoscaler can tell it by,
+            // whether or not the cluster scales by itself today: a node's name of that kind
+            // is written once, when the node registers.
+
+            string providerId = AutoscalingRules.ProviderIdOf(waiting.Id);
+            string configuration = await talos.WorkerConfigurationAsync(cluster.TenantId, cluster.ClusterId, providerId, ct);
+            Guid machineId = await records.RememberMachineAsync(cluster.Id, address, BareMetalMachineRole.Worker, fingerprint: null, ct, providerId);
 
             await db.BareMetalWaitingMachines
                 .Where(w => w.Id == waiting.Id)
@@ -438,7 +443,10 @@ public class TalosEnrolment(
 
         try
         {
-            string configuration = await talos.WorkerConfigurationAsync(cluster.TenantId, cluster.ClusterId, ct);
+            // The same name for the node as in the first copy, so that the autoscaler
+            // recognises the machine whichever copy it installed.
+
+            string configuration = await talos.WorkerConfigurationAsync(cluster.TenantId, cluster.ClusterId, AutoscalingRules.ProviderIdOf(waiting.Id), ct);
 
             logger.LogInformation(
                 "Handed the worker configuration of bare-metal cluster {ClusterId} to the machine at {Address} once more: it asked again right after the first copy",

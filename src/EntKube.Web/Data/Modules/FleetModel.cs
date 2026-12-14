@@ -132,6 +132,8 @@ internal static class FleetModel
             entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
             entity.Property(b => b.EnrolmentKeyFingerprint).HasMaxLength(64);
             entity.HasIndex(b => b.EnrolmentKeyFingerprint);
+            entity.Property(b => b.AutoscalerCertificateFingerprint).HasMaxLength(64);
+            entity.HasIndex(b => b.AutoscalerCertificateFingerprint);
 
             entity.HasOne(b => b.Cluster)
                 .WithMany()
@@ -186,6 +188,7 @@ internal static class FleetModel
             entity.Property(m => m.State).HasConversion<string>().HasMaxLength(20);
             entity.Property(m => m.NodeName).HasMaxLength(253);
             entity.Property(m => m.Fingerprint).HasMaxLength(100);
+            entity.Property(m => m.ProviderId).HasMaxLength(100);
             entity.Property(m => m.LastError).HasMaxLength(2000);
 
             entity.HasOne(m => m.BareMetalCluster)

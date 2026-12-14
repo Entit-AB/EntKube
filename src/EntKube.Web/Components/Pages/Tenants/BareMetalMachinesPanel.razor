@@ -5,6 +5,7 @@
 @inject BareMetalEssentialsInstaller Essentials
 @inject KubernetesUpgrade KubernetesUpgrades
 @inject TalosEnrolment Enrolment
+@inject BareMetalAutoscaling Autoscaling
 @inject NavigationManager Navigation
 @inject StorageService Storage
 @inject ToastService Toasts
@@ -771,6 +772,81 @@
                 </div>
             }
 
+            @* A cluster that grows and shrinks by itself, out of the machines on the list above. *@
+            @if (cluster.Base == BareMetalBase.Talos && CanManage)
+            {
+                <div class="border rounded p-3 mt-3">
+                    <div class="d-flex align-items-center mb-1">
+                        <div class="fw-semibold me-auto">Growing and shrinking by itself</div>
+                        @if (cluster.AutoscalerCertificateFingerprint is not null)
+                        {
+                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="CloseAutoscaling">Stop scaling by itself</button>
+                        }
+                    </div>
+                    <div class="small text-muted mb-2">
+                        The Kubernetes cluster autoscaler, installed in the cluster, decides when: it asks for a machine when pods
+                        have nowhere to run, and gives one back when it has stood nearly idle for ten minutes. EntKube gives it
+                        what it asks for out of the machines that announce themselves, above. A machine that is taken out is
+                        wiped, starts anew and waits on the list again. Machines you added by their address are never taken out
+                        this way.
+                    </div>
+
+                    @if (cluster.AutoscalerCertificateFingerprint is null)
+                    {
+                        <div class="alert alert-warning small mb-2">
+                            While this is on, a machine that announces itself with this cluster's key is accepted without anybody
+                            looking at it, whenever the autoscaler asks for one more. Whoever holds the key and can start a machine
+                            on the network the list shows can then get a worker into the cluster.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="small mb-2">
+                            On: kept between <strong>@cluster.AutoscaleSmallest</strong> and <strong>@cluster.AutoscaleLargest</strong>
+                            workers that announced themselves.
+                            @if (cluster.Machines.Any(m => m.RemovalQueuedAt is not null))
+                            {
+                                <span class="text-warning-emphasis">
+                                    The autoscaler asked for @cluster.Machines.Count(m => m.RemovalQueuedAt is not null) to be taken out; they go one at a time.
+                                </span>
+                            }
+                        </div>
+                    }
+
+                    <div class="d-flex align-items-end gap-2 flex-wrap">
+                        <div>
+                            <label class="form-label small mb-0">At least</label>
+                            <input type="number" min="0" max="@AutoscalingRules.MostMachines" class="form-control form-control-sm" style="width: 6rem" @bind="autoscaleSmallest" />
+                        </div>
+                        <div>
+                            <label class="form-label small mb-0">At most</label>
+                            <input type="number" min="1" max="@AutoscalingRules.MostMachines" class="form-control form-control-sm" style="width: 6rem" @bind="autoscaleLargest" />
+                        </div>
+                        @if (cluster.AutoscalerCertificateFingerprint is null)
+                        {
+                            <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="SetAutoscaling">Let the cluster scale by itself</button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="SetAutoscalingRange">Change the range</button>
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="SetAutoscaling">Make a new certificate</button>
+                        }
+                    </div>
+
+                    @if (autoscalerInstructions is not null)
+                    {
+                        <div class="alert alert-warning small mt-2 mb-0">
+                            <div class="mb-1">
+                                Install this in the cluster. It is shown this once, and it holds the key of the certificate the
+                                autoscaler calls EntKube with: whoever has it can ask for machines to be taken in and taken out
+                                of this cluster, and of no other.
+                            </div>
+                            <pre class="user-select-all small mb-0" style="max-height: 20rem; overflow: auto">@autoscalerInstructions</pre>
+                        </div>
+                    }
+                </div>
+            }
+
             @* What was chosen when the cluster was created, and where that stands. EntKube installs
                it by itself, once, when a machine that runs workloads has joined. *@
             @if (cluster.HasEssentialsPlanned)
@@ -976,6 +1052,14 @@
             recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
             lastSnapshot = recentSnapshots.FirstOrDefault();
             waitingMachines = await Enrolment.ListAsync(TenantId, ClusterId);
+
+            // The range shown is the cluster's own when it scales by itself.
+
+            if (cluster.AutoscalerCertificateFingerprint is not null)
+            {
+                autoscaleSmallest = cluster.AutoscaleSmallest;
+                autoscaleLargest = cluster.AutoscaleLargest;
+            }
 
             // The form below starts from what was chosen with the cluster, so running it by
             // hand repeats that choice unless the operator changes it.
@@ -1528,6 +1612,84 @@
             EnrolmentOpened opened = await Enrolment.OpenAsync(TenantId, ClusterId);
             enrolmentLine = opened.Key is null ? null : EnrolmentRules.KernelArgument(Navigation.BaseUri, opened.Key);
             await ShowAsync(opened.Outcome, lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // What turning autoscaling on gave back to install in the cluster. It holds a key, is
+    // shown once and is gone when the panel is.
+    private string? autoscalerInstructions;
+
+    // The range as typed. Filled from the cluster the first time it is shown.
+    private int autoscaleSmallest;
+    private int autoscaleLargest = 3;
+
+    /// <summary>
+    /// Let the cluster grow and shrink by itself between the two numbers typed, or make a
+    /// new certificate for its autoscaler when it already does. Either way a certificate is
+    /// made and what to install in the cluster is shown once.
+    /// </summary>
+    private async Task SetAutoscaling()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Making a certificate for the cluster's autoscaler.";
+
+        try
+        {
+            AutoscalingTurnedOn on = await Autoscaling.TurnOnAsync(TenantId, ClusterId, autoscaleSmallest, autoscaleLargest, DateTime.UtcNow);
+            autoscalerInstructions = on.Instructions;
+            await ShowAsync(on.Outcome, lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Change the two numbers the cluster is kept between. The autoscaler's certificate stays.</summary>
+    private async Task SetAutoscalingRange()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Changing the range the cluster is kept within.";
+
+        try
+        {
+            await ShowAsync(await Autoscaling.SetRangeAsync(TenantId, ClusterId, autoscaleSmallest, autoscaleLargest), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Stop the cluster from growing and shrinking by itself. Its autoscaler's certificate stops working.</summary>
+    private async Task CloseAutoscaling()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Stopping the cluster from scaling by itself.";
+
+        try
+        {
+            autoscalerInstructions = null;
+            await ShowAsync(await Autoscaling.TurnOffAsync(TenantId, ClusterId), lookAtEtcd: false);
         }
         finally
         {

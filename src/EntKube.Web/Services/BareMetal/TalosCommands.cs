@@ -91,13 +91,26 @@ public static class TalosCommands
     }
 
     /// <summary>
+    /// What makes a worker's kubelet write this name on its node when it registers. The
+    /// cluster's autoscaler tells machines apart by it.
+    ///
+    /// It is a patch to the kubelet's own document. Talos 1.14 writes the kubelet's settings
+    /// there, and a machine refuses a configuration that also has them in the older place
+    /// (<c>.machine.kubelet</c>): "kubelet config is already set in v1alpha1 config". talosctl
+    /// itself accepts both, so only a machine shows the difference.
+    /// </summary>
+    public static string ProviderIdPatch(string providerId) =>
+        """{"apiVersion":"v1alpha1","kind":"KubeletConfig","extraArgs":{"provider-id":"PROVIDER-ID"}}""".Replace("PROVIDER-ID", providerId);
+
+    /// <summary>
     /// Turn a cluster's secrets into the configuration for its control planes and workers,
     /// plus the credentials EntKube itself uses to talk to the machines afterwards.
     /// </summary>
     public static IReadOnlyList<string> GenerateConfig(
         string clusterName, string endpoint, string secretsFile, string outputDirectory,
         string? kubernetesVersion, string? installDisk, IReadOnlyList<string> registryMirrors,
-        string? installImage = null, bool workloadsOnControlPlanes = false, bool replicatedVolumes = false)
+        string? installImage = null, bool workloadsOnControlPlanes = false, bool replicatedVolumes = false,
+        string? workerPatch = null)
     {
         List<string> arguments =
         [
@@ -149,6 +162,14 @@ public static class TalosCommands
         if (replicatedVolumes)
         {
             arguments.AddRange(["--config-patch", ReplicatedVolumesPatch]);
+        }
+
+        // Something only this one worker's configuration is to say, such as the name its node
+        // carries towards the autoscaler.
+
+        if (!string.IsNullOrWhiteSpace(workerPatch))
+        {
+            arguments.AddRange(["--config-patch-worker", workerPatch]);
         }
 
         // Each mirror sends pulls for one public registry through another address,

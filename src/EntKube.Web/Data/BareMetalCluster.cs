@@ -234,6 +234,19 @@ public class BareMetalCluster
 
     public ICollection<BareMetalWaitingMachine> WaitingMachines { get; set; } = [];
 
+    /// <summary>
+    /// The fingerprint of the certificate the cluster's autoscaler shows when it calls
+    /// EntKube, or nothing when the cluster does not grow and shrink by itself. The
+    /// certificate's key is shown once, when it is made, and is not kept.
+    /// </summary>
+    public string? AutoscalerCertificateFingerprint { get; set; }
+
+    /// <summary>The fewest workers that announced themselves the autoscaler must leave in the cluster.</summary>
+    public int AutoscaleSmallest { get; set; }
+
+    /// <summary>The most workers that announced themselves the autoscaler may bring the cluster to.</summary>
+    public int AutoscaleLargest { get; set; }
+
     /// <summary>A marker older than this was left by a run that died; a new change may take over.</summary>
     public static readonly TimeSpan AbandonedAfter = TimeSpan.FromMinutes(30);
 
@@ -350,6 +363,20 @@ public class BareMetalMachine
     /// every machine when no such restart is running.
     /// </summary>
     public DateTime? RestartQueuedAt { get; set; }
+
+    /// <summary>
+    /// The name this machine's node carries towards the cluster's autoscaler, for a worker
+    /// that came in by announcing itself. Nothing for a machine that was added by its
+    /// address: the autoscaler is never told about those, so it cannot take them away.
+    /// </summary>
+    public string? ProviderId { get; set; }
+
+    /// <summary>
+    /// Set when the cluster's autoscaler asked for this machine to be taken out, to when it
+    /// asked. The machine is removed by the background task, because wiping a machine takes
+    /// minutes and the autoscaler waits five seconds for its answer.
+    /// </summary>
+    public DateTime? RemovalQueuedAt { get; set; }
 
     public BareMetalCluster BareMetalCluster { get; set; } = null!;
 }
