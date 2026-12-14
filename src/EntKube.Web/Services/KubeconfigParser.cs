@@ -1,3 +1,5 @@
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using YamlDotNet.RepresentationModel;
 
 namespace EntKube.Web.Services;
@@ -5,14 +7,17 @@ namespace EntKube.Web.Services;
 /// <summary>
 /// Represents a single context parsed from a kubeconfig file.
 /// A context ties together a cluster (server URL) and user (credentials).
+/// When the user signs in with a client certificate embedded in the file, we also know the
+/// moment that certificate stops working; for any other kind of credential it is left empty.
 /// </summary>
-public record KubeconfigContext(string Name, string ClusterServer, bool IsCurrent);
+public record KubeconfigContext(string Name, string ClusterServer, bool IsCurrent, DateTime? CredentialExpiresAt = null);
 
 /// <summary>
 /// The result of choosing a context in the kubeconfig picker: the raw kubeconfig YAML
-/// plus the selected context name and its cluster server URL.
+/// plus the selected context name, its cluster server URL and, when the context's credential
+/// is a client certificate, the moment that certificate expires.
 /// </summary>
-public record KubeconfigSelection(string Yaml, string ContextName, string ServerUrl);
+public record KubeconfigSelection(string Yaml, string ContextName, string ServerUrl, DateTime? CredentialExpiresAt = null);
 
 /// <summary>
 /// Parses kubeconfig YAML to extract available contexts and their associated
@@ -53,6 +58,10 @@ public static class KubeconfigParser
             {
                 return [];
             }
+
+            // Each user may sign in with a client certificate, and a certificate has an end date.
+            // We note it per user so each context can say when its credential stops working.
+            Dictionary<string, DateTime> credentialExpiries = BuildCredentialExpiryMap(root);
 
             // Determine which context is marked as current.
             string currentContext = GetScalarValue(root, "current-context") ?? "";
@@ -96,8 +105,18 @@ public static class KubeconfigParser
                     continue;
                 }
 
+                // The context also names the user it signs in as. If that user's certificate
+                // told us when it ends, the context carries that date along.
+                string? userRef = GetScalarValue(contextBody, "user");
+                DateTime? credentialExpiresAt = null;
+
+                if (userRef is not null && credentialExpiries.TryGetValue(userRef, out DateTime expiresAt))
+                {
+                    credentialExpiresAt = expiresAt;
+                }
+
                 bool isCurrent = string.Equals(name, currentContext, StringComparison.Ordinal);
-                results.Add(new KubeconfigContext(name, serverUrl, isCurrent));
+                results.Add(new KubeconfigContext(name, serverUrl, isCurrent, credentialExpiresAt));
             }
 
             return results;
@@ -148,6 +167,77 @@ public static class KubeconfigParser
         }
 
         return map;
+    }
+
+    /// <summary>
+    /// Builds a dictionary mapping user name to the moment its embedded client certificate
+    /// expires, from the "users" array in the kubeconfig root. Users that sign in some other
+    /// way (a token, an exec plugin, a certificate kept in a separate file) are simply absent.
+    /// </summary>
+    private static Dictionary<string, DateTime> BuildCredentialExpiryMap(YamlMappingNode root)
+    {
+        Dictionary<string, DateTime> map = new(StringComparer.Ordinal);
+
+        YamlSequenceNode? usersNode = GetSequenceNode(root, "users");
+
+        if (usersNode is null)
+        {
+            return map;
+        }
+
+        foreach (YamlNode node in usersNode)
+        {
+            if (node is not YamlMappingNode userEntry)
+            {
+                continue;
+            }
+
+            string? name = GetScalarValue(userEntry, "name");
+            YamlMappingNode? userBody = GetMappingNode(userEntry, "user");
+
+            if (name is null || userBody is null)
+            {
+                continue;
+            }
+
+            DateTime? expiresAt = ReadCertificateExpiry(GetScalarValue(userBody, "client-certificate-data"));
+
+            if (expiresAt is not null)
+            {
+                map[name] = expiresAt.Value;
+            }
+        }
+
+        return map;
+    }
+
+    /// <summary>
+    /// A kubeconfig embeds a client certificate as base64 of its PEM text. We open it only to
+    /// read its end date. A certificate we cannot read costs us that date and nothing else.
+    /// </summary>
+    private static DateTime? ReadCertificateExpiry(string? certificateData)
+    {
+        if (string.IsNullOrWhiteSpace(certificateData))
+        {
+            return null;
+        }
+
+        try
+        {
+            byte[] decoded = Convert.FromBase64String(certificateData.Trim());
+            string text = Encoding.ASCII.GetString(decoded);
+
+            // Almost always PEM; a few tools embed the raw binary certificate instead.
+            using X509Certificate2 certificate = text.Contains("-----BEGIN", StringComparison.Ordinal)
+                ? X509Certificate2.CreateFromPem(text)
+                : X509CertificateLoader.LoadCertificate(decoded);
+
+            return certificate.NotAfter.ToUniversalTime();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // --- YAML navigation helpers ---

@@ -21,6 +21,7 @@ public class PlatformWriteGuardTests
         "Tenants/EnvironmentTab.razor",
         "Tenants/EnvironmentUnregisterConfirm.razor",
         "Tenants/ClustersTab.razor",
+        "Tenants/RegisterExistingCluster.razor",
         "Tenants/NewClusterWizard.razor",
         "Tenants/CloudConnectionsPanel.razor",
         "Tenants/VaultTab.razor",
@@ -51,13 +52,13 @@ public class PlatformWriteGuardTests
         // ── Bringing a cluster into being, from whichever page offers it ──
         // Registering a cluster (and storing its admin kubeconfig in the vault) or provisioning a new
         // one on OpenStack creates a top-level cluster, so it takes Clusters at its top level — the
-        // same answer on the environment page, the clusters list, the new-cluster wizard and a
+        // same answer on the environment page, the one form the clusters list and the new-cluster wizard
+        // share for registering, the wizard's own provisioning and a
         // blueprint. A blueprint's provisioning settings are saved first, which is the blueprint's
         // own Edit as well.
         new("Tenants/EnvironmentTab.razor", "CreateCluster", TenantFeature.Clusters, AccessLevel.Manage),
-        new("Tenants/ClustersTab.razor", "RegisterCluster", TenantFeature.Clusters, AccessLevel.Manage),
+        new("Tenants/RegisterExistingCluster.razor", "RegisterAsync", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/NewClusterWizard.razor", "Launch", TenantFeature.Clusters, AccessLevel.Manage),
-        new("Tenants/NewClusterWizard.razor", "RegisterExistingClusterAsync", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/NewClusterWizard.razor", "BuildOnOwnMachinesAsync", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/BlueprintsTab.razor", "ProvisionAndBootstrap", TenantFeature.Clusters, AccessLevel.Manage),
         new("Tenants/BlueprintsTab.razor", "ProvisionAndBootstrap", TenantFeature.Lifecycle, AccessLevel.Edit),
