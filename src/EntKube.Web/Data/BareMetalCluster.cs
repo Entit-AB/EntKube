@@ -225,6 +225,15 @@ public class BareMetalCluster
 
     public ICollection<EtcdSnapshot> Snapshots { get; set; } = [];
 
+    /// <summary>
+    /// The fingerprint of the key that machines show when they announce themselves at boot,
+    /// or nothing when the cluster takes no machines that way. The key itself is shown once,
+    /// when it is made, and is not kept: what is stored here cannot be used to enrol a machine.
+    /// </summary>
+    public string? EnrolmentKeyFingerprint { get; set; }
+
+    public ICollection<BareMetalWaitingMachine> WaitingMachines { get; set; } = [];
+
     /// <summary>A marker older than this was left by a run that died; a new change may take over.</summary>
     public static readonly TimeSpan AbandonedAfter = TimeSpan.FromMinutes(30);
 
@@ -341,6 +350,49 @@ public class BareMetalMachine
     /// every machine when no such restart is running.
     /// </summary>
     public DateTime? RestartQueuedAt { get; set; }
+
+    public BareMetalCluster BareMetalCluster { get; set; } = null!;
+}
+
+/// <summary>
+/// A machine that started from an image with EntKube's address in it and has announced
+/// itself, and that is not part of the cluster yet. It asks again about once a minute. It is
+/// given nothing until a person accepts it; then it is handed the worker configuration the
+/// next time it asks, once.
+/// </summary>
+public class BareMetalWaitingMachine
+{
+    public Guid Id { get; set; }
+
+    public Guid BareMetalClusterId { get; set; }
+
+    /// <summary>What tells this machine from the others: its UUID, or its network card when the UUID says nothing.</summary>
+    public required string Identity { get; set; }
+
+    /// <summary>What the machine said about itself. None of it is proof; it is what a person compares with the label on the machine.</summary>
+    public string? Uuid { get; set; }
+
+    public string? Serial { get; set; }
+
+    public string? Mac { get; set; }
+
+    /// <summary>The address it last asked from. That is the address EntKube will reach it on.</summary>
+    public required string Address { get; set; }
+
+    public DateTime FirstAskedAt { get; set; }
+
+    public DateTime LastAskedAt { get; set; }
+
+    /// <summary>When a person accepted it, and the address it had been seen at then. Only an ask from that address is answered with the configuration.</summary>
+    public DateTime? AcceptedAt { get; set; }
+
+    public string? AcceptedFromAddress { get; set; }
+
+    /// <summary>When it was handed its configuration. That happens once.</summary>
+    public DateTime? HandedOutAt { get; set; }
+
+    /// <summary>The machine it became in the cluster, from the hand-out on.</summary>
+    public Guid? MachineId { get; set; }
 
     public BareMetalCluster BareMetalCluster { get; set; } = null!;
 }

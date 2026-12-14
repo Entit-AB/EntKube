@@ -3507,6 +3507,12 @@ public partial class TalosClusterServiceTests : IDisposable
 
         public void Running(string address) => stage[address] = "running";
 
+        /// <summary>A machine that answers with the cluster's credentials and says it is still starting.</summary>
+        public void StillStarting(string address) => stage[address] = "booting";
+
+        /// <summary>When set, talosctl cannot produce the cluster's configuration.</summary>
+        public bool CannotGenerate { get; set; }
+
         public void NeverComesUp(string address) => silentAfterApply.Add(address);
 
         public void Dies(string address) => dead.Add(address);
@@ -3529,6 +3535,11 @@ public partial class TalosClusterServiceTests : IDisposable
 
             if (arguments.Contains("config") && arguments.Contains("gen"))
             {
+                if (CannotGenerate)
+                {
+                    return new TalosCommandResult(1, "", "failed to load secrets bundle");
+                }
+
                 string directory = After("--output");
                 await File.WriteAllTextAsync(Path.Combine(directory, "controlplane.yaml"), ControlPlaneConfig, ct);
                 await File.WriteAllTextAsync(Path.Combine(directory, "worker.yaml"), WorkerConfig, ct);

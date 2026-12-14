@@ -47,6 +47,7 @@ public static partial class ModuleMap
         [typeof(BareMetalCluster)] = Module.Fleet,
         [typeof(BareMetalMachine)] = Module.Fleet,
         [typeof(EtcdSnapshot)] = Module.Fleet,
+        [typeof(BareMetalWaitingMachine)] = Module.Fleet,
         [typeof(OpenStackConnection)] = Module.Fleet,
         [typeof(EgressAgent)] = Module.Fleet,
         [typeof(MaintenanceWindow)] = Module.Fleet,

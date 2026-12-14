@@ -33,7 +33,7 @@ public class BackupBundle
     /// literal here and a second literal in the import's guard, which is how a bundle
     /// this very code wrote came to be rejected by it.</para>
     /// </summary>
-    public const int CurrentVersion = 24;
+    public const int CurrentVersion = 25;
 
     public int Version { get; set; } = CurrentVersion;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -203,6 +203,10 @@ public class BackupBundle
     // Where each stored etcd snapshot is. The snapshots themselves stay on their storage link;
     // without these rows a restored server would not know they exist.
     public List<EtcdSnapshot> EtcdSnapshots { get; set; } = [];
+
+    // Machines that announced themselves at boot and wait to be accepted. A machine that was
+    // handed its configuration just before the backup is followed up through its row here.
+    public List<BareMetalWaitingMachine> BareMetalWaitingMachines { get; set; } = [];
     public List<IdentityBinding> IdentityBindings { get; set; } = [];
 
     // Cluster blueprints (ordered recipes + variables)

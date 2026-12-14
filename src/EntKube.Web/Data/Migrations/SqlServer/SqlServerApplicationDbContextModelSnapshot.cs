@@ -1348,6 +1348,10 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<string>("EnrolmentKeyFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<DateTime?>("EssentialsStartedAt")
                         .HasColumnType("datetime2");
 
@@ -1437,6 +1441,8 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.HasIndex("ClusterId")
                         .IsUnique();
 
+                    b.HasIndex("EnrolmentKeyFingerprint");
+
                     b.HasIndex("TenantId");
 
                     b.ToTable("BareMetalClusters", (string)null);
@@ -1511,6 +1517,64 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .IsUnique();
 
                     b.ToTable("BareMetalMachines", (string)null);
+                });
+
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("AcceptedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("AcceptedFromAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("BareMetalClusterId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("FirstAskedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("HandedOutAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Identity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("LastAskedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Mac")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid?>("MachineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Serial")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Uuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BareMetalClusterId", "Identity")
+                        .IsUnique();
+
+                    b.ToTable("BareMetalWaitingMachines", (string)null);
                 });
 
             modelBuilder.Entity("EntKube.Web.Data.BlueprintRollout", b =>
@@ -11200,6 +11264,17 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Navigation("BareMetalCluster");
                 });
 
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
+                {
+                    b.HasOne("EntKube.Web.Data.BareMetalCluster", "BareMetalCluster")
+                        .WithMany("WaitingMachines")
+                        .HasForeignKey("BareMetalClusterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("BareMetalCluster");
+                });
+
             modelBuilder.Entity("EntKube.Web.Data.BlueprintRollout", b =>
                 {
                     b.HasOne("EntKube.Web.Data.ClusterBlueprint", "Blueprint")
@@ -14017,6 +14092,8 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                     b.Navigation("Machines");
 
                     b.Navigation("Snapshots");
+
+                    b.Navigation("WaitingMachines");
                 });
 
             modelBuilder.Entity("EntKube.Web.Data.BlueprintRollout", b =>

@@ -313,11 +313,24 @@ public class RollingRestartHost(IServiceScopeFactory scopeFactory, ILogger<Rolli
                     using IServiceScope scope = scopeFactory.CreateScope();
                     using IDisposable unattended = scope.DeclareUnattended("bare-metal-rolling-restart");
 
-                    await scope.ServiceProvider.GetRequiredService<RollingRestart>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
+                    try
+                    {
+                        await scope.ServiceProvider.GetRequiredService<RollingRestart>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogError(ex, "The restart of all machines could not run");
+                    }
+
+                    // The same fifteen seconds: the machines that announced themselves at boot
+                    // and were handed their configuration are followed until they have joined.
+                    // A failure above does not keep this from running.
+
+                    await scope.ServiceProvider.GetRequiredService<TalosEnrolmentFollowUp>().RunOnceAsync(DateTime.UtcNow, stoppingToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    logger.LogError(ex, "The restart of all machines could not run");
+                    logger.LogError(ex, "The follow-up of machines that announced themselves could not run");
                 }
 
                 await Task.Delay(Pause, stoppingToken);

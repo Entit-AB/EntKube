@@ -99,7 +99,7 @@ public class SweepTenancyRatchetTests
         ["EtcdSnapshotScheduleHost"] = ["EtcdSnapshotSchedule"],
         ["KubeadmCertificateScheduleHost"] = ["KubeadmCertificateSchedule", "KubeadmOsPatchWatch"],
         ["TalosKubeconfigScheduleHost"] = ["TalosKubeconfigSchedule", "TalosKubeletCertificateWatch"],
-        ["RollingRestartHost"] = ["RollingRestart"],
+        ["RollingRestartHost"] = ["RollingRestart", "TalosEnrolmentFollowUp"],
         ["KubernetesUpgradeHost"] = ["KubernetesUpgrade"],
     };
 
