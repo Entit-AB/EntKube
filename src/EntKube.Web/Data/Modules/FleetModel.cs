@@ -28,6 +28,7 @@ internal static class FleetModel
         builder.Entity<BareMetalCluster>().ToTable("BareMetalClusters");
         builder.Entity<BareMetalMachine>().ToTable("BareMetalMachines");
         builder.Entity<EtcdSnapshot>().ToTable("EtcdSnapshots");
+        builder.Entity<BareMetalWaitingMachine>().ToTable("BareMetalWaitingMachines");
         builder.Entity<BlueprintRollout>().ToTable("BlueprintRollouts");
         builder.Entity<BlueprintRolloutTarget>().ToTable("BlueprintRolloutTargets");
         builder.Entity<BlueprintStep>().ToTable("BlueprintSteps");
@@ -129,10 +130,32 @@ internal static class FleetModel
             entity.Property(b => b.KubernetesUpgradeTo).HasMaxLength(20);
             entity.Property(b => b.KubernetesUpgradeNote).HasMaxLength(2000);
             entity.Property(b => b.RegistryMirrors).HasMaxLength(4000);
+            entity.Property(b => b.EnrolmentKeyFingerprint).HasMaxLength(64);
+            entity.HasIndex(b => b.EnrolmentKeyFingerprint);
 
             entity.HasOne(b => b.Cluster)
                 .WithMany()
                 .HasForeignKey(b => b.ClusterId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // BareMetalWaitingMachine — a machine that announced itself at boot. One row per
+        // machine and cluster, however often it asks.
+
+        builder.Entity<BareMetalWaitingMachine>(entity =>
+        {
+            entity.HasKey(w => w.Id);
+            entity.HasIndex(w => new { w.BareMetalClusterId, w.Identity }).IsUnique();
+            entity.Property(w => w.Identity).HasMaxLength(64).IsRequired();
+            entity.Property(w => w.Uuid).HasMaxLength(64);
+            entity.Property(w => w.Serial).HasMaxLength(64);
+            entity.Property(w => w.Mac).HasMaxLength(64);
+            entity.Property(w => w.Address).HasMaxLength(64).IsRequired();
+            entity.Property(w => w.AcceptedFromAddress).HasMaxLength(64);
+
+            entity.HasOne(w => w.BareMetalCluster)
+                .WithMany(b => b.WaitingMachines)
+                .HasForeignKey(w => w.BareMetalClusterId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

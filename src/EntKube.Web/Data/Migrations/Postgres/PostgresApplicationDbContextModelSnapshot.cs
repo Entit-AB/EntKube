@@ -1347,6 +1347,10 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("EnrolmentKeyFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTime?>("EssentialsStartedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1436,6 +1440,8 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.HasIndex("ClusterId")
                         .IsUnique();
 
+                    b.HasIndex("EnrolmentKeyFingerprint");
+
                     b.HasIndex("TenantId");
 
                     b.ToTable("BareMetalClusters", (string)null);
@@ -1510,6 +1516,64 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .IsUnique();
 
                     b.ToTable("BareMetalMachines", (string)null);
+                });
+
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AcceptedFromAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("BareMetalClusterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("FirstAskedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("HandedOutAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Identity")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("LastAskedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Mac")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("MachineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Serial")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Uuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BareMetalClusterId", "Identity")
+                        .IsUnique();
+
+                    b.ToTable("BareMetalWaitingMachines", (string)null);
                 });
 
             modelBuilder.Entity("EntKube.Web.Data.BlueprintRollout", b =>
@@ -11194,6 +11258,17 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.Navigation("BareMetalCluster");
                 });
 
+            modelBuilder.Entity("EntKube.Web.Data.BareMetalWaitingMachine", b =>
+                {
+                    b.HasOne("EntKube.Web.Data.BareMetalCluster", "BareMetalCluster")
+                        .WithMany("WaitingMachines")
+                        .HasForeignKey("BareMetalClusterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("BareMetalCluster");
+                });
+
             modelBuilder.Entity("EntKube.Web.Data.BlueprintRollout", b =>
                 {
                     b.HasOne("EntKube.Web.Data.ClusterBlueprint", "Blueprint")
@@ -14011,6 +14086,8 @@ namespace EntKube.Web.Data.Migrations.Postgres
                     b.Navigation("Machines");
 
                     b.Navigation("Snapshots");
+
+                    b.Navigation("WaitingMachines");
                 });
 
             modelBuilder.Entity("EntKube.Web.Data.BlueprintRollout", b =>

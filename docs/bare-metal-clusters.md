@@ -1,7 +1,7 @@
 # Clusters on bare metal
 
-**Status: Talos clusters, kubeadm clusters and the basics that make either usable are built;
-enrolment at boot and autoscaling are design.** The section "What is built" says what
+**Status: Talos clusters, kubeadm clusters and the basics that make either usable are built, and
+so is enrolment at boot for Talos workers; autoscaling is design.** The section "What is built" says what
 exists. The sections "What a test cluster showed", "What the kubeadm machines showed" and "What
 asking once showed" record what was run.
 
@@ -186,10 +186,41 @@ Phase 1, for Talos:
     until Kubernetes says the node is ready and has reported in with the new kubelet. A node
     EntKube closed is opened again, however it went. See "What upgrading Kubernetes showed".
 
+- **A Talos worker can announce itself when it starts, and joins once a person has accepted it.**
+  "Let machines announce themselves" on the Machines panel makes a key and shows, once, a line for
+  the kernel command line of the image the machines start from:
+  `talos.config=https://<EntKube>/enrol/<key>?uuid=${uuid}&serial=${serial}&mac=${mac}`. Talos
+  fills in the three names itself. A machine that starts with the line asks that address for its
+  configuration. EntKube answers "nothing yet" and puts the machine on a list under the cluster,
+  with what it said about itself and the address it asked from. It is handed nothing: a
+  configuration holds the cluster's join secrets. When a person accepts it, it is handed the worker
+  configuration the next time it asks (every second or two when it has just started, about once a
+  minute after it has waited a while), and from there it is
+  followed like any machine that is joining, until it answers as one of the cluster's or twenty
+  minutes have passed.
+
+  The address is open to whoever holds the key, so these are the rules it keeps. EntKube stores
+  the key's fingerprint, not the key; making a new key or closing makes every image with the old
+  one useless. The configuration is handed out only to a question from the address the machine
+  had when it was accepted. It is handed out once per machine, with one exception: a machine
+  that asks again from that address within two minutes of the hand-out is handed it once more,
+  because a machine that has just started throws away the answers to its first questions, and a
+  configuration handed out in that moment never arrives. After the two minutes nobody gets
+  another copy. An acceptance lasts fifteen minutes. At most a hundred machines wait at one cluster, and what a machine says about itself
+  is cut to 64 characters. What remains: somebody who has the key, knows an accepted machine's
+  UUID, and can ask from that machine's address before the machine does, gets the configuration
+  in its place. The key belongs in the image and nowhere else, and the address should be
+  reachable from the machines' network only.
+
+  This is for workers. A control plane takes a seat in etcd, with rules and a snapshot of its
+  own, and is added by its address as before. See "What a machine that announces itself showed"
+  for why the machine fetches its configuration and is not sent it.
+
 Code: `Services/BareMetal/` (`ControlPlaneRules`, `TalosCommands`, `TalosClusterService`,
 `SnapshotSeal`, `SnapshotStore`, `EtcdSnapshotSchedule`, `TalosKubeconfigSchedule`,
 `TalosKubeletCertificateWatch`, `RollingRestart`, `TalosUpgradeRules`, `KubernetesUpgrade`,
-`KubernetesUpgradeRules`),
+`KubernetesUpgradeRules`, `TalosEnrolment` with `EnrolmentRules`, `EnrolmentEndpoint`,
+`TalosEnrolmentFollowUp`),
 `Data/BareMetalCluster.cs`, `BareMetalMachinesPanel.razor`.
 
 For Talos, two choices in the wizard decide what the cluster can be used for later:
@@ -355,7 +386,7 @@ clusters), `MachineShell` (SSH), `BareMetalClusters`, `RollingRestart`. Moving t
 restart goes through the same two functions as for Talos (`NodeEmptier`, `NodeReopener`).
 
 Not built yet: Talos upgrades to any release but EntKube's own, upgrading the pod network and the
-other add-ons along with Kubernetes, enrolment at boot and autoscaling. For kubeadm also:
+other add-ons along with Kubernetes, enrolment at boot for control planes, and autoscaling. For kubeadm also:
 SSH keys with a passphrase, installing operating-system patches (they are reported, and that is
 all), reporting drift of a machine's configuration from what EntKube set up, machines that do
 not use apt, and replacing the three certificate authorities, which last ten years.
@@ -381,7 +412,7 @@ what this design replaces. The older open alternative, Sidero Metal, is no longe
 | Omni's job | In EntKube |
 | --- | --- |
 | Hold each cluster's secrets and produce machine configurations | The cluster's secrets bundle lives in the vault. Configurations are generated from it on demand and never stored rendered. |
-| Enrol machines | Phase 1: the operator boots a machine from the Talos image and adds it by address. Phase 3: the machine fetches its own configuration from EntKube at boot. |
+| Enrol machines | The operator boots a machine from the Talos image and adds it by address. A worker can also start from an image with the cluster's enrolment key and fetch its own configuration from EntKube, once a person has accepted it. |
 | Drive the lifecycle | Bootstrap, upgrade, replace, reset and etcd snapshot through the Talos API. |
 | Reach machines behind a firewall (SideroLink, a WireGuard tunnel the machine opens) | Not replaced at first. EntKube must be able to reach port 50000 on every machine and 6443 on the control plane. |
 
@@ -927,6 +958,52 @@ A machine that had been in a cluster on Kubernetes 1.37.4 could not be used for 
 1.37.3: apt refused to take the packages back ("Packages were downgraded and -y was used without
 --allow-downgrades"), and EntKube said so and stopped.
 
+## What a machine that announces itself showed
+
+First by hand, before anything was built: one virtual machine started straight from the Talos
+v1.14.7 kernel with `talos.config=` pointing at a small server that wrote down each question and
+answered what it was told to.
+
+| The server answered | What the machine did |
+| --- | --- |
+| (the address asked for `${serial}`, `${uuid}`, `${mac}` and `${hostname}`) | Waited minutes for a hostname, then asked with `${hostname}` still in the address, and went on doing so. The other three it filled in at once. The line EntKube gives out therefore does not ask for the hostname |
+| 404 | Asked again after a pause that doubled each time: 1, 1, 4, 8, 15, 31, 64, 127, 256, 512 seconds |
+| 200 with nothing in it | "config not found", and asked again every 60 to 75 seconds |
+| 204 | The same as an empty 200. This is what EntKube answers a machine that waits |
+| Asked from outside meanwhile, the way a machine added by address is asked (`talosctl … --insecure`, three times over three minutes), and handed a configuration with `apply-config --insecure` | Refused every time: nothing listens on port 50000. A machine that was started with a configuration address takes its configuration from that address only. This is why EntKube answers the machine and does not send to it |
+| 200 with a worker's configuration | Fetched once. Installed to its disk in 18 seconds, restarted, answered with its own certificate, and did not ask again in the 50 minutes it was watched |
+
+Then through `TalosEnrolmentLiveTests`, three times, with the real `talosctl`: one machine added by
+address as the control plane, and a second started from the kernel with the line EntKube gave
+out. The machines' questions reached the test through a relay that said where each came from.
+
+| Step | What happened |
+| --- | --- |
+| The machine started with the line | On the list 9, 10 and 9 seconds later, with the serial number, UUID and network card it was given, and the address it asked from |
+| Nobody had accepted it | It asked again every one to three seconds, was answered 204 each time, and was not part of the cluster. Asked the way a machine added by address is asked, it refused the connection |
+| Accepted. A question in its name from another address | "Nothing yet" |
+| The machine's own next question | Answered with the worker configuration, 3 seconds after the acceptance (2,986 bytes) |
+| A question in its name right afterwards from another address, and one from its own address dated later than the two minutes in which a lost copy is made good (third run; the first two runs were before that rule, and there a second question from its own address was answered "nothing yet" at once) | "Nothing yet" both times |
+| The follow-up, every five seconds | The machine answered as one of the cluster's 61, 70 and 50 seconds after it fetched its configuration, 1:17, 1:26 and 1:07 after it was started. Kubernetes had it as a ready worker node at that moment |
+| The 100 seconds after | It did not ask again |
+| The cluster given up, both machines wiped | The machine started anew and asked the address again by itself (seen once, in the relay's log, after the test had ended; nothing answered it) |
+
+How often a waiting machine asks is Talos' own doing and differs between the two: every second
+or two in the first seconds after it starts, and about once a minute once it has waited for
+some minutes. An acceptance is therefore taken up within seconds or within a minute or so.
+
+A configuration can be handed out and never arrive. This was seen afterwards, when a program
+accepted a machine within a second or two of its first question (the rig for autoscaling). In
+its first four seconds the machine asked four times and logged nothing about the answers: not
+"config not found" for the empty ones, which it logs for every later one, and nothing for the
+configuration that was among them. It asked again 1.5 seconds later as if nothing had been
+said. Seen twice. In the second of those runs the configuration happened to be one the machine
+refuses, and the machine logged its refusal for every copy it was handed from about three
+seconds on, and for neither of the first two. So the answers to a machine's first questions are
+thrown away. This is why a machine that asks again from its own address within two minutes of
+the hand-out is handed its configuration once more. In the three runs above the acceptance came
+by hand, some seconds later, and the first copy arrived.
+
 ## Keeping etcd recoverable
 
 Clusters are rarely lost to corruption. They are lost to an operation carried out at the wrong
@@ -1030,10 +1107,14 @@ its address and role. EntKube reads its disks and network cards, generates the c
 applies it. Maintenance mode accepts a configuration from anyone who can reach the machine, so this
 step belongs on a trusted network and EntKube pins the machine's identity once it has joined.
 
-**Phase 3, at boot.** The Talos image is built with a `talos.config` address that points at EntKube
-and carries the machine's serial number, UUID and MAC. A machine that boots appears in EntKube as
-*waiting*. Nothing is handed to it until an operator accepts it into a cluster and a role; an
-unknown machine gets no configuration, because a configuration contains the cluster's join secrets.
+**Phase 3, at boot.** Built for workers; see "What is built" and "What a machine that announces
+itself showed". The Talos image carries a `talos.config` address that points at EntKube, with the
+cluster's key in it, and the machine adds its serial number, UUID and MAC. A machine that boots
+appears under the cluster as waiting. Nothing is handed to it until an operator accepts it; an
+unknown machine gets no configuration, because a configuration contains the cluster's join
+secrets. The key decides the cluster, so an image belongs to one cluster. EntKube shows the line
+for the kernel command line and leaves building the image (with the image factory, or a PXE
+server's configuration) to the operator.
 
 ## Scaling a cluster by itself
 
@@ -1063,7 +1144,7 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
    generation, apply, bootstrap, registration, the six rules, add and remove a worker.
 2. **Day two.** Scheduled and pre-change snapshots, guided restore, replace a control plane, Talos
    and Kubernetes upgrades one machine at a time, advisor findings.
-3. **Enrolment at boot** and the pool of waiting machines.
+3. **Enrolment at boot** and the pool of waiting machines. Built for workers.
 4. **Autoscaling**: the provider service, then the standby pool, then virtual machines.
 5. **kubeadm over SSH.** Built ahead of phases 3 and 4, together with the load balancer and
    volumes, because a cluster nobody can expose a Service on or claim a volume in is not usable.
@@ -1197,6 +1278,23 @@ are not yet reported. Whether EntKube should also apply patches is an open quest
   is built from the tested rule (`OsPatchWatch.MachinesThatNeedAPerson`); the finding itself has
   no test. The hourly timer was not exercised. Whether unattended upgrades on a machine may
   restart containerd under running workloads was not looked into.
+- Enrolment at boot, beyond the tables in "What a machine that announces itself showed": a real
+  image built with the line in it (the machines were started straight from the kernel with the
+  line on its command line; the image factory was not used), PXE, real hardware and what real
+  boards say their UUID and serial number are, HTTPS (the rig spoke plain HTTP to a relay) and a
+  certificate from a private authority that the machine must be made to trust, EntKube behind
+  its own reverse proxy with its forwarded-headers setting deciding which address a question
+  came from (the test took the relay at its word; if every question seems to come from the
+  proxy, every machine has the same address and the rule about addresses protects nothing),
+  two machines behind one translated address, more than one machine at a time, a machine with
+  an installer image of its own and extensions, and a cluster with a shared API address. The
+  background timer was not exercised: the test called the follow-up itself. A machine that takes
+  its configuration and never comes up, the fifteen minutes of an acceptance, the hundred
+  machines, closing, and making a new key are in unit tests only, with pretended machines. The
+  list on the Machines panel and its buttons were not looked at in a browser. What "the load
+  balancer and the volumes wait for the first worker" does when that worker comes in this way is
+  wired (`MachineJoined`) and its call is unit-tested; the install itself was not run from here.
+  Nothing limits how often the address may be asked.
 - Everything about power control and the autoscaler interface.
 
 ## Open decisions

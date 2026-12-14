@@ -1283,6 +1283,10 @@ public class Program
 
         app.MapAgentEndpoint();
 
+        // Talos machines that start from an image with a cluster's enrolment key ask here for
+        // their configuration. The key is checked there; nobody is signed in.
+        EntKube.Web.Services.BareMetal.EnrolmentEndpoint.MapEnrolmentEndpoint(app);
+
         // VM consoles: a cookie-authenticated websocket bridged to KubeVirt's vnc/console subresource.
         // Checks Origin and tenant membership itself — see VirtualMachineConsoleEndpoint.
         app.MapVirtualMachineConsole();

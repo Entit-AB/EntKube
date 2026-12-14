@@ -79,6 +79,10 @@ internal static class FleetServices
         services.AddScoped<EntKube.Web.Services.BareMetal.TalosKubeletCertificateWatch>();
         services.AddScoped<EntKube.Web.Services.BareMetal.KubeadmOsPatchWatch>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.TalosKubeconfigScheduleHost>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.MachineJoined>(sp => async (tenantId, clusterId, ct) =>
+            await sp.GetRequiredService<EntKube.Web.Services.BareMetal.BareMetalEssentialsInstaller>().InstallPlannedAsync(tenantId, clusterId, ct));
+        services.AddScoped<EntKube.Web.Services.BareMetal.TalosEnrolment>();
+        services.AddScoped<EntKube.Web.Services.BareMetal.TalosEnrolmentFollowUp>();
         services.AddScoped<EntKube.Web.Services.BareMetal.RollingRestart>();
         services.AddSingletonWork<EntKube.Web.Services.BareMetal.RollingRestartHost>();
         services.AddScoped<EntKube.Web.Services.BareMetal.KubernetesUpgrade>();

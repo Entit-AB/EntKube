@@ -4,6 +4,8 @@
 @inject BareMetalClusters Clusters
 @inject BareMetalEssentialsInstaller Essentials
 @inject KubernetesUpgrade KubernetesUpgrades
+@inject TalosEnrolment Enrolment
+@inject NavigationManager Navigation
 @inject StorageService Storage
 @inject ToastService Toasts
 
@@ -674,6 +676,101 @@
                 </div>
             }
 
+            @* Machines that start from an image with this cluster's key in it and announce
+               themselves. Nothing is handed to one until somebody here has accepted it. *@
+            @if (CanManage && cluster.Base == BareMetalBase.Talos)
+            {
+                <div class="border rounded p-3 mt-3">
+                    <div class="d-flex align-items-center mb-1">
+                        <div class="fw-semibold me-auto">Machines that announce themselves when they start</div>
+                        @if (cluster.EnrolmentKeyFingerprint is not null)
+                        {
+                            <button class="btn btn-sm btn-link p-0 me-3" disabled="@busy" @onclick="LookAgain">Look again</button>
+                            <button class="btn btn-sm btn-outline-secondary me-2" disabled="@busy" @onclick="OpenEnrolment">Make a new key</button>
+                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="CloseEnrolment">Stop taking machines this way</button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="OpenEnrolment">Let machines announce themselves</button>
+                        }
+                    </div>
+                    <div class="small text-muted mb-2">
+                        For workers. A machine that starts from a Talos image with the line below on its kernel command line asks
+                        EntKube for its configuration, and says its serial number, UUID and network card. It is given nothing and
+                        shows up here. When you accept it, it is handed the worker configuration the next time it asks, which is within
+                        a minute or so. Control planes are added by their address, above.
+                    </div>
+
+                    @if (enrolmentLine is not null)
+                    {
+                        <div class="alert alert-warning small mb-2">
+                            <div class="mb-1">
+                                Put this line on the kernel command line of the image the machines start from. It is shown this once,
+                                and it holds the key: whoever has it can put a machine on the list below, and can read the answer
+                                meant for a machine you have accepted if they ask in its name, from its address, before it does.
+                                The machines must reach this address, and trust its certificate.
+                            </div>
+                            <code class="user-select-all text-break">@enrolmentLine</code>
+                        </div>
+                    }
+
+                    @if (cluster.EnrolmentKeyFingerprint is null)
+                    {
+                        <div class="small text-muted">This cluster takes no machines this way.</div>
+                    }
+                    else if (waitingMachines.Count == 0)
+                    {
+                        <div class="small text-muted">No machine has announced itself.</div>
+                    }
+                    else
+                    {
+                        <table class="table table-sm align-middle mb-0">
+                            <thead>
+                                <tr class="small text-muted">
+                                    <th>Address</th>
+                                    <th>Serial number</th>
+                                    <th>UUID</th>
+                                    <th>Network card</th>
+                                    <th>Last asked (UTC)</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (BareMetalWaitingMachine announced in waitingMachines)
+                                {
+                                    <tr>
+                                        <td class="font-monospace small">@announced.Address</td>
+                                        <td class="font-monospace small">@(announced.Serial ?? "—")</td>
+                                        <td class="font-monospace small">@(announced.Uuid ?? "—")</td>
+                                        <td class="font-monospace small">@(announced.Mac ?? "—")</td>
+                                        <td class="small">@announced.LastAskedAt.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                        <td class="text-end">
+                                            @if (announced.HandedOutAt is not null)
+                                            {
+                                                <span class="small text-muted">Handed its configuration @announced.HandedOutAt.Value.ToString("HH:mm") UTC; installing</span>
+                                            }
+                                            else
+                                            {
+                                                @if (announced.AcceptedAt is not null)
+                                                {
+                                                    <span class="small text-muted me-2">Accepted; waiting for it to ask</span>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-sm btn-primary me-2" disabled="@busy" @onclick="() => AcceptWaitingMachine(announced.Id)">Accept as worker</button>
+                                                }
+
+                                                <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => ForgetWaitingMachine(announced.Id)">Forget</button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+            }
+
             @* What was chosen when the cluster was created, and where that stands. EntKube installs
                it by itself, once, when a machine that runs workloads has joined. *@
             @if (cluster.HasEssentialsPlanned)
@@ -878,6 +975,7 @@
             snapshotKeepDays = cluster.SnapshotKeepDays ?? SnapshotPlan.DefaultKeepDays;
             recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
             lastSnapshot = recentSnapshots.FirstOrDefault();
+            waitingMachines = await Enrolment.ListAsync(TenantId, ClusterId);
 
             // The form below starts from what was chosen with the cluster, so running it by
             // hand repeats that choice unless the operator changes it.
@@ -1398,10 +1496,107 @@
         }
     }
 
-    /// <summary>Read the cluster again, to see how far a restart of all machines has come. Changes nothing.</summary>
+    /// <summary>Read the cluster again, to see how far a restart of all machines has come and who has announced itself. Changes nothing.</summary>
     private async Task LookAgain()
     {
         cluster = await Clusters.FindAsync(TenantId, ClusterId);
+        waitingMachines = await Enrolment.ListAsync(TenantId, ClusterId);
+    }
+
+    // The machines that have announced themselves, and the line for the image. The line
+    // holds the key and is in this field only between the press that made it and the next
+    // time the page is opened.
+    private IReadOnlyList<BareMetalWaitingMachine> waitingMachines = [];
+    private string? enrolmentLine;
+
+    /// <summary>
+    /// Let machines announce themselves to this cluster, or make a new key when they already
+    /// can. Either way a key is made and shown once, as the line for the image.
+    /// </summary>
+    private async Task OpenEnrolment()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Making a key for machines that announce themselves.";
+
+        try
+        {
+            EnrolmentOpened opened = await Enrolment.OpenAsync(TenantId, ClusterId);
+            enrolmentLine = opened.Key is null ? null : EnrolmentRules.KernelArgument(Navigation.BaseUri, opened.Key);
+            await ShowAsync(opened.Outcome, lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Stop taking machines this way. The key stops working and the list is emptied.</summary>
+    private async Task CloseEnrolment()
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Closing the cluster to machines that announce themselves.";
+
+        try
+        {
+            enrolmentLine = null;
+            await ShowAsync(await Enrolment.CloseAsync(TenantId, ClusterId), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Accept a machine on the list as a worker. It gets its configuration the next time it asks.</summary>
+    private async Task AcceptWaitingMachine(Guid waitingMachineId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Accepting the machine.";
+
+        try
+        {
+            await ShowAsync(await Enrolment.AcceptAsync(TenantId, ClusterId, waitingMachineId, DateTime.UtcNow), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    /// <summary>Take a machine off the list, and an acceptance with it.</summary>
+    private async Task ForgetWaitingMachine(Guid waitingMachineId)
+    {
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Clusters, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        busy = true;
+        busyText = "Taking the machine off the list.";
+
+        try
+        {
+            await ShowAsync(await Enrolment.ForgetAsync(TenantId, ClusterId, waitingMachineId), lookAtEtcd: false);
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 
     private async Task RestartMachine(Guid machineId)
@@ -1443,6 +1638,7 @@
         cluster = await Clusters.FindAsync(TenantId, ClusterId);
         recentSnapshots = await Clusters.ListSnapshotsAsync(TenantId, ClusterId);
         lastSnapshot = recentSnapshots.FirstOrDefault();
+        waitingMachines = await Enrolment.ListAsync(TenantId, ClusterId);
 
         if (lookAtEtcd)
         {

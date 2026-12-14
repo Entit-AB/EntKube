@@ -197,6 +197,7 @@ public class ApplicationDbContext(DbContextOptions options) : IdentityDbContext<
     public DbSet<BareMetalCluster> BareMetalClusters => Set<BareMetalCluster>();
     public DbSet<BareMetalMachine> BareMetalMachines => Set<BareMetalMachine>();
     public DbSet<EtcdSnapshot> EtcdSnapshots => Set<EtcdSnapshot>();
+    public DbSet<BareMetalWaitingMachine> BareMetalWaitingMachines => Set<BareMetalWaitingMachine>();
     public DbSet<IdentityBinding> IdentityBindings => Set<IdentityBinding>();
     public DbSet<ClusterBlueprint> ClusterBlueprints => Set<ClusterBlueprint>();
     public DbSet<BlueprintStep> BlueprintSteps => Set<BlueprintStep>();

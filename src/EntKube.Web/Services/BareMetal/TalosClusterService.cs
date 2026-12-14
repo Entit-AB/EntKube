@@ -442,6 +442,30 @@ public class TalosClusterService(
         }, ct);
     }
 
+    // ──────── A machine that fetches its configuration itself ────────
+
+    /// <summary>
+    /// The configuration a worker of this cluster starts from, as text. A machine that
+    /// announced itself at boot cannot be handed its configuration the way a waiting machine
+    /// is: it takes one only from the address it asks. So the text is produced here and given
+    /// to whoever answers that machine. It holds the cluster's keys; the caller hands it to the
+    /// machine and keeps it nowhere.
+    /// </summary>
+    public async Task<string> WorkerConfigurationAsync(Guid tenantId, Guid clusterId, CancellationToken ct = default) =>
+        await WithConfigurationAsync(tenantId, clusterId, async files => await File.ReadAllTextAsync(files.Worker, ct), ct);
+
+    /// <summary>
+    /// Does the machine at this address answer as one of the cluster's, and say that
+    /// everything on it runs? Asked once; "no" covers a machine that is still installing as
+    /// well as one that will never come.
+    /// </summary>
+    public async Task<bool> HasComeUpAsync(Guid tenantId, Guid clusterId, string address, CancellationToken ct = default) =>
+        await WithConfigurationAsync(tenantId, clusterId, async files =>
+        {
+            TalosCommandResult answer = await talosctl(TalosCommands.StageOfMachine(files.TalosConfig, address, address), Quick, ct);
+            return answer.Succeeded && TalosCommands.ParseMachineStage(answer.Output) == TalosMachineStage.Running;
+        }, ct);
+
     // ──────── Removing a machine ────────
 
     /// <summary>
