@@ -83,6 +83,36 @@ A read-only token cannot invoke any of them, even by accident. There is no `vms 
 deleting a VM destroys the disks it imported, so it stays in the UI, which also refuses it
 while the VM has published ports.
 
+## Any operation: `entkube api`
+
+The commands above print tables for the questions asked most often. `entkube api`
+reaches **every** operation under `/api/v1`, by its own name, without a command
+having been written for it. It reads the operations from the API's OpenAPI document
+(the connected server's own, or the one built into the binary), so a new endpoint is
+reachable the moment the server has it.
+
+```bash
+entkube api list                                   # every operation, its route and tier
+entkube api GetCostHistory --help                  # what one does and the options it takes
+entkube api ListClusterComponents --cluster-id 3f2...
+entkube api ListDeployments --app-id 9c1... --json
+entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
+```
+
+- **Name** — the operationId, in any case or in kebab case (`list-clusters`).
+- **Options** — each path and query parameter, in kebab case (`--cluster-id`) or its
+  own spelling (`--clusterId`).
+- **Body** — `--body` takes JSON inline, or `@path` to read it from a file.
+- **Destructive operations** (deletes, and changes to what a customer is invoiced)
+  need `--confirm` repeating their target, such as the cluster id whose price sheet
+  is being deleted. Without it nothing is sent and the command exits 2.
+- **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
+  command.
+
+`list` and `--help` work without a URL or token; they then describe the operations
+this binary was built with. SCIM is not reachable here: it is a directory connector's
+surface, with a scope of its own.
+
 ## Output
 
 Aligned tables by default, because the common use is a person reading terminal

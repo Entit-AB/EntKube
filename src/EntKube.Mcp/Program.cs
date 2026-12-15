@@ -51,7 +51,7 @@ public static class Program
         using EntKubeApiClient api = new(baseUrl, token);
 
         (System.Text.Json.Nodes.JsonObject document, string source) =
-            await OpenApiToolCatalog.ChooseDocumentAsync(api, BuiltInDocument);
+            await ApiOperationCatalog.ChooseDocumentAsync(api, ApiOperationCatalog.BuiltInDocument);
 
         McpServer server = new(api, OpenApiToolCatalog.FromDocument(document), ceiling);
 
@@ -153,18 +153,6 @@ public static class Program
         }
 
         return 0;
-    }
-
-    /// <summary>
-    /// The API document this binary was built with, embedded from docs/openapi/v1.json. Used when
-    /// the connected server's own document cannot be read or predates agent tiers.
-    /// </summary>
-    private static JsonObject BuiltInDocument()
-    {
-        using Stream stream = typeof(Program).Assembly.GetManifestResourceStream("openapi-v1.json")
-            ?? throw new InvalidOperationException("The built-in API document is missing from this binary.");
-
-        return JsonNode.Parse(stream)!.AsObject();
     }
 
     private static async Task WriteAsync(StreamWriter stdout, JsonObject message) =>

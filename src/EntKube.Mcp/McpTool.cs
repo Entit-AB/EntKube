@@ -36,9 +36,12 @@ public sealed record McpTool
     /// <summary>
     /// For a destructive tool, the argument whose value the <c>confirm</c> argument must repeat —
     /// the target's id. Null for every other tool, and for a destructive one whose route has no
-    /// target, where <c>confirm</c> must repeat the tool's own name instead.
+    /// target, where <c>confirm</c> must repeat the operationId instead.
     /// </summary>
     public string? ConfirmArgument { get; init; }
+
+    /// <summary>The API operation this tool was built from, which decides what confirms it.</summary>
+    public required ApiOperation Operation { get; init; }
 
     public required Func<EntKubeApiClient, JsonObject?, CancellationToken, Task<ApiResult>> Handler { get; init; }
 }

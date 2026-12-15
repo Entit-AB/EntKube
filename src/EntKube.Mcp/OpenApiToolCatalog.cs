@@ -19,121 +19,40 @@ namespace EntKube.Mcp;
 /// </summary>
 public static partial class OpenApiToolCatalog
 {
-    public const string TierExtension = "x-entkube-agent-tier";
-
     public const string ConfirmArgumentName = "confirm";
 
-    public const string BodyArgumentName = "body";
-
-    private static readonly string[] Methods = ["get", "post", "put", "patch", "delete"];
-
-    /// <summary>Every tool the document describes, at every tier.</summary>
+    /// <summary>Every tool the document describes, at every tier an agent can be given.</summary>
     public static IReadOnlyList<McpTool> FromDocument(JsonObject document)
     {
+        List<(ApiOperation Operation, AgentTier Tier)> exposed =
+            [.. ApiOperationCatalog.FromDocument(document)
+                .Select(o => (Operation: o, Tier: AgentTierOf(o.Tier)))
+                .Where(e => e.Tier is not null)
+                .Select(e => (e.Operation, e.Tier!.Value))];
+
         // A description that names another operation names it the way the API does
         // (`ListClusters`). A model can only call the tool, so every such name is rewritten to
         // the tool's — but only for operations that ARE tools, or the rewrite would point a
         // model at something it cannot call.
-        List<(string Path, string Method, JsonObject Operation, AgentTier Tier)> exposed = [];
-
-        foreach ((string path, JsonNode? item) in document["paths"] as JsonObject ?? [])
-        {
-            foreach (string method in Methods)
-            {
-                if (item?[method] is not JsonObject operation)
-                {
-                    continue;
-                }
-
-                if (TierOf(operation) is AgentTier tier)
-                {
-                    exposed.Add((path, method, operation, tier));
-                }
-            }
-        }
-
         Dictionary<string, string> toolNames = exposed
-            .Select(e => e.Operation["operationId"]?.GetValue<string>())
-            .OfType<string>()
+            .Select(e => e.Operation.OperationId)
             .Distinct()
             .ToDictionary(id => id, ToolName);
 
-        JsonObject schemas = document["components"]?["schemas"] as JsonObject ?? [];
-
-        return [.. exposed.Select(e => BuildTool(e.Path, e.Method, e.Operation, e.Tier, schemas, toolNames))];
+        return [.. exposed.Select(e => BuildTool(e.Operation, e.Tier, toolNames))];
     }
 
     /// <summary>
-    /// True when any operation in the document declares a tier — that is, when the server that
-    /// produced it is new enough for its document to describe tools at all.
+    /// The tier an agent needs for an operation, or null when no agent may use it — because the
+    /// API says so, or because it does not say.
     /// </summary>
-    public static bool DeclaresTiers(JsonObject document) =>
-        (document["paths"] as JsonObject ?? [])
-            .Select(p => p.Value as JsonObject)
-            .OfType<JsonObject>()
-            .SelectMany(item => Methods.Select(m => item[m] as JsonObject))
-            .Any(operation => operation?[TierExtension] is not null);
-
-    /// <summary>
-    /// Picks the document the tools are built from.
-    ///
-    /// <para>The connected server's own document comes first, because it matches that server
-    /// exactly: a newer server's new routes become tools, and an older server's missing ones do
-    /// not. The document this binary was built with is the fallback — for a server that cannot
-    /// be reached, refuses the token, or is too old to declare tiers (its document would yield no
-    /// tools at all). The second value says which was used and why, for the operator's log.</para>
-    /// </summary>
-    public static async Task<(JsonObject Document, string Source)> ChooseDocumentAsync(
-        EntKubeApiClient api, Func<JsonObject> builtIn, CancellationToken ct = default)
+    private static AgentTier? AgentTierOf(OperationTier? tier) => tier switch
     {
-        ApiResult live = await api.GetAsync("/api/v1/openapi.json", ct);
-
-        if (!live.Success)
-        {
-            string reason = live.StatusCode is 401 or 403
-                ? "the server refused the API token"
-                : $"the server's document could not be read ({live.Body.Split('\n')[0]})";
-
-            return (builtIn(), $"the document built into this binary, because {reason}");
-        }
-
-        JsonObject? document;
-        try
-        {
-            document = JsonNode.Parse(live.Body) as JsonObject;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            document = null;
-        }
-
-        if (document is null)
-        {
-            return (builtIn(), "the document built into this binary, because the server's was not JSON");
-        }
-
-        if (!DeclaresTiers(document))
-        {
-            return (builtIn(),
-                "the document built into this binary, because the connected server's does not "
-                + "declare agent tiers (it predates them)");
-        }
-
-        return (document, "the connected server's own document");
-    }
-
-    /// <summary>The tier an operation declares, or null when agents must not see it.</summary>
-    private static AgentTier? TierOf(JsonObject operation) =>
-        operation[TierExtension]?.GetValue<string>() switch
-        {
-            "read" => AgentTier.Read,
-            "write" => AgentTier.Write,
-            "destructive" => AgentTier.Destructive,
-
-            // "none", and anything this build does not understand, which must not be read as
-            // permission.
-            _ => null,
-        };
+        OperationTier.Read => AgentTier.Read,
+        OperationTier.Write => AgentTier.Write,
+        OperationTier.Destructive => AgentTier.Destructive,
+        _ => null,
+    };
 
     /// <summary><c>ListClusterComponents</c> becomes <c>entkube_list_cluster_components</c>.</summary>
     public static string ToolName(string operationId) =>
@@ -145,29 +64,18 @@ public static partial class OpenApiToolCatalog
     [GeneratedRegex("`([A-Za-z][A-Za-z0-9]*)`")]
     private static partial Regex BacktickedName();
 
-    [GeneratedRegex("{([^}]+)}")]
-    private static partial Regex PathParameter();
-
-    private sealed record Parameter(string Name, string In, bool Required);
-
-    private static McpTool BuildTool(
-        string path, string method, JsonObject operation, AgentTier tier,
-        JsonObject schemas, Dictionary<string, string> toolNames)
+    private static McpTool BuildTool(ApiOperation operation, AgentTier tier, Dictionary<string, string> toolNames)
     {
-        string operationId = operation["operationId"]?.GetValue<string>()
-            ?? throw new InvalidOperationException($"{method.ToUpperInvariant()} {path} has no operationId.");
-
-        string name = toolNames[operationId];
+        string name = toolNames[operation.OperationId];
 
         // ── The description: what the API says about this operation, in the tool vocabulary ──
 
-        string summary = operation["summary"]?.GetValue<string>()?.Trim() ?? "";
-        string detail = operation["description"]?.GetValue<string>()?.Trim() ?? "";
-        string description = string.Join("\n\n", new[] { summary, detail }.Where(t => t.Length > 0));
+        string description = string.Join("\n\n",
+            new[] { operation.Summary, operation.Description }.Where(t => t.Length > 0));
 
         if (description.Length == 0)
         {
-            description = operationId;
+            description = operation.OperationId;
         }
 
         description = BacktickedName().Replace(description, m =>
@@ -177,74 +85,42 @@ public static partial class OpenApiToolCatalog
 
         JsonObject properties = [];
         List<string> required = [];
-        List<Parameter> parameters = [];
 
-        foreach (JsonNode? node in operation["parameters"] as JsonArray ?? [])
+        foreach (ApiOperationParameter parameter in operation.Parameters)
         {
-            if (node is not JsonObject parameter)
+            properties[parameter.Name] = parameter.Schema.DeepClone();
+
+            if (parameter.Required)
             {
-                continue;
-            }
-
-            string? parameterName = parameter["name"]?.GetValue<string>();
-            string? location = parameter["in"]?.GetValue<string>();
-
-            // Headers and cookies are the transport's business, not the model's.
-            if (parameterName is null || location is not ("path" or "query"))
-            {
-                continue;
-            }
-
-            bool isRequired = location == "path" || parameter["required"]?.GetValue<bool>() == true;
-
-            JsonObject schema = Resolve(parameter["schema"], schemas, []) as JsonObject ?? new JsonObject { ["type"] = "string" };
-
-            if (parameter["description"]?.GetValue<string>() is { Length: > 0 } parameterDescription)
-            {
-                schema["description"] = parameterDescription;
-            }
-
-            properties[parameterName] = schema;
-            parameters.Add(new Parameter(parameterName, location, isRequired));
-
-            if (isRequired)
-            {
-                required.Add(parameterName);
+                required.Add(parameter.Name);
             }
         }
 
-        JsonObject? requestBody = operation["requestBody"] as JsonObject;
-        bool hasBody = requestBody?["content"]?["application/json"]?["schema"] is not null;
-        bool bodyRequired = hasBody && requestBody?["required"]?.GetValue<bool>() == true;
-
-        if (hasBody)
+        if (operation.BodySchema is not null)
         {
-            JsonObject bodySchema = Resolve(requestBody!["content"]!["application/json"]!["schema"], schemas, []) as JsonObject ?? [];
-            bodySchema["description"] ??= "The request body, as JSON.";
-            properties[BodyArgumentName] = bodySchema;
+            JsonObject body = operation.BodySchema.DeepClone().AsObject();
+            body["description"] ??= "The request body, as JSON.";
+            properties[ApiOperation.BodyArgument] = body;
 
-            if (bodyRequired)
+            if (operation.BodyRequired)
             {
-                required.Add(BodyArgumentName);
+                required.Add(ApiOperation.BodyArgument);
             }
         }
 
         // ── A destructive tool names its target twice ──
-        //
-        // The target is the route's last path parameter — the thing being deleted or re-priced.
-        // A route with no parameter has no target to repeat, so it repeats its own name.
 
         string? confirmArgument = null;
 
         if (tier == AgentTier.Destructive)
         {
-            confirmArgument = PathParameter().Matches(path).Select(m => m.Groups[1].Value).LastOrDefault();
+            confirmArgument = operation.ConfirmTarget;
 
             properties[ConfirmArgumentName] = new JsonObject
             {
                 ["type"] = "string",
                 ["description"] = confirmArgument is null
-                    ? $"This cannot be undone. Repeat the tool's name, \"{name}\", to confirm."
+                    ? $"This cannot be undone. Repeat the operation's name, \"{operation.OperationId}\", to confirm."
                     : $"This cannot be undone. Repeat the value of {confirmArgument} exactly, to confirm "
                       + "that this is the target you mean.",
             };
@@ -269,95 +145,8 @@ public static partial class OpenApiToolCatalog
             InputSchema = inputSchema,
             Tier = tier,
             ConfirmArgument = confirmArgument,
-            Handler = (api, args, ct) => Send(api, method, path, parameters, hasBody, bodyRequired, args, ct),
+            Operation = operation,
+            Handler = operation.SendAsync,
         };
-    }
-
-    /// <summary>Turns a tool call's arguments into the request the operation describes, and sends it.</summary>
-    private static Task<ApiResult> Send(
-        EntKubeApiClient api, string method, string pathTemplate, List<Parameter> parameters,
-        bool hasBody, bool bodyRequired, JsonObject? args, CancellationToken ct)
-    {
-        // Everything is checked before anything is sent, so a model that left out an argument
-        // learns which one without half a request having reached the API.
-        foreach (Parameter parameter in parameters.Where(p => p.Required))
-        {
-            if (string.IsNullOrWhiteSpace(EntKubeApiClient.OptionalString(args, parameter.Name)))
-            {
-                throw new ArgumentException($"The '{parameter.Name}' argument is required.");
-            }
-        }
-
-        JsonNode? body = hasBody ? args?[BodyArgumentName]?.DeepClone() : null;
-
-        if (bodyRequired && body is null)
-        {
-            throw new ArgumentException($"The '{BodyArgumentName}' argument is required: this operation takes a JSON body.");
-        }
-
-        string path = pathTemplate;
-
-        foreach (Parameter parameter in parameters.Where(p => p.In == "path"))
-        {
-            string value = EntKubeApiClient.OptionalString(args, parameter.Name)!.Trim();
-            path = path.Replace("{" + parameter.Name + "}", Uri.EscapeDataString(value), StringComparison.Ordinal);
-        }
-
-        path += EntKubeApiClient.QueryString([.. parameters
-            .Where(p => p.In == "query")
-            .Select(p => (p.Name, EntKubeApiClient.OptionalString(args, p.Name)))]);
-
-        return api.SendAsync(new HttpMethod(method.ToUpperInvariant()), path, body, ct);
-    }
-
-    /// <summary>
-    /// Inlines every <c>$ref</c> so a model sees the whole shape in the tool's own schema — it
-    /// is never shown the document's components section, so a reference would point nowhere.
-    /// A schema that refers to itself is cut off at the repeat rather than expanded forever.
-    /// </summary>
-    private static JsonNode? Resolve(JsonNode? node, JsonObject schemas, HashSet<string> expanding)
-    {
-        switch (node)
-        {
-            case JsonObject obj when obj["$ref"]?.GetValue<string>() is string reference:
-            {
-                string schemaName = reference[(reference.LastIndexOf('/') + 1)..];
-
-                if (expanding.Contains(schemaName) || schemas[schemaName] is not JsonObject target)
-                {
-                    return new JsonObject { ["type"] = "object" };
-                }
-
-                expanding.Add(schemaName);
-                JsonObject resolved = Resolve(target, schemas, expanding) as JsonObject ?? [];
-                expanding.Remove(schemaName);
-
-                // Keys written beside the reference (a description, usually) say something about
-                // this use of the schema, so they win over the schema's own.
-                foreach ((string key, JsonNode? value) in obj.Where(kv => kv.Key != "$ref"))
-                {
-                    resolved[key] = Resolve(value, schemas, expanding);
-                }
-
-                return resolved;
-            }
-
-            case JsonObject obj:
-            {
-                JsonObject copy = [];
-                foreach ((string key, JsonNode? value) in obj)
-                {
-                    copy[key] = Resolve(value, schemas, expanding);
-                }
-
-                return copy;
-            }
-
-            case JsonArray array:
-                return new JsonArray([.. array.Select(item => Resolve(item, schemas, expanding))]);
-
-            default:
-                return node?.DeepClone();
-        }
     }
 }
