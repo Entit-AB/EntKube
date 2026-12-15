@@ -9,109 +9,50 @@ using Xunit;
 namespace EntKube.Web.Tests;
 
 /// <summary>
-/// Every route on the public API can be reached from the MCP server, or is named here with a reason.
+/// Every route on the public API can be reached from the MCP server, or the API itself says
+/// agents may not use it.
 ///
 /// <para><b>Why this exists.</b> <c>CliEndpointParityTests</c> was written after seven of
-/// twenty-three endpoints turned out to have no CLI command — found by comparing the two surfaces,
-/// not by anyone noticing. The MCP server was in exactly that state and nothing was measuring it:
-/// it reached <b>17 of the API's 23</b> routes, missing <c>GET /cost/months</c>,
-/// <c>GET /cost-rates</c>, <c>GET /cost-rates/{clusterId}</c>, <c>PUT</c> and <c>DELETE</c> on that
-/// path, and <c>POST /apps/{appId}/secrets/sync</c>. Three were closed by adding read tools; the
-/// three writes are exempted below, each with its own reason.</para>
+/// twenty-three endpoints turned out to have no CLI command. The MCP server was in the same state
+/// — 17 of 23 routes — and nothing was measuring it.</para>
 ///
-/// <para>⚠️ <b>The route a tool requests is discovered by RUNNING the tool.</b> An
-/// <see cref="McpTool"/>'s path is interpolated inside its handler delegate, so there is nothing to
-/// read — and the CLI ratchet already learned this lesson the expensive way: regexing paths out of
-/// C# source found three of sixteen, because interpolation holes contain quotes. Each handler is
-/// invoked against a recording transport and asked what it actually requested. The alternative — a
-/// declarative path template stored on <c>McpTool</c> beside the handler — would be the same fact
-/// written twice, and this codebase has already had to make one such pair derived rather than
-/// duplicated (the scope a route requires).</para>
+/// <para><b>What changed (2026-12-15).</b> The tools are no longer written by hand: the MCP server
+/// builds them from the OpenAPI document, so a route with a tier is a tool by construction. What
+/// this ratchet still guards is the construction itself — that every tool the catalogue builds
+/// actually requests the route it came from, and that the only routes without a tool are the ones
+/// the document marks <c>none</c>. The reasons for those used to live in a dictionary here; they
+/// now live on the endpoints, in <c>x-entkube-agent-note</c>, where
+/// <c>AgentExposureDocumentTests</c> asserts each one is stated.</para>
+///
+/// <para>⚠️ <b>The route a tool requests is discovered by RUNNING the tool.</b> Each handler is
+/// invoked against a recording transport and asked what it actually requested, so a catalogue that
+/// built paths wrongly cannot pass by reading its own input back.</para>
 /// </summary>
 [Collection(ApiSurfaceCollection.Name)]
 public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
 {
-    /// <summary>
-    /// Routes the MCP server deliberately does not expose. Each entry is a decision with a reason,
-    /// not a gap that happens to be known about.
-    ///
-    /// <para>⚠️ Three of these are the writes on the cost surface and the secret surface, and they
-    /// are absent on purpose rather than pending. The caller here is a language model, not a script
-    /// whose behaviour someone reviewed; the existing write tools are gated behind
-    /// <c>--allow-write</c> AND the token's scopes, and widening that surface is a thing to be
-    /// asked for, not inferred from a parity count. <b>Symmetry is not a reason to hand a model a
-    /// capability.</b></para>
-    /// </summary>
-    private const string TicketsAreNotForAModel =
-        "tickets carry customers' correspondence, which here includes patient data; passing it to "
-        + "a language model is processing that needs a DPA (§17) and the customer's approval (§18)";
+    /// <summary>The committed document, as JSON — the one the MCP binary embeds.</summary>
+    private static JsonObject CommittedDocument() =>
+        JsonNode.Parse(File.ReadAllText(ApiDocumentSnapshotTests.Path_))!.AsObject();
 
-    private static readonly Dictionary<string, string> NoToolByDesign = new(StringComparer.Ordinal)
+    /// <summary>The routes the committed document keeps from agents, as "VERB /path" with parameters flattened.</summary>
+    private static HashSet<string> KeptFromAgents()
     {
-        // ⚠️ This reason USED to be "the shared client has no body-carrying verb at all, so
-        // this is unreachable by construction rather than by choice". That stopped being true
-        // when EntKubeApiClient gained SendJsonAsync for the generated client, and nothing went
-        // red: a ratchet asserts the NUMBER of exemptions, never the explanation, so a reason can
-        // rot indefinitely while the count stays right. An exemption justified by "impossible" is
-        // also the one most easily widened later — once it IS possible, the stated objection has
-        // already been conceded.
-        //
-        // So it is written as the decision it actually is, which is the same decision as the
-        // DELETE below.
-        ["PUT /api/v1/cost-rates/{}"] =
-            "rewriting a cluster's price sheet changes what a customer is invoiced. A model that "
-            + "did this while investigating a cost question would cause a billing incident with no "
-            + "obvious cause — the same reason as the DELETE below, and it was always the real one",
+        HashSet<string> kept = [];
 
-        ["DELETE /api/v1/cost-rates/{}"] =
-            "deleting a cluster's price sheet silently re-prices it against the installation-wide "
-            + "defaults, which changes what a customer is invoiced. A model that did this while "
-            + "investigating a cost question would cause a billing incident with no obvious cause",
+        foreach ((string path, JsonNode? operations) in CommittedDocument()["paths"]!.AsObject())
+        {
+            foreach ((string method, JsonNode? operation) in operations!.AsObject())
+            {
+                if (operation?["x-entkube-agent-tier"]?.GetValue<string>() == "none")
+                {
+                    kept.Add($"{method.ToUpperInvariant()} {System.Text.RegularExpressions.Regex.Replace(path, "\\{[^}]+\\}", "{}")}");
+                }
+            }
+        }
 
-        ["POST /api/v1/apps/{}/secrets/sync"] =
-            "this writes Secrets into live clusters. The read tools exist so a model can explain "
-            + "and propose; applying credentials is the operator's move",
-
-        // ── Tickets: one reason, ten operations ──
-        //
-        // A ticket is customer correspondence, and for the agreement the support module was built
-        // for that includes patient data. Handing it to a language model is exactly the processing
-        // §17 (DPA) and §18 (processor approval) govern, and the reason the support mail analyst
-        // has no model behind it (docs/application-management.md). The read routes are the
-        // dangerous half — a model reading the queue IS the transfer — so they are exempt with the
-        // writes, not instead of them. Lifting this is a decision for whoever signs the agreement.
-        ["GET /api/v1/tickets"] = TicketsAreNotForAModel,
-        ["GET /api/v1/tickets/{}"] = TicketsAreNotForAModel,
-        ["GET /api/v1/tickets/search"] = TicketsAreNotForAModel,
-        ["POST /api/v1/tickets/{}/tags"] = TicketsAreNotForAModel,
-        ["DELETE /api/v1/tickets/{}/tags/{}"] = TicketsAreNotForAModel,
-        ["POST /api/v1/tickets/{}/links"] = TicketsAreNotForAModel,
-        ["DELETE /api/v1/tickets/{}/links/{}"] = TicketsAreNotForAModel,
-        ["POST /api/v1/tickets/{}/merge"] = TicketsAreNotForAModel,
-        ["PUT /api/v1/tickets/{}/reminder"] = TicketsAreNotForAModel,
-        ["DELETE /api/v1/tickets/{}/reminder"] = TicketsAreNotForAModel,
-        ["POST /api/v1/tickets/{}/notes"] = TicketsAreNotForAModel,
-
-        // ── SCIM: one reason, seven operations ──
-        //
-        // scim:provision is its own scope precisely because the token holding it is handed to a
-        // directory connector and has no business reading clusters or syncing apps. The inverse is
-        // just as true: nothing that reads clusters has any business provisioning people. A tool
-        // that disables a user account is not a tool a language model should hold.
-        //
-        // ⚠️ This used to add "and three of these need a request body the shared client cannot
-        // send regardless" — a second, weaker reason that is no longer true since SendJsonAsync
-        // was added. It is gone rather than corrected: the scope argument above stands on its
-        // own, and a reason that depends on a missing capability expires the moment the
-        // capability arrives.
-        ["GET /scim/v2/ServiceProviderConfig"] = "SCIM is a directory connector's surface, not a model's",
-        ["GET /scim/v2/Users"] = "SCIM is a directory connector's surface, not a model's",
-        ["POST /scim/v2/Users"] = "SCIM is a directory connector's surface, not a model's",
-        ["GET /scim/v2/Users/{}"] = "SCIM is a directory connector's surface, not a model's",
-        ["PUT /scim/v2/Users/{}"] = "SCIM is a directory connector's surface, not a model's",
-        ["PATCH /scim/v2/Users/{}"] = "SCIM is a directory connector's surface, not a model's",
-        ["DELETE /scim/v2/Users/{}"] = "SCIM is a directory connector's surface, not a model's",
-    };
+        return kept;
+    }
 
     /// <summary>The stub a route parameter is filled with, chosen so it survives URL-escaping unchanged.</summary>
     private const string Stub = "STUB";
@@ -150,7 +91,7 @@ public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
         List<string> routes = [];
         List<string> failed = [];
 
-        foreach (McpTool tool in EntKubeTools.All)
+        foreach (McpTool tool in McpServerTests.CommittedTools())
         {
             int before = transport.Seen.Count;
             try
@@ -176,7 +117,11 @@ public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
         return (routes, failed);
     }
 
-    /// <summary>Fills every property the tool's schema declares required with <see cref="Stub"/>.</summary>
+    /// <summary>
+    /// Fills every property the tool's schema declares required with <see cref="Stub"/> — a body
+    /// with an empty object, and a confirmation with the same stub its target got, so a
+    /// destructive tool is measured rather than refused.
+    /// </summary>
     private static JsonObject StubArgsFor(McpTool tool)
     {
         JsonObject args = [];
@@ -187,7 +132,7 @@ public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
             {
                 if (name?.GetValue<string>() is { Length: > 0 } key)
                 {
-                    args[key] = Stub;
+                    args[key] = key == "body" ? new JsonObject() : Stub;
                 }
             }
         }
@@ -212,7 +157,7 @@ public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
             "every tool must be runnable from its own declared schema, or this ratchet silently "
             + "stops measuring it:\n  " + string.Join("\n  ", failed));
 
-        routes.Should().HaveCount(EntKubeTools.All.Count,
+        routes.Should().HaveCount(McpServerTests.CommittedTools().Count,
             "each tool must contribute exactly one route, or the comparison below is over a "
             + "partial surface");
 
@@ -226,13 +171,15 @@ public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
     {
         List<string> mcp = McpSurface().Routes;
 
+        HashSet<string> kept = KeptFromAgents();
+
         List<string> unreachable =
-            [.. fixture.ApiSurface.Where(r => !mcp.Contains(r) && !NoToolByDesign.ContainsKey(r))];
+            [.. fixture.ApiSurface.Where(r => !mcp.Contains(r) && !kept.Contains(r))];
 
         unreachable.Should().BeEmpty(
             "an endpoint with no client is indistinguishable, from an operator's seat, from an "
-            + "endpoint that does not exist — and worse, because it looks like progress. Add a "
-            + "tool to EntKubeTools.All, or name it in NoToolByDesign with the reason:\n  "
+            + "endpoint that does not exist. Give the endpoint a tier (it is a tool from then on), or "
+            + "keep it from agents with NotForAgents and the reason:\n  "
             + string.Join("\n  ", unreachable));
     }
 
@@ -248,34 +195,6 @@ public class McpEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
         dead.Should().BeEmpty(
             "these tools request something no route answers, so they fail at the moment a model "
             + "trusts them:\n  " + string.Join("\n  ", dead));
-    }
-
-    /// <summary>
-    /// The exemption list must not outlive its exemptions — the failure mode of every allow-list
-    /// in this repo. An entry naming a route the API no longer serves is a line nobody deletes
-    /// unless something fails.
-    /// </summary>
-    [Fact]
-    public void The_exemption_list_names_only_routes_that_still_exist()
-    {
-        foreach (string exempt in NoToolByDesign.Keys)
-        {
-            fixture.ApiSurface.Should().Contain(exempt,
-                $"'{exempt}' is exempted from needing an MCP tool, but the API no longer serves "
-                + "it — delete the exemption rather than leaving it to be trusted");
-        }
-    }
-
-    /// <summary>Every exemption carries a reason, because a bare allow-list entry explains nothing.</summary>
-    [Fact]
-    public void Every_exemption_states_why()
-    {
-        List<string> unexplained =
-            [.. NoToolByDesign.Where(e => e.Value.Length < 40).Select(e => e.Key)];
-
-        unexplained.Should().BeEmpty(
-            "an exemption with no stated reason is a silent gap with extra steps:\n  "
-            + string.Join("\n  ", unexplained));
     }
 
     /// <summary>

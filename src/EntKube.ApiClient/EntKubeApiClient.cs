@@ -171,6 +171,14 @@ public sealed class EntKubeApiClient : IDisposable
         HttpMethod method, string path, object payload, CancellationToken ct = default) =>
         SendAsync(method, path, ct, payload);
 
+    /// <summary>
+    /// Sends any method, with a JSON body when one is given and none when it is null. The MCP
+    /// server's tools are built from the API's document rather than written per route, so they
+    /// need one way to send whatever verb an operation names.
+    /// </summary>
+    public Task<ApiResult> SendAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct = default) =>
+        SendAsync(method, path, ct, body);
+
     private async Task<ApiResult> SendAsync(
         HttpMethod method, string path, CancellationToken ct, object? payload = null)
     {

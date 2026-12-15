@@ -12,10 +12,19 @@ namespace EntKube.Web.Tests;
 /// </summary>
 public class McpServerTests
 {
-    private static McpServer Server(bool allowWrite = false) =>
-        // The client is never reached by these tests: every case here is decided before
-        // a request would be made, which is exactly the boundary worth pinning.
-        new(new EntKubeApiClient("https://entkube.invalid", "ekp_test"), allowWrite);
+    /// <summary>
+    /// The tools as the committed document describes them: the same catalogue a server built
+    /// from this source would hand a model.
+    /// </summary>
+    internal static IReadOnlyList<McpTool> CommittedTools() =>
+        OpenApiToolCatalog.FromDocument(
+            JsonNode.Parse(File.ReadAllText(ApiDocumentSnapshotTests.Path_))!.AsObject());
+
+    private static McpServer Server(AgentTier ceiling = AgentTier.Read, HttpMessageHandler? transport = null) =>
+        // Without a transport the client is never reached: every case that passes none is
+        // decided before a request would be made, which is exactly the boundary worth pinning.
+        new(new EntKubeApiClient("https://entkube.invalid", "ekp_test", transport: transport),
+            CommittedTools(), ceiling);
 
     private static JsonObject Request(string method, JsonNode? id, JsonObject? parameters = null)
     {
@@ -67,8 +76,8 @@ public class McpServerTests
     [Fact]
     public async Task Initialize_instructions_state_whether_writes_are_possible()
     {
-        JsonObject? readOnly = await Server(allowWrite: false).HandleAsync(Request("initialize", 1));
-        JsonObject? writable = await Server(allowWrite: true).HandleAsync(Request("initialize", 1));
+        JsonObject? readOnly = await Server(AgentTier.Read).HandleAsync(Request("initialize", 1));
+        JsonObject? writable = await Server(AgentTier.Write).HandleAsync(Request("initialize", 1));
 
         readOnly!["result"]!["instructions"]!.GetValue<string>().Should().Contain("read-only");
         writable!["result"]!["instructions"]!.GetValue<string>().Should().Contain("confirm with the user");
@@ -117,31 +126,56 @@ public class McpServerTests
         response!["error"]!["code"]!.GetValue<int>().Should().Be(McpProtocol.InvalidRequest);
     }
 
-    // ── Tool listing and the write gate ──
+    // ── Tool listing and the three gates ──
 
-    [Fact]
-    public async Task Read_only_mode_lists_no_write_tools()
+    private static async Task<List<string>> ListedAsync(AgentTier ceiling)
     {
-        JsonObject? response = await Server(allowWrite: false).HandleAsync(Request("tools/list", 1));
+        JsonObject? response = await Server(ceiling).HandleAsync(Request("tools/list", 1));
 
-        JsonArray tools = response!["result"]!["tools"]!.AsArray();
-        List<string> names = [.. tools.Select(t => t!["name"]!.GetValue<string>())];
-
-        names.Should().Contain("entkube_list_clusters");
-        names.Should().NotContain("entkube_sync_deployment");
-        names.Should().NotContain("entkube_restart_workload");
+        return [.. response!["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>())];
     }
 
     [Fact]
-    public async Task Write_mode_lists_the_write_tools()
+    public async Task Read_only_mode_lists_reads_and_nothing_that_changes_state()
     {
-        JsonObject? response = await Server(allowWrite: true).HandleAsync(Request("tools/list", 1));
+        List<string> names = await ListedAsync(AgentTier.Read);
 
-        List<string> names = [.. response!["result"]!["tools"]!.AsArray()
-            .Select(t => t!["name"]!.GetValue<string>())];
+        names.Should().Contain("entkube_list_clusters");
+        names.Should().NotContain("entkube_sync_deployment");
+        names.Should().NotContain("entkube_restart_deployment");
+        names.Should().NotContain("entkube_delete_cost_rate");
+    }
+
+    [Fact]
+    public async Task Write_mode_adds_the_writes_but_not_what_destroys()
+    {
+        List<string> names = await ListedAsync(AgentTier.Write);
+
+        names.Should().Contain("entkube_list_clusters");
+        names.Should().Contain("entkube_sync_deployment");
+        names.Should().Contain("entkube_restart_deployment");
+        names.Should().NotContain("entkube_delete_cost_rate");
+        names.Should().NotContain("entkube_set_cost_rate");
+    }
+
+    [Fact]
+    public async Task Destructive_mode_lists_everything_an_agent_may_use()
+    {
+        List<string> names = await ListedAsync(AgentTier.Destructive);
 
         names.Should().Contain("entkube_sync_deployment");
-        names.Should().Contain("entkube_restart_workload");
+        names.Should().Contain("entkube_delete_cost_rate");
+        names.Should().Contain("entkube_set_cost_rate");
+    }
+
+    [Theory]
+    [InlineData(AgentTier.Read)]
+    [InlineData(AgentTier.Destructive)]
+    public async Task Tickets_and_scim_are_listed_at_no_tier(AgentTier ceiling)
+    {
+        List<string> names = await ListedAsync(ceiling);
+
+        names.Should().NotContain(n => n.Contains("ticket") || n.Contains("scim"));
     }
 
     [Fact]
@@ -149,7 +183,7 @@ public class McpServerTests
     {
         // "Hidden by configuration" and "does not exist" are different problems, and
         // saying which saves a debugging round trip.
-        JsonObject? response = await Server(allowWrite: false)
+        JsonObject? response = await Server(AgentTier.Read)
             .HandleAsync(Request("tools/call", 1, CallTool("entkube_sync_deployment")));
 
         response!["result"]!["isError"]!.GetValue<bool>().Should().BeTrue();
@@ -158,9 +192,67 @@ public class McpServerTests
     }
 
     [Fact]
+    public async Task Calling_a_hidden_destructive_tool_names_the_flag_it_needs()
+    {
+        JsonObject? response = await Server(AgentTier.Write)
+            .HandleAsync(Request("tools/call", 1, CallTool("entkube_delete_cost_rate")));
+
+        response!["result"]!["isError"]!.GetValue<bool>().Should().BeTrue();
+        response["result"]!["content"]![0]!["text"]!.GetValue<string>()
+            .Should().Contain("--allow-destructive");
+    }
+
+    // ── The confirmation a destructive call must carry ──
+
+    private sealed class CountingTransport : HttpMessageHandler
+    {
+        public List<string> Seen { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Seen.Add($"{request.Method.Method} {request.RequestUri!.AbsolutePath}");
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NoContent));
+        }
+    }
+
+    [Fact]
+    public async Task A_destructive_call_without_its_confirmation_is_refused_before_anything_is_sent()
+    {
+        CountingTransport transport = new();
+        JsonObject? response = await Server(AgentTier.Destructive, transport).HandleAsync(Request("tools/call", 1,
+            CallTool("entkube_delete_cost_rate", new JsonObject { ["clusterId"] = "c1" })));
+
+        response!["result"]!["isError"]!.GetValue<bool>().Should().BeTrue();
+        response["result"]!["content"]![0]!["text"]!.GetValue<string>().Should().Contain("confirm");
+        transport.Seen.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_confirmation_naming_a_different_target_is_refused()
+    {
+        CountingTransport transport = new();
+        JsonObject? response = await Server(AgentTier.Destructive, transport).HandleAsync(Request("tools/call", 1,
+            CallTool("entkube_delete_cost_rate", new JsonObject { ["clusterId"] = "c1", ["confirm"] = "c2" })));
+
+        response!["result"]!["isError"]!.GetValue<bool>().Should().BeTrue();
+        transport.Seen.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_confirmed_destructive_call_goes_through()
+    {
+        CountingTransport transport = new();
+        JsonObject? response = await Server(AgentTier.Destructive, transport).HandleAsync(Request("tools/call", 1,
+            CallTool("entkube_delete_cost_rate", new JsonObject { ["clusterId"] = "c1", ["confirm"] = "c1" })));
+
+        response!["result"]!["isError"]!.GetValue<bool>().Should().BeFalse();
+        transport.Seen.Should().Equal("DELETE /api/v1/cost-rates/c1");
+    }
+
+    [Fact]
     public async Task Calling_a_tool_that_does_not_exist_says_so()
     {
-        JsonObject? response = await Server(allowWrite: true)
+        JsonObject? response = await Server(AgentTier.Write)
             .HandleAsync(Request("tools/call", 1, CallTool("entkube_nonsense")));
 
         response!["result"]!["content"]![0]!["text"]!.GetValue<string>()
@@ -193,7 +285,10 @@ public class McpServerTests
     [Fact]
     public void Every_tool_has_a_name_description_and_object_schema()
     {
-        foreach (McpTool tool in EntKubeTools.All)
+        IReadOnlyList<McpTool> tools = CommittedTools();
+        tools.Should().HaveCountGreaterThan(30, "an empty catalogue would pass every check here");
+
+        foreach (McpTool tool in tools)
         {
             tool.Name.Should().StartWith("entkube_");
             tool.Description.Should().NotBeNullOrWhiteSpace();
@@ -204,25 +299,16 @@ public class McpServerTests
     [Fact]
     public void Tool_names_are_unique()
     {
-        EntKubeTools.All.Select(t => t.Name).Should().OnlyHaveUniqueItems();
+        CommittedTools().Select(t => t.Name).Should().OnlyHaveUniqueItems();
     }
 
     [Fact]
-    public void Every_cluster_changing_tool_is_marked_as_a_write()
+    public void Every_cluster_changing_tool_needs_at_least_write()
     {
         // If this ever fails, a mutating tool has become reachable in read-only mode.
-        foreach (string name in new[] { "entkube_sync_deployment", "entkube_restart_workload" })
+        foreach (string name in new[] { "entkube_sync_deployment", "entkube_restart_deployment", "entkube_stop_virtual_machine" })
         {
-            EntKubeTools.All.Single(t => t.Name == name).IsWrite.Should().BeTrue();
-        }
-    }
-
-    [Fact]
-    public void Write_tool_descriptions_warn_that_they_change_live_clusters()
-    {
-        foreach (McpTool tool in EntKubeTools.All.Where(t => t.IsWrite && t.Name != "entkube_acknowledge_finding"))
-        {
-            tool.Description.Should().Contain("CHANGES A LIVE CLUSTER");
+            CommittedTools().Single(t => t.Name == name).Tier.Should().BeOneOf(AgentTier.Write, AgentTier.Destructive);
         }
     }
 
@@ -231,7 +317,7 @@ public class McpServerTests
     {
         // The most dangerous possible misreading of this data, so it belongs in the
         // description the model actually sees.
-        EntKubeTools.All.Single(t => t.Name == "entkube_supply_chain")
+        CommittedTools().Single(t => t.Name == "entkube_list_supply_chain_findings")
             .Description.Should().Contain("NOT a clean image");
     }
 
@@ -242,7 +328,7 @@ public class McpServerTests
     {
         // The stdio transport is newline-delimited: an embedded newline splits one
         // message into two and desynchronises the stream permanently.
-        JsonObject? response = await Server(allowWrite: true).HandleAsync(Request("tools/list", 1));
+        JsonObject? response = await Server(AgentTier.Write).HandleAsync(Request("tools/list", 1));
 
         string json = response!.ToJsonString(McpProtocol.JsonOptions);
 
