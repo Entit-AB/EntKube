@@ -28,6 +28,12 @@ public sealed class DashboardPanel
     public string? Service { get; set; }     // MetricSeries scope / ServiceRed
     public string? Namespace { get; set; }   // LogVolume
     public string? MatchText { get; set; }   // LogVolume
+
+    /// <summary>LogVolume: the one workload to count, by name — a Deployment, StatefulSet and so on. Blank counts the whole namespace.</summary>
+    public string? Workload { get; set; }
+
+    /// <summary>LogVolume: the one pod to count, or the start of its name. Blank counts every pod.</summary>
+    public string? Pod { get; set; }
     public string? Query { get; set; }       // LogQuery
     /// <summary>Bootstrap grid width (columns of 12); 6 = half, 12 = full.</summary>
     public int Width { get; set; } = 6;

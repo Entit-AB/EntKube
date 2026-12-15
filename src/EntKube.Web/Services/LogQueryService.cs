@@ -177,10 +177,25 @@ public class LogQueryService(
     public async Task<KubernetesOperationResult<List<LokiLogStream>>> QueryAsync(
         Guid tenantId, Guid clusterId, LogQueryFilter filter, DateTime from, DateTime to, int limit = 200,
         LogBackendKind backend = LogBackendKind.Auto, CancellationToken ct = default)
-        => await UseNativeAsync(tenantId, clusterId, backend, ct)
+    {
+        KubernetesOperationResult<List<LokiLogStream>> result = await UseNativeAsync(tenantId, clusterId, backend, ct)
             ? await Native(tenantId).QueryAsync(clusterId, filter, from, to, limit, ct)
             // Loki path: minLevel is re-applied client-side by the viewer; attribute filters are native-only.
-            : await loki.QueryRangeMultiAsync(tenantId, clusterId, filter.Namespaces, filter.Pod, filter.Container, filter.Text, from, to, limit, ct);
+            : await loki.QueryRangeMultiAsync(
+                tenantId, clusterId, filter.Namespaces, filter.Pod, filter.Container, filter.Text, from, to, limit, ct,
+                filter.Workload);
+
+        // Every store was asked for the one workload already. What it answered is checked here all
+        // the same, because the stores are not equally able to keep to it: the pattern they are
+        // given is slightly wider than the workload, and an in-cluster node older than this filter
+        // ignores it and answers with the whole namespace.
+        if (filter.Workload is not null && result.IsSuccess && result.Data is not null)
+        {
+            return KubernetesOperationResult<List<LokiLogStream>>.Success(filter.Workload.StreamsOf(result.Data));
+        }
+
+        return result;
+    }
 
     /// <summary>
     /// Log-volume histogram for the native store; returns an empty set for Loki-backed clusters

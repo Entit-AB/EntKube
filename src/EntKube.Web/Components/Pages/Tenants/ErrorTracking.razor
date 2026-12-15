@@ -10,7 +10,30 @@
         <h6 class="mb-0">Error tracking</h6>
         <small class="text-muted">Error logs and browser errors, grouped into issues. Resolve one and it reopens if it comes back.</small>
     </div>
-    <div class="d-flex align-items-center gap-2">
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        @* Where an issue comes from, in the order an operator narrows it: the cluster, the
+           namespace, the workload. Each list holds only what the issues on screen actually name. *@
+        <select class="form-select form-select-sm" style="width:auto" aria-label="Cluster" data-filter="cluster" @bind="scopeFilter">
+            <option value="">All clusters and sites</option>
+            @foreach (string scope in Named(issue => issue.ScopeName))
+            {
+                <option value="@scope">@scope</option>
+            }
+        </select>
+        <select class="form-select form-select-sm" style="width:auto" aria-label="Namespace" data-filter="namespace" @bind="namespaceFilter">
+            <option value="">All namespaces</option>
+            @foreach (string ns in Named(issue => issue.Namespace))
+            {
+                <option value="@ns">@ns</option>
+            }
+        </select>
+        <select class="form-select form-select-sm" style="width:auto" aria-label="Workload" data-filter="workload" @bind="workloadFilter">
+            <option value="">All workloads</option>
+            @foreach (string workload in Named(issue => issue.Workload))
+            {
+                <option value="@workload">@workload</option>
+            }
+        </select>
         <select class="form-select form-select-sm" style="width:auto" aria-label="Status" @bind="statusFilter" @bind:after="ReloadAsync">
             <option value="">All statuses</option>
             @foreach (ErrorIssueStatus s in Enum.GetValues<ErrorIssueStatus>())
@@ -35,7 +58,11 @@ else
         <table class="table table-sm table-hover align-middle small">
             <thead><tr><th>Issue</th><th>Where</th><th class="text-end">Events</th><th>First seen</th><th>Last seen</th><th>Status</th></tr></thead>
             <tbody>
-                @foreach (ErrorIssue issue in issues)
+                @if (!Shown.Any())
+                {
+                    <tr><td colspan="6" class="text-center text-muted py-3">No issue matches the cluster, namespace and workload chosen above.</td></tr>
+                }
+                @foreach (ErrorIssue issue in Shown)
                 {
                     <tr class="@(selected?.Id == issue.Id ? "table-active" : "")" style="cursor:pointer" @onclick="() => selected = issue">
                         <td class="font-monospace text-truncate" style="max-width:420px">
@@ -117,6 +144,24 @@ else
     private List<ErrorIssue> issues = [];
     private ErrorIssue? selected;
     private string statusFilter = nameof(ErrorIssueStatus.Open);
+    private string scopeFilter = "";
+    private string namespaceFilter = "";
+    private string workloadFilter = "";
+
+    // The issues left once the cluster, namespace and workload chosen above are applied. They
+    // narrow what is already listed, so choosing one asks the store nothing.
+    private IEnumerable<ErrorIssue> Shown => issues.Where(issue =>
+        (scopeFilter.Length == 0 || issue.ScopeName == scopeFilter)
+        && (namespaceFilter.Length == 0 || issue.Namespace == namespaceFilter)
+        && (workloadFilter.Length == 0 || issue.Workload == workloadFilter));
+
+    // The distinct values one of those three takes across the listed issues, for its picker.
+    private IEnumerable<string> Named(Func<ErrorIssue, string?> part) => issues
+        .Select(part)
+        .Where(value => !string.IsNullOrEmpty(value))
+        .Select(value => value!)
+        .Distinct()
+        .OrderBy(value => value, StringComparer.Ordinal);
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 

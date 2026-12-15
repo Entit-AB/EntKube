@@ -100,7 +100,7 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        string key = $"{ClusterId}|{From:o}|{To:o}|{Panel.Type}|{Panel.Metric}|{Panel.Service}|{Panel.Namespace}|{Panel.MatchText}|{Panel.Query}";
+        string key = $"{ClusterId}|{From:o}|{To:o}|{Panel.Type}|{Panel.Metric}|{Panel.Service}|{Panel.Namespace}|{Panel.MatchText}|{Panel.Workload}|{Panel.Pod}|{Panel.Query}";
         if (key == _lastKey) return;
         _lastKey = key;
         await RefreshAsync();
@@ -143,7 +143,12 @@
                     var filter = new LogQueryFilter
                     {
                         Namespaces = [Panel.Namespace],
-                        Text = string.IsNullOrEmpty(Panel.MatchText) ? null : Panel.MatchText
+                        Text = string.IsNullOrEmpty(Panel.MatchText) ? null : Panel.MatchText,
+
+                        // The panel names its workload without a kind, so any kind of that name
+                        // counts. A name that could not be a workload's narrows nothing.
+                        Workload = LogWorkload.TryCreate(null, Panel.Workload?.Trim()),
+                        Pod = string.IsNullOrWhiteSpace(Panel.Pod) ? null : Panel.Pod.Trim(),
                     };
                     var r = await Logs.GetHistogramAsync(TenantId, ClusterId, filter, From, To);
                     if (r.IsSuccess && r.Data is not null) histogram = r.Data;
@@ -163,7 +168,7 @@
         DashboardPanelType.MetricSeries => Panel.Metric ?? "metric",
         DashboardPanelType.ServiceRed => $"{Panel.Service} RED",
         DashboardPanelType.LogQuery => "log query",
-        _ => $"logs {Panel.Namespace}"
+        _ => string.IsNullOrWhiteSpace(Panel.Workload) ? $"logs {Panel.Namespace}" : $"logs {Panel.Namespace}/{Panel.Workload.Trim()}"
     };
 
     private string EmptyText => Panel.Type switch

@@ -19,6 +19,8 @@ logs
 | `timestamp` | Time. Set the range beside the query. Use it in `bin()` and `sort` |
 | `level` | `debug`, `info`, `warn`, `error` or `fatal`. A line with no detected level sorts below `debug` |
 | `namespace`, `pod`, `container`, `body`, `traceId` | Text |
+| `workload` | Text. The name of what owns the pod — a Deployment, StatefulSet, DaemonSet, Job or CronJob — read from the pod's name. A pod created by hand is its own workload |
+| `workloadKind` | `Deployment`, `StatefulSet`, `DaemonSetOrJob`, `CronJob` or `Pod`. A DaemonSet's pods and a Job's pods are named the same way, so the two share a kind |
 
 ## Stages
 
@@ -26,6 +28,7 @@ logs
 |---|---|
 | `where` | `where level >= error and not (pod startswith "canary")` |
 | `summarize` | `summarize count() by pod` |
+| | `summarize errors = count() by workload, workloadKind` |
 | | `summarize pods = dcount(pod) by namespace` |
 | | `summarize count() by bin(timestamp, 5m)` |
 | | `summarize count() by pattern(body)` |

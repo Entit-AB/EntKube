@@ -118,6 +118,37 @@ public sealed class SegmentLogEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task Query_WorkloadChosen_ReturnsOnlyThatWorkloadsPods()
+    {
+        // Arrange — three workloads share the namespace, and two of them share a name prefix:
+        // exactly the case a plain "pod name starts with api" filter gets wrong.
+        DateTime t0 = new(2026, 7, 7, 12, 0, 0, DateTimeKind.Utc);
+        ManagerWith(
+            Log(t0.AddSeconds(1), "prod", "api-7d9f8c6b5d-x2k4p", 2, "api replica one"),
+            Log(t0.AddSeconds(2), "prod", "api-7d9f8c6b5d-b7n2q", 2, "api replica two"),
+            Log(t0.AddSeconds(3), "prod", "api-gateway-5b6c7d8f9-zk2m4", 2, "gateway"),
+            Log(t0.AddSeconds(4), "prod", "api-0", 2, "a statefulset that is also called api"));
+        SegmentLogService svc = NewService();
+        LogQueryFilter filter = new()
+        {
+            Namespaces = ["prod"],
+            Workload = LogWorkload.TryCreate(LogWorkloadKind.Deployment, "api"),
+        };
+
+        // Act
+        KubernetesOperationResult<List<LokiLogStream>> result =
+            await svc.QueryAsync(_clusterId, filter, t0, t0.AddMinutes(1));
+        KubernetesOperationResult<List<LogHistogramBucket>> histogram =
+            await svc.GetHistogramAsync(_clusterId, filter, t0, t0.AddMinutes(1));
+
+        // Assert — the lines, and the volume strip drawn above them, describe the same two pods
+        result.IsSuccess.Should().BeTrue();
+        result.Data!.SelectMany(s => s.Entries).Select(e => e.Line)
+            .Should().BeEquivalentTo("api replica one", "api replica two");
+        histogram.Data!.Sum(b => b.Total).Should().Be(2);
+    }
+
+    [Fact]
     public async Task QueryByTrace_ReturnsAllLinesForTrace()
     {
         DateTime t0 = new(2026, 7, 7, 12, 0, 0, DateTimeKind.Utc);

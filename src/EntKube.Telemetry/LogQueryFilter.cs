@@ -11,6 +11,12 @@ public sealed record LogQueryFilter
 {
     public required IReadOnlyCollection<string> Namespaces { get; init; }
     public string? Pod { get; init; }
+
+    /// <summary>
+    /// The one workload whose pods to read — a Deployment, StatefulSet and so on — or null for
+    /// every pod the rest of the filter allows.
+    /// </summary>
+    public LogWorkload? Workload { get; init; }
     public string? Container { get; init; }
     public string? Text { get; init; }
     public LogLevel MinLevel { get; init; } = LogLevel.None;

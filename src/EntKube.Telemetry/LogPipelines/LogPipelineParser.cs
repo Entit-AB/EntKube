@@ -38,6 +38,11 @@ public static class LogPipelineParser
         new("container", LogColumnType.Text),
         new("body", LogColumnType.Text),
         new("traceId", LogColumnType.Text),
+
+        // What owns the pod, read from the pod's name: the name of the Deployment, StatefulSet and
+        // so on, and which of those it is. Last, so the columns before them keep their places.
+        new("workload", LogColumnType.Text),
+        new("workloadKind", LogColumnType.Text),
     ];
 
     public static (LogPipelineQuery? Query, LogPipelineError? Error) Parse(string? text)

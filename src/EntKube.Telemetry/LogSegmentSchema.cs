@@ -7,6 +7,7 @@ using Lucene.Net.Documents;
 using Lucene.Net.Index;
 using Lucene.Net.Search;
 using Lucene.Net.Util;
+using Lucene.Net.Util.Automaton;
 
 namespace EntKube.Telemetry;
 
@@ -135,6 +136,14 @@ public static class LogSegmentSchema
         // with prefix queries — no regex engine, and it rides the term index.
         if (!string.IsNullOrEmpty(f.Pod))
             q.Add(BuildPodQuery(f.Pod), Occur.MUST);
+
+        // A workload is asked for as the shape of its pods' names. The pattern starts with the
+        // workload's own name, so the index walks only the pod names beginning with it rather than
+        // every pod name in the segment.
+        if (f.Workload is not null)
+        {
+            q.Add(new RegexpQuery(new Term(Pod, f.Workload.PodPattern), RegExpSyntax.NONE), Occur.MUST);
+        }
 
         if (!string.IsNullOrEmpty(f.Container))
             q.Add(new TermQuery(new Term(Container, f.Container)), Occur.MUST);

@@ -137,7 +137,7 @@ public class LogPipelineEngineTests
 
     private static object?[] Line(
         int minute, LogLevel level, string pod, string body, string ns = "shop", string container = "app") =>
-        [T0.AddMinutes(minute), level, ns, pod, container, body, null];
+        [T0.AddMinutes(minute), level, ns, pod, container, body, null, "", ""];
 
     private static readonly List<object?[]> Lines =
     [
@@ -422,6 +422,49 @@ public class LogPipelinePushdownTests
                 return Task.FromResult(KubernetesOperationResult<List<LokiLogStream>>.Success(streams ?? []));
             },
             _ => Task.FromResult(KubernetesOperationResult<List<string>>.Success(namespaces ?? ["shop", "jobs"])));
+
+    [Fact]
+    public async Task RunAsync_GroupedByWorkload_CountsEveryReplicaUnderItsWorkload()
+    {
+        // Arrange — two replicas of one Deployment and a StatefulSet, as the log store returns them
+        List<LokiLogStream> streams =
+        [
+            Stream("api-7d9f8c6b5d-x2k4p", (LogLevel.Error, "boom"), (LogLevel.Error, "boom again")),
+            Stream("api-7d9f8c6b5d-b7n2q", (LogLevel.Error, "boom")),
+            Stream("postgres-0", (LogLevel.Error, "deadlock")),
+        ];
+        LogPipelineQuery query = LogPipelineParser.Parse(
+            "logs | summarize count() by workload, workloadKind | sort by workload asc").Query!;
+
+        // Act
+        KubernetesOperationResult<LogPipelineResult> result =
+            await LogPipelineEngine.RunAsync(query, Source(streams));
+
+        // Assert — a question about a workload is answered per workload, not per pod
+        result.IsSuccess.Should().BeTrue();
+        result.Data!.Rows.Select(r => string.Join(" ", r.Select(cell => LogPipelineFormat.Cell(cell))))
+            .Should().Equal("api Deployment 3", "postgres StatefulSet 1");
+    }
+
+    [Fact]
+    public void Pushdown_WorkloadNamed_NarrowsTheReadToThatWorkloadsPods()
+    {
+        // Act
+        LogQueryFilter f = Filter("logs | where namespace == \"shop\" and workload == \"api\"");
+
+        // Assert — only the name was given, so the read is narrowed to that name in any kind
+        f.Workload.Should().Be(LogWorkload.TryCreate(null, "api"));
+    }
+
+    [Fact]
+    public void Pushdown_WorkloadThatCouldNotBeAName_IsLeftForTheEngineToAnswer()
+    {
+        // Act
+        LogQueryFilter f = Filter("logs | where workload == \"not a name\"");
+
+        // Assert — nothing unsafe goes into the store's pattern; the engine still finds no rows
+        f.Workload.Should().BeNull();
+    }
 
     [Fact]
     public void Every_leading_condition_that_can_narrow_the_read_does()

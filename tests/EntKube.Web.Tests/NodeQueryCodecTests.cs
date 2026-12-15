@@ -34,6 +34,27 @@ public class NodeQueryCodecTests
     }
 
     [Fact]
+    public void A_log_search_for_one_workload_still_names_it_on_the_far_side()
+    {
+        // Arrange — the filter crosses to the in-cluster node as this body. A field the body does
+        // not carry is not an error there: it is a filter quietly dropped, and a whole namespace
+        // answered where one workload was asked for.
+        LogQueryFilter asked = new()
+        {
+            Namespaces = ["prod"],
+            Workload = LogWorkload.TryCreate(LogWorkloadKind.StatefulSet, "postgres"),
+        };
+        DateTime from = new(2026, 8, 27, 9, 0, 0, DateTimeKind.Utc);
+
+        // Act
+        LogSearchBody? decoded = NodeQuery.Decode<LogSearchBody>(
+            NodeQuery.Encode(LogSearchBody.ForFilter(asked, from, from.AddHours(1))));
+
+        // Assert
+        decoded!.ToFilter().Workload.Should().Be(asked.Workload);
+    }
+
+    [Fact]
     public void A_trace_query_survives_the_round_trip()
     {
         TraceQueryBody original = new()

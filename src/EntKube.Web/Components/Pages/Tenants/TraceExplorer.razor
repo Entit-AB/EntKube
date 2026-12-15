@@ -260,10 +260,17 @@ else
                     @if (traceLogs.Count > 0)
                     {
                         <div class="border rounded font-monospace console"  style="max-height:280px;overflow-y:auto">
-                            @foreach (LokiLogEntry e in traceLogs)
+                            @foreach ((LokiLogEntry e, string logNamespace, string logPod) in traceLogs)
                             {
                                 <div class="px-2 py-0 console-line" >
                                     <span class="console-gutter">@e.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff")</span>
+                                    @* A trace crosses services, so its lines come from several pods in
+                                       several namespaces. Each one says which, or the pane is a single
+                                       stream nobody can attribute. *@
+                                    @if (!string.IsNullOrEmpty(logPod))
+                                    {
+                                        <span class="ms-2 console-key" data-line-pod title="@TraceLogSource(logNamespace, logPod)">@logPod</span>
+                                    }
                                     <span class="ms-2" style="@LineStyle(e.DetectedLevel);font-size:.78rem;white-space:pre-wrap;word-break:break-all">@e.Line</span>
                                 </div>
                             }
@@ -378,7 +385,15 @@ ERROR checkout failed trace-id: 4bf92f35…</pre>
     private string? selectedTraceId;
     private List<SpanRecord> spans = [];
     private Dictionary<string, int> spanDepths = [];
-    private List<LokiLogEntry> traceLogs = [];
+    private List<(LokiLogEntry Entry, string Namespace, string Pod)> traceLogs = [];
+
+    private static string TraceLogSource(string ns, string pod)
+    {
+        LogWorkload? workload = LogWorkload.FromPod(pod);
+        string owner = workload is null ? "" : $" · {LogWorkload.KindLabel(workload.Kind)} {workload.Name}";
+
+        return $"namespace {ns}{owner}";
+    }
     private bool isLoadingTrace;
 
     protected override async Task OnParametersSetAsync()
@@ -548,7 +563,12 @@ ERROR checkout failed trace-id: 4bf92f35…</pre>
         KubernetesOperationResult<List<LokiLogStream>> l = await Logs.QueryByTraceAsync(ClusterId, traceId);
         if (l.IsSuccess && l.Data is not null)
             traceLogs = l.Data.Where(InNamespaceScope)
-                .SelectMany(s => s.Entries).OrderBy(e => e.Timestamp).ToList();
+                .SelectMany(s => s.Entries.Select(entry => (
+                    Entry: entry,
+                    Namespace: s.Labels.GetValueOrDefault("namespace", ""),
+                    Pod: s.Labels.GetValueOrDefault("pod", ""))))
+                .OrderBy(line => line.Entry.Timestamp)
+                .ToList();
 
         isLoadingTrace = false;
     }

@@ -101,6 +101,11 @@ public static class LogPipelineEngine
             case ("pod", LogCompareOp.Equal or LogCompareOp.StartsWith) when f.Pod is null && IsPlainName((string)c.Value):
                 return f with { Pod = (string)c.Value };
 
+            // Only a name was given, so the read is narrowed to that name in any kind. A value that
+            // could not be a Kubernetes name makes no workload and so narrows nothing.
+            case ("workload", LogCompareOp.Equal) when f.Workload is null:
+                return f with { Workload = LogWorkload.TryCreate(null, (string)c.Value) };
+
             case ("body", LogCompareOp.Has) when f.Text is null:
                 return f with { Text = (string)c.Value };
 
@@ -128,9 +133,18 @@ public static class LogPipelineEngine
             string pod = stream.Labels.GetValueOrDefault("pod", "");
             string container = stream.Labels.GetValueOrDefault("container", "");
 
+            // The store knows the pod; what owns it is read from the pod's name, once per stream.
+            LogWorkload? workload = LogWorkload.FromPod(pod);
+            string workloadName = workload?.Name ?? "";
+            string workloadKind = workload?.Kind?.ToString() ?? "";
+
             foreach (LokiLogEntry entry in stream.Entries)
             {
-                yield return [entry.Timestamp, entry.DetectedLevel, ns, pod, container, entry.Line, entry.TraceId];
+                yield return
+                [
+                    entry.Timestamp, entry.DetectedLevel, ns, pod, container, entry.Line, entry.TraceId,
+                    workloadName, workloadKind,
+                ];
             }
         }
     }
