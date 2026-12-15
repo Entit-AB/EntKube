@@ -18,6 +18,15 @@ namespace EntKube.Web.Services.Scim;
 /// </summary>
 public static class ScimEndpoints
 {
+    /// <summary>
+    /// Why no AI agent is handed SCIM, whatever flags its MCP server was started with. Carried
+    /// into the API document beside every SCIM operation.
+    /// </summary>
+    private const string ScimIsNotForAgents =
+        "SCIM is a directory connector's surface: scim:provision reaches every user account in the "
+        + "installation, across tenants, and a tool that disables people's accounts is not one a "
+        + "language model should hold";
+
     private const string BasePath = "/scim/v2";
 
     public static void MapScim(this WebApplication app)
@@ -29,6 +38,7 @@ public static class ScimEndpoints
         scim.MapGet("/ServiceProviderConfig",
             ScimOk<ScimServiceProviderConfigResponse> () =>
                 ScimOk<ScimServiceProviderConfigResponse>.Success(ServiceProviderConfigBody()))
+            .NotForAgents(ScimIsNotForAgents)
             .RequireApiScope("ScimGetServiceProviderConfig", ApiScopes.ScimProvision);
 
         scim.MapGet("/Users", async Task<ScimOk<ScimListResponse>> (
@@ -37,12 +47,14 @@ public static class ScimEndpoints
         {
             ScimResult result = await users.ListAsync(filter, startIndex ?? 1, count ?? 100, ct);
             return Ok<ScimListResponse>(result);
-        }).RequireApiScope("ScimListUsers", ApiScopes.ScimProvision)
+        }).NotForAgents(ScimIsNotForAgents)
+            .RequireApiScope("ScimListUsers", ApiScopes.ScimProvision)
             .ProducesScimError(StatusCodes.Status400BadRequest);
 
         scim.MapGet("/Users/{id}", async Task<ScimOk<ScimUserResponse>> (
             string id, ScimUserService users, CancellationToken ct) =>
             Ok<ScimUserResponse>(await users.GetAsync(id, ct)))
+            .NotForAgents(ScimIsNotForAgents)
             .RequireApiScope("ScimGetUser", ApiScopes.ScimProvision)
             .ProducesScimError(StatusCodes.Status404NotFound);
 
@@ -53,7 +65,8 @@ public static class ScimEndpoints
             return Created<ScimUserResponse>(body is null
                 ? ScimResult.BadRequest("A JSON body is required.")
                 : await users.CreateAsync(body, ct));
-        }).RequireApiScope("ScimCreateUser", ApiScopes.ScimProvision)
+        }).NotForAgents(ScimIsNotForAgents)
+            .RequireApiScope("ScimCreateUser", ApiScopes.ScimProvision)
             .ProducesScimError(StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
 
         scim.MapPut("/Users/{id}", async Task<ScimOk<ScimUserResponse>> (
@@ -63,7 +76,8 @@ public static class ScimEndpoints
             return Ok<ScimUserResponse>(body is null
                 ? ScimResult.BadRequest("A JSON body is required.")
                 : await users.ReplaceAsync(id, body, ct));
-        }).RequireApiScope("ScimReplaceUser", ApiScopes.ScimProvision)
+        }).NotForAgents(ScimIsNotForAgents)
+            .RequireApiScope("ScimReplaceUser", ApiScopes.ScimProvision)
             .ProducesScimError(StatusCodes.Status400BadRequest, StatusCodes.Status404NotFound);
 
         // The deprovisioning path in practice: Entra sends replace active=false here
@@ -75,12 +89,14 @@ public static class ScimEndpoints
             return Ok<ScimUserResponse>(body is null
                 ? ScimResult.BadRequest("A JSON body is required.")
                 : await users.PatchAsync(id, body, ct));
-        }).RequireApiScope("ScimPatchUser", ApiScopes.ScimProvision)
+        }).NotForAgents(ScimIsNotForAgents)
+            .RequireApiScope("ScimPatchUser", ApiScopes.ScimProvision)
             .ProducesScimError(StatusCodes.Status400BadRequest, StatusCodes.Status404NotFound, StatusCodes.Status409Conflict);
 
         scim.MapDelete("/Users/{id}", async Task<ScimNoContent> (
             string id, ScimUserService users, CancellationToken ct) =>
             NoContent(await users.DeleteAsync(id, ct)))
+            .NotForAgents(ScimIsNotForAgents)
             .RequireApiScope("ScimDeleteUser", ApiScopes.ScimProvision)
             .ProducesScimError(StatusCodes.Status404NotFound);
     }

@@ -15,6 +15,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The tools are built from this document when the connected server's own cannot be read
+         or predates agent tiers. Regenerated with ENTKUBE_UPDATE_OPENAPI=1. -->
+    <EmbeddedResource Include="../../docs/openapi/v1.json" LogicalName="openapi-v1.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../EntKube.ApiClient/EntKube.ApiClient.csproj" />
   </ItemGroup>
 

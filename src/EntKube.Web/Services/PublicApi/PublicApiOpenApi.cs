@@ -132,6 +132,25 @@ public static class PublicApiOpenApi
                     ? "Requires any live API token."
                     : $"Requires the `{scope.Scope}` scope.");
 
+                // How an AI agent may use this operation. The MCP server builds its tools from
+                // this document and reads nothing else, so this IS the agent's permission —
+                // the token's scope still decides whether the call succeeds.
+                AgentExposureMetadata? declared = context.Description.ActionDescriptor
+                    .EndpointMetadata.OfType<AgentExposureMetadata>().LastOrDefault();
+
+                AgentExposure exposure = declared?.Exposure
+                    ?? AgentExposureExtensions.Default(context.Description.HttpMethod ?? "GET");
+
+                operation.Extensions ??= new Dictionary<string, IOpenApiExtension>();
+                operation.Extensions[AgentExposureExtensions.TierExtension] =
+                    new JsonNodeExtension(System.Text.Json.Nodes.JsonValue.Create(exposure.Wire()));
+
+                if (declared?.Note is { Length: > 0 } note)
+                {
+                    operation.Extensions[AgentExposureExtensions.NoteExtension] =
+                        new JsonNodeExtension(System.Text.Json.Nodes.JsonValue.Create(note));
+                }
+
                 return Task.CompletedTask;
             });
         });

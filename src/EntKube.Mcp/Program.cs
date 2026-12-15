@@ -13,7 +13,11 @@ namespace EntKube.Mcp;
 ///   ENTKUBE_TOKEN  a scoped API token (ekp_…) created in the tenant's API tokens tab
 ///
 /// Flags:
-///   --allow-write  expose the tools that change live clusters (off by default)
+///   --allow-write        expose the tools that change state (off by default)
+///   --allow-destructive  also expose the tools that delete data or re-price invoices (implies --allow-write)
+///
+/// The tools are not written here: they are read out of the API's OpenAPI document — the
+/// connected server's own when it declares agent tiers, otherwise the one built into this binary.
 /// </summary>
 public static class Program
 {
@@ -37,14 +41,23 @@ public static class Program
             return 1;
         }
 
-        bool allowWrite = args.Contains("--allow-write");
+        // The ceiling is the most this server will show a model. Destructive implies write: a
+        // model allowed to delete a price sheet but not to sync a deployment would be an odd
+        // operator decision, and an easy one to make by accident with two flags.
+        AgentTier ceiling = args.Contains("--allow-destructive") ? AgentTier.Destructive
+            : args.Contains("--allow-write") ? AgentTier.Write
+            : AgentTier.Read;
 
         using EntKubeApiClient api = new(baseUrl, token);
-        McpServer server = new(api, allowWrite);
+
+        (System.Text.Json.Nodes.JsonObject document, string source) =
+            await OpenApiToolCatalog.ChooseDocumentAsync(api, BuiltInDocument);
+
+        McpServer server = new(api, OpenApiToolCatalog.FromDocument(document), ceiling);
 
         Console.Error.WriteLine(
-            $"entkube-mcp: connected to {baseUrl} ({(allowWrite ? "read-write" : "read-only")}), "
-            + $"{EntKubeTools.Visible(allowWrite).Count} tools available.");
+            $"entkube-mcp: connected to {baseUrl} ({ceiling.ToString().ToLowerInvariant()} ceiling), "
+            + $"{server.Visible.Count} tools available, described by {source}.");
 
         return await RunStdioAsync(server);
     }
@@ -142,6 +155,18 @@ public static class Program
         return 0;
     }
 
+    /// <summary>
+    /// The API document this binary was built with, embedded from docs/openapi/v1.json. Used when
+    /// the connected server's own document cannot be read or predates agent tiers.
+    /// </summary>
+    private static JsonObject BuiltInDocument()
+    {
+        using Stream stream = typeof(Program).Assembly.GetManifestResourceStream("openapi-v1.json")
+            ?? throw new InvalidOperationException("The built-in API document is missing from this binary.");
+
+        return JsonNode.Parse(stream)!.AsObject();
+    }
+
     private static async Task WriteAsync(StreamWriter stdout, JsonObject message) =>
         await stdout.WriteLineAsync(message.ToJsonString(McpProtocol.JsonOptions));
 
@@ -156,11 +181,15 @@ public static class Program
               ENTKUBE_TOKEN    Scoped API token (ekp_…), created under a tenant's API tokens tab
 
             Options:
-              --allow-write    Expose tools that change live clusters. Off by default.
-              --help           Show this message.
+              --allow-write        Expose tools that change state (sync, restart, power
+                                   actions). Off by default.
+              --allow-destructive  Also expose tools that delete data or change what
+                                   customers are invoiced. Implies --allow-write. Each such
+                                   call must repeat its target in a confirm argument.
+              --help               Show this message.
 
             The token's scopes are the real authority: this server cannot do anything the
-            token is not permitted to do. --allow-write is a second, local gate on top.
+            token is not permitted to do. The flags are a second, local gate on top.
 
             Example MCP client configuration:
               {
