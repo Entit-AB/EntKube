@@ -252,6 +252,16 @@ public class AppPageGuardRenderTests : BunitContext, IDisposable
     }
 
     [Fact]
+    public void ResourceTree_WorkloadWithPods_OffersTheLogsOfAllItsPods()
+    {
+        // Act
+        IRenderedComponent<ResourceTreePanel> tree = Tree(CustomerAccessRole.Viewer);
+
+        // Assert — the Deployment has a pod beneath it, the Secret has none
+        tree.FindAll("button[data-workload-logs]").Should().ContainSingle();
+    }
+
+    [Fact]
     public void On_the_tenant_page_seeing_deployments_is_not_enough_to_be_offered_a_restart()
     {
         // Before, the tenant page handed the tree no role at all, and no role meant everything.

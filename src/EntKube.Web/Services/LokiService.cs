@@ -135,7 +135,8 @@ public class LokiService(
         DateTime from,
         DateTime to,
         int limit = 200,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        LogWorkload? workload = null)
     {
         if (namespaces.Count == 0)
             return KubernetesOperationResult<List<LokiLogStream>>.Success([]);
@@ -143,7 +144,7 @@ public class LokiService(
         var (info, error) = await ResolveLokiInfoAsync(tenantId, clusterId, ct);
         if (info is null) return KubernetesOperationResult<List<LokiLogStream>>.Failure(error!);
 
-        string logQuery = BuildLogQL(namespaces, podName, containerName, textFilter);
+        string logQuery = BuildLogQL(namespaces, podName, containerName, textFilter, workload);
         long fromNs = new DateTimeOffset(from.ToUniversalTime()).ToUnixTimeMilliseconds() * 1_000_000;
         long toNs   = new DateTimeOffset(to.ToUniversalTime()).ToUnixTimeMilliseconds() * 1_000_000;
 
@@ -177,7 +178,7 @@ public class LokiService(
         var (info, error) = await ResolveLokiInfoAsync(tenantId, clusterId, ct);
         if (info is null) return KubernetesOperationResult<List<LogHistogramBucket>>.Failure(error!);
 
-        string logQL = BuildLogQL(filter.Namespaces, filter.Pod, filter.Container, filter.Text);
+        string logQL = BuildLogQL(filter.Namespaces, filter.Pod, filter.Container, filter.Text, filter.Workload);
         long stepSecs = Math.Max(1, (long)Math.Ceiling((to - from).TotalSeconds / Math.Max(1, buckets)));
         string metric = $"sum(count_over_time({logQL} [{stepSecs}s]))";
         long fromNs = new DateTimeOffset(from.ToUniversalTime()).ToUnixTimeMilliseconds() * 1_000_000;
@@ -318,8 +319,13 @@ public class LokiService(
 
     // ──────── Internal ────────
 
-    private static string BuildLogQL(
-        IReadOnlyCollection<string> namespaces, string? pod, string? container, string? text)
+    /// <summary>
+    /// Writes the LogQL that selects the lines a filter asks for. Public so that what is sent to Loki
+    /// can be read and asserted without a Loki to send it to.
+    /// </summary>
+    public static string BuildLogQL(
+        IReadOnlyCollection<string> namespaces, string? pod, string? container, string? text,
+        LogWorkload? workload = null)
     {
         StringBuilder sb = new("{");
         if (namespaces.Count == 1)
@@ -328,6 +334,15 @@ public class LokiService(
             sb.Append($"namespace=~\"{string.Join("|", namespaces.Select(System.Text.RegularExpressions.Regex.Escape))}\"");
         if (!string.IsNullOrEmpty(pod))       sb.Append($", pod=~\"{pod}.*\"");
         if (!string.IsNullOrEmpty(container)) sb.Append($", container=\"{container}\"");
+
+        // One workload: Loki has no label for what owns a pod, so it is asked for the pods named
+        // the way that workload names them. A label pattern is anchored at both ends, and the
+        // workload's pattern holds no quote or backslash to escape.
+        if (workload is not null)
+        {
+            sb.Append($", pod=~\"{workload.PodPattern}\"");
+        }
+
         sb.Append('}');
 
         if (!string.IsNullOrEmpty(text))

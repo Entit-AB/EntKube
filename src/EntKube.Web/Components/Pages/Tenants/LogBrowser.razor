@@ -75,12 +75,32 @@ else
                 }
             </select>
         </div>
+        @* The workload sits between the namespace and the pod because that is how an operator
+           narrows down: "the payments namespace, the API, that one replica". The list is read from
+           the pods that wrote logs in the window, sorted into what owns them. *@
+        <div class="col-md-3">
+            <label class="form-label small text-muted mb-1">Workload</label>
+            <select class="form-select form-select-sm" data-filter="workload"
+                    @bind="selectedWorkloadKey" @bind:after="OnWorkloadChanged"
+                    disabled="@(string.IsNullOrEmpty(selectedNamespace))">
+                <option value="">All workloads</option>
+                @foreach (IGrouping<LogWorkloadKind?, LogWorkloadGroup> kind in workloads.GroupBy(w => w.Workload.Kind))
+                {
+                    <optgroup label="@LogWorkload.KindLabel(kind.Key)">
+                        @foreach (LogWorkloadGroup group in kind)
+                        {
+                            <option value="@WorkloadKey(group.Workload)">@group.Workload.Name (@group.Pods.Count)</option>
+                        }
+                    </optgroup>
+                }
+            </select>
+        </div>
         <div class="col-md-3">
             <label class="form-label small text-muted mb-1">Pod</label>
-            <select class="form-select form-select-sm" @bind="selectedPod"
+            <select class="form-select form-select-sm" data-filter="pod" @bind="selectedPod"
                     disabled="@(string.IsNullOrEmpty(selectedNamespace))">
-                <option value="">All pods</option>
-                @foreach (string pod in pods)
+                <option value="">@(SelectedWorkload is null ? "All pods" : "All pods of this workload")</option>
+                @foreach (string pod in PodsInScope)
                 {
                     <option value="@pod">@pod</option>
                 }
@@ -96,7 +116,7 @@ else
                 <option value="1440">Last 24 hours</option>
             </select>
         </div>
-        <div class="col-md-3">
+        <div class="col-md-2">
             <label class="form-label small text-muted mb-1">Lines</label>
             <select class="form-select form-select-sm" @bind="limit">
                 <option value="100">100</option>
@@ -110,12 +130,12 @@ else
             <input class="form-control form-control-sm font-monospace" @bind="textFilter"
                    placeholder="e.g. error, refused" />
         </div>
-        <div class="col-6 col-md-3">
+        <div class="col-6 col-md-2">
             <label class="form-label small text-muted mb-1">Attribute key</label>
             <input class="form-control form-control-sm font-monospace" @bind="attrKey"
                    placeholder="e.g. http.status_code" />
         </div>
-        <div class="col-6 col-md-3">
+        <div class="col-6 col-md-2">
             <label class="form-label small text-muted mb-1">Attribute value</label>
             <input class="form-control form-control-sm font-monospace" @bind="attrValue"
                    placeholder="exact (blank = has key)" />
@@ -187,12 +207,19 @@ else
         @if (allEntries.Count > 0)
         {
             <div class="border rounded font-monospace console"  style="max-height:500px;overflow-y:auto">
-                @foreach (LokiLogEntry entry in FilteredEntries)
+                @foreach (SourcedLine line in FilteredEntries)
                 {
+                    LokiLogEntry entry = line.Entry;
                     <div class="px-3 py-0 console-line" >
                         <span class="console-gutter">
                             @entry.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff")
                         </span>
+                        @* Which pod wrote the line. Without it, a search across a whole namespace or a
+                           whole workload is one undivided stream and nobody can say which replica spoke. *@
+                        @if (!string.IsNullOrEmpty(line.Pod))
+                        {
+                            <span class="ms-2 console-key" data-line-pod title="@SourceTitle(line)">@line.Pod</span>
+                        }
                         <span class="ms-2" style="@LineStyle(entry.DetectedLevel); font-size:0.8rem; white-space:pre-wrap; word-break:break-all">@entry.Line</span>
                         @if (entry.TraceId is not null)
                         {
@@ -223,7 +250,9 @@ else
 
     private List<string> namespaces = [];
     private List<string> pods = [];
-    private List<LokiLogEntry> allEntries = [];
+    private IReadOnlyList<LogWorkloadGroup> workloads = [];
+    private string selectedWorkloadKey = "";
+    private List<SourcedLine> allEntries = [];
     private List<LogHistogramBucket> histogram = [];
     private bool follow;
     private CancellationTokenSource? followCts;
@@ -248,13 +277,53 @@ else
     private string? loadError;
     private DateTime queried;
 
-    private IEnumerable<LokiLogEntry> FilteredEntries => allEntries.Where(e => levelFilter switch
+    private IEnumerable<SourcedLine> FilteredEntries => allEntries.Where(e => levelFilter switch
     {
-        "Error" => e.DetectedLevel >= LogLevel.Error,
-        "Warn"  => e.DetectedLevel >= LogLevel.Warn,
-        "Info"  => e.DetectedLevel >= LogLevel.Info,
+        "Error" => e.Entry.DetectedLevel >= LogLevel.Error,
+        "Warn"  => e.Entry.DetectedLevel >= LogLevel.Warn,
+        "Info"  => e.Entry.DetectedLevel >= LogLevel.Info,
         _ => true
     });
+
+    /// <summary>A log line together with the pod and container that wrote it.</summary>
+    private sealed record SourcedLine(LokiLogEntry Entry, string Pod, string Container);
+
+    // The store answers in streams, one per pod and container. The viewer shows one list in time
+    // order, so each line takes its stream's pod with it before the streams are merged.
+    private static IEnumerable<SourcedLine> Sourced(IEnumerable<LokiLogStream> streams)
+    {
+        return streams.SelectMany(stream => stream.Entries.Select(entry => new SourcedLine(
+            entry,
+            stream.Labels.GetValueOrDefault("pod", ""),
+            stream.Labels.GetValueOrDefault("container", ""))));
+    }
+
+    private static string SourceTitle(SourcedLine line)
+    {
+        LogWorkload? workload = LogWorkload.FromPod(line.Pod);
+        string owner = workload is null ? "" : $"{LogWorkload.KindLabel(workload.Kind)} {workload.Name} · ";
+
+        return string.IsNullOrEmpty(line.Container) ? $"{owner}pod {line.Pod}" : $"{owner}pod {line.Pod} · container {line.Container}";
+    }
+
+    // A workload is picked by kind and name together, because a Deployment and a StatefulSet in
+    // the same namespace may share a name.
+    private static string WorkloadKey(LogWorkload workload) => $"{workload.Kind}|{workload.Name}";
+
+    private LogWorkloadGroup? SelectedWorkload =>
+        workloads.FirstOrDefault(group => WorkloadKey(group.Workload) == selectedWorkloadKey);
+
+    // The pods offered are the chosen workload's own; with no workload chosen, the namespace's.
+    private IReadOnlyList<string> PodsInScope => SelectedWorkload?.Pods ?? pods;
+
+    private void OnWorkloadChanged()
+    {
+        // A pod picked under another workload is not one of this workload's pods.
+        if (!PodsInScope.Contains(selectedPod))
+        {
+            selectedPod = "";
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -345,7 +414,9 @@ else
     {
         selectedNamespace = "";
         selectedPod = "";
+        selectedWorkloadKey = "";
         pods = [];
+        workloads = [];
         allEntries = [];
         hasQueried = false;
         await LoadNamespacesAsync();
@@ -361,7 +432,9 @@ else
         {
             selectedNamespace = "";
             selectedPod = "";
+            selectedWorkloadKey = "";
             pods = [];
+            workloads = [];
         }
         isLoading = false;
     }
@@ -369,7 +442,9 @@ else
     private async Task OnNamespaceChanged()
     {
         pods = [];
+        workloads = [];
         selectedPod = "";
+        selectedWorkloadKey = "";
         if (string.IsNullOrEmpty(selectedNamespace)) return;
 
         KubernetesOperationResult<List<string>> podResult =
@@ -378,6 +453,10 @@ else
         if (podResult.IsSuccess)
         {
             pods = podResult.Data ?? [];
+
+            // The workloads offered are the ones behind those pods: no second question to the store
+            // and none to the cluster, and a workload deleted an hour ago is still there to pick.
+            workloads = LogWorkload.Group(pods);
         }
         else
         {
@@ -412,9 +491,8 @@ else
         KubernetesOperationResult<List<LokiLogStream>> result = resultTask.Result;
         if (result.IsSuccess && result.Data is not null)
         {
-            allEntries = result.Data
-                .SelectMany(s => s.Entries)
-                .OrderBy(e => e.Timestamp)
+            allEntries = Sourced(result.Data)
+                .OrderBy(e => e.Entry.Timestamp)
                 .ToList();
         }
         else
@@ -424,7 +502,7 @@ else
 
         histogram = histTask.Result.IsSuccess && histTask.Result.Data is not null ? histTask.Result.Data : [];
 
-        if (allEntries.Count > 0) lastTs = allEntries.Max(e => e.Timestamp);
+        if (allEntries.Count > 0) lastTs = allEntries.Max(e => e.Entry.Timestamp);
         queried = DateTime.UtcNow;
         hasQueried = true;
         isQuerying = false;
@@ -434,6 +512,7 @@ else
     {
         Namespaces = [selectedNamespace],
         Pod = string.IsNullOrEmpty(selectedPod) ? null : selectedPod,
+        Workload = SelectedWorkload?.Workload,
         Text = string.IsNullOrEmpty(textFilter) ? null : textFilter,
         MinLevel = MinLevel,
         AttrKey = string.IsNullOrEmpty(attrKey) ? null : attrKey.Trim(),
@@ -447,7 +526,7 @@ else
         if (follow)
         {
             if (!hasQueried) await Search();
-            lastTs = allEntries.Count > 0 ? allEntries.Max(e => e.Timestamp) : DateTime.UtcNow;
+            lastTs = allEntries.Count > 0 ? allEntries.Max(e => e.Entry.Timestamp) : DateTime.UtcNow;
             followCts = new CancellationTokenSource();
             _ = FollowLoopAsync(followCts.Token);
         }
@@ -473,15 +552,15 @@ else
                         TenantId, ClusterId, BuildFilter(), lastTs.AddSeconds(-1), now, limit, backend, ct);
                 if (!result.IsSuccess || result.Data is null) continue;
 
-                List<LokiLogEntry> newer = result.Data
-                    .SelectMany(s => s.Entries).Where(e => e.Timestamp > lastTs)
-                    .OrderBy(e => e.Timestamp).ToList();
+                List<SourcedLine> newer = Sourced(result.Data)
+                    .Where(e => e.Entry.Timestamp > lastTs)
+                    .OrderBy(e => e.Entry.Timestamp).ToList();
                 if (newer.Count == 0) continue;
 
                 allEntries.AddRange(newer);
                 if (allEntries.Count > 2000)
                     allEntries = allEntries.Skip(allEntries.Count - 2000).ToList();
-                lastTs = newer[^1].Timestamp;
+                lastTs = newer[^1].Entry.Timestamp;
                 await InvokeAsync(StateHasChanged);
             }
         }

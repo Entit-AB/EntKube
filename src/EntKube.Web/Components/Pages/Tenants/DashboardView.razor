@@ -94,6 +94,16 @@
                     <label class="form-label small mb-1">Body contains (optional)</label>
                     <input class="form-control form-control-sm font-monospace" @bind="editing.MatchText" placeholder="substring" />
                 </div>
+                @* A namespace usually holds several workloads. These two narrow the panel to one of
+                   them, or to one pod, so a dashboard can chart the API apart from its database. *@
+                <div class="col-md-3">
+                    <label class="form-label small mb-1">Workload (optional)</label>
+                    <input class="form-control form-control-sm font-monospace" data-panel-field="workload" @bind="editing.Workload" placeholder="e.g. payments-api" />
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small mb-1">Pod (optional)</label>
+                    <input class="form-control form-control-sm font-monospace" data-panel-field="pod" @bind="editing.Pod" placeholder="name or start of name" />
+                </div>
             }
             <div class="col-md-2">
                 <label class="form-label small mb-1">Width</label>
@@ -248,7 +258,8 @@ else
     private static DashboardPanel Clone(DashboardPanel p) => new()
     {
         Id = p.Id, Title = p.Title, Type = p.Type, Metric = p.Metric,
-        Service = p.Service, Namespace = p.Namespace, MatchText = p.MatchText, Query = p.Query, Width = p.Width
+        Service = p.Service, Namespace = p.Namespace, MatchText = p.MatchText, Workload = p.Workload, Pod = p.Pod,
+        Query = p.Query, Width = p.Width
     };
 
     private Task SaveAsync() => Dashboards.SavePanelsAsync(TenantId, Dashboard.Id, panels);

@@ -69,12 +69,15 @@ public sealed record LogSearchBody(
     string? AttrKey = null,
     string? AttrValue = null,
     int Limit = 200,
-    int Buckets = 48)
+    int Buckets = 48,
+    LogWorkloadKind? WorkloadKind = null,
+    string? WorkloadName = null)
 {
     public LogQueryFilter ToFilter() => new()
     {
         Namespaces = Namespaces ?? [],
         Pod = Pod,
+        Workload = LogWorkload.TryCreate(WorkloadKind, WorkloadName),
         Container = Container,
         Text = Text,
         MinLevel = MinLevel,
@@ -85,7 +88,7 @@ public sealed record LogSearchBody(
     /// <summary>Builds a body from a filter. Not named <c>From</c> — that is already the time bound.</summary>
     public static LogSearchBody ForFilter(LogQueryFilter filter, DateTime from, DateTime to, int limit = 200, int buckets = 48)
         => new(from, to, [.. filter.Namespaces], filter.Pod, filter.Container, filter.Text, filter.MinLevel,
-               filter.AttrKey, filter.AttrValue, limit, buckets);
+               filter.AttrKey, filter.AttrValue, limit, buckets, filter.Workload?.Kind, filter.Workload?.Name);
 }
 
 /// <summary>

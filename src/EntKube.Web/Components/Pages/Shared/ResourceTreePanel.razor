@@ -323,6 +323,15 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
                                 <i class="bi bi-terminal"></i> Logs
                             </button>
                         }
+                        @* A workload's logs are its pods' logs. Offering them here saves opening one
+                           panel per replica to find the one that failed. *@
+                        @if (nd.Node.Kind != "Pod" && CanLogs && PodsUnder(nd.Node).Count > 0)
+                        {
+                            <button class="rg-btn @(IsPanel(nd.Node.Id, "logs") ? "active" : "")" data-workload-logs
+                                    title="Logs of every pod" @onclick="() => PanelLogs(nd.Node)">
+                                <i class="bi bi-terminal"></i> Logs
+                            </button>
+                        }
                         @if (CanEvents)
                         {
                             <button class="rg-btn @(IsPanel(nd.Node.Id, "events") ? "active" : "")"
@@ -623,12 +632,128 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
         _panelError        = null;
         _containers        = [];
         _selectedContainer = null;
+        _workloadPods      = [];
+        _workloadPodShown  = null;
     }
 
     // ── Async operations (fire-and-forget from sync context) ─────────────────
 
+    // ── The logs of a whole workload ─────────────────────────────────────────
+
+    // The pods of the workload whose logs are open, and the one of them being shown — null for all.
+    private IReadOnlyList<string> _workloadPods = [];
+    private string? _workloadPodShown;
+
+    // Each pod is asked separately, so a workload with hundreds of pods is cut off here rather
+    // than sending hundreds of requests to the cluster for one click.
+    private const int MaxPodsPerWorkloadLogs = 20;
+
+    /// <summary>
+    /// The pods beneath a resource in the tree, however deep: a Deployment's pods sit under its
+    /// ReplicaSets, a CronJob's under its Jobs. Empty for something that runs nothing.
+    /// </summary>
+    public static IReadOnlyList<string> PodsUnder(DeploymentResource node)
+    {
+        List<string> pods = [];
+        Stack<DeploymentResource> toVisit = new(node.ChildResources);
+
+        while (toVisit.Count > 0)
+        {
+            DeploymentResource current = toVisit.Pop();
+
+            if (current.Kind == "Pod")
+            {
+                pods.Add(current.Name);
+            }
+
+            foreach (DeploymentResource child in current.ChildResources)
+            {
+                toVisit.Push(child);
+            }
+        }
+
+        pods.Sort(StringComparer.Ordinal);
+        return pods;
+    }
+
+    /// <summary>
+    /// Puts several pods' output into one text, each under a heading that names its pod and
+    /// container. The pods are kept apart rather than interleaved, because the cluster hands back
+    /// plain text without a time on each line to sort them by.
+    /// </summary>
+    public static string JoinPodLogs(IEnumerable<(string Pod, string Container, string Text)> logs)
+    {
+        return string.Join("\n\n", logs.Select(log =>
+            $"── pod {log.Pod} · container {log.Container} ──\n"
+            + (string.IsNullOrWhiteSpace(log.Text) ? "(no log output retained)" : log.Text.TrimEnd('\n'))));
+    }
+
+    // Reads the logs of every pod of the workload — or of the one pod picked — and shows them
+    // pod by pod. A pod that cannot be read says so under its own heading; the others still show.
+    private async Task FetchWorkloadLogsAsync(DeploymentResource node)
+    {
+        _panelLoading = true; _panelText = null; _panelError = null;
+        StateHasChanged();
+
+        _workloadPods = PodsUnder(node);
+
+        List<string> wanted = _workloadPodShown is null
+            ? [.. _workloadPods.Take(MaxPodsPerWorkloadLogs)]
+            : [_workloadPodShown];
+
+        // The pods do not depend on each other, so they are asked together.
+        List<(string Pod, string Container, string Text)>[] perPod =
+            await Task.WhenAll(wanted.Select(ReadPodLogsAsync));
+
+        _panelText = JoinPodLogs(perPod.SelectMany(logs => logs));
+        _panelLoading = false;
+        _pendingLogScroll = true;
+        StateHasChanged();
+    }
+
+    private async Task<List<(string Pod, string Container, string Text)>> ReadPodLogsAsync(string pod)
+    {
+        KubernetesOperationResult<List<string>> containers =
+            await K8sOps.GetPodContainersAsync(TenantId, DeploymentId, pod);
+
+        if (!containers.IsSuccess || containers.Data is null)
+        {
+            return [(pod, "?", $"(could not read this pod: {containers.Error})")];
+        }
+
+        List<(string Pod, string Container, string Text)> logs = [];
+
+        foreach (string container in containers.Data)
+        {
+            KubernetesOperationResult<string> log =
+                await K8sOps.GetPodLogsAsync(TenantId, DeploymentId, pod, container, _panelTailLines);
+
+            logs.Add((pod, container, log.IsSuccess ? log.Data ?? "" : $"(could not read this container: {log.Error})"));
+        }
+
+        return logs;
+    }
+
+    private void ShowWorkloadPod(DeploymentResource node, string? pod)
+    {
+        _workloadPodShown = pod;
+        _ = FetchWorkloadLogsAsync(node);
+    }
+
+    // Reading again: a pod's panel reads that pod, a workload's panel reads its pods.
+    private Task RefetchLogsAsync(DeploymentResource node)
+    {
+        return node.Kind == "Pod" ? FetchLogsAsync(node.Name) : FetchWorkloadLogsAsync(node);
+    }
+
     private async Task LoadLogsAsync(DeploymentResource node)
     {
+        if (node.Kind != "Pod")
+        {
+            await FetchWorkloadLogsAsync(node);
+            return;
+        }
+
         _panelLoading = true; _panelText = null; _panelError = null;
         StateHasChanged();
 
@@ -835,7 +960,7 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
 
     private Task RefreshPanel(DeploymentResource node) => _panelMode switch
     {
-        "logs"   => FetchLogsAsync(node.Name),
+        "logs"   => RefetchLogsAsync(node),
         "events" => LoadEventsAsync(node),
         "yaml"   => LoadYamlAsync(node),
         _        => Task.CompletedTask
@@ -945,6 +1070,27 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
                         }
                     </div>
                 }
+                @* A workload's panel: all its pods, or one of them. *@
+                @if (_workloadPods.Count > 0)
+                {
+                    <div class="px-2 py-1 d-flex flex-wrap gap-2 align-items-center console-chrome" data-workload-pods>
+                        <span class="text-muted small">Pod:</span>
+                        <button class="btn btn-sm py-0 px-2 @(_workloadPodShown is null ? "btn-primary" : "btn-outline-secondary")"
+                                style="font-size:.68rem;"
+                                @onclick="() => ShowWorkloadPod(node, null)">All (@Math.Min(_workloadPods.Count, MaxPodsPerWorkloadLogs))</button>
+                        @foreach (string pod in _workloadPods)
+                        {
+                            string podCopy = pod;
+                            <button class="btn btn-sm py-0 px-2 @(_workloadPodShown == podCopy ? "btn-primary" : "btn-outline-secondary")"
+                                    style="font-size:.68rem;"
+                                    @onclick="() => ShowWorkloadPod(node, podCopy)">@podCopy</button>
+                        }
+                        @if (_workloadPods.Count > MaxPodsPerWorkloadLogs)
+                        {
+                            <span class="text-warning small">Showing the first @MaxPodsPerWorkloadLogs of @_workloadPods.Count pods. Pick one to read another.</span>
+                        }
+                    </div>
+                }
                 <div class="px-2 py-1 d-flex gap-2 align-items-center console-chrome" >
                     <span class="text-muted small">Lines:</span>
                     @foreach (int tl in new[] { 100, 500, 1000 })
@@ -952,7 +1098,7 @@ else if (!Loading && Error is null && Resources is not null && Resources.Count >
                         int tlCopy = tl;
                         <button class="btn btn-sm py-0 px-2 @(_panelTailLines == tlCopy ? "btn-primary" : "btn-outline-secondary")"
                                 style="font-size:.68rem;"
-                                @onclick="() => { _panelTailLines = tlCopy; _ = FetchLogsAsync(node.Name); }">@tlCopy</button>
+                                @onclick="() => { _panelTailLines = tlCopy; _ = RefetchLogsAsync(node); }">@tlCopy</button>
                     }
                 </div>
                 @if (_panelLoading)

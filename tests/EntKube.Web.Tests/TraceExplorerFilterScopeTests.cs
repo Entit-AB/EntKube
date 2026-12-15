@@ -217,6 +217,38 @@ public class TraceExplorerFilterScopeTests : BunitContext
         cut.Markup.Should().Contain("line from prod-b");
     }
 
+    /// <summary>
+    /// A trace crosses services, so its lines come from several pods. Each line names the pod that
+    /// wrote it — without that the pane is one stream nobody can attribute to a workload.
+    /// </summary>
+    [Fact]
+    public void LogsForTrace_LinesFromTwoPods_EachLineNamesItsPod()
+    {
+        // Arrange
+        traces.Spans["t-1"] = [Span()];
+        logs.Streams =
+        [
+            new LokiLogStream
+            {
+                Labels = new() { ["namespace"] = "prod-a", ["pod"] = "checkout-7d9f8c6b5d-x2k4p" },
+                Entries = [new LokiLogEntry { Timestamp = T0, Line = "order placed" }],
+            },
+            new LokiLogStream
+            {
+                Labels = new() { ["namespace"] = "prod-a", ["pod"] = "postgres-0" },
+                Entries = [new LokiLogEntry { Timestamp = T0.AddSeconds(1), Line = "insert ok" }],
+            },
+        ];
+
+        // Act
+        IRenderedComponent<TraceExplorer> cut = Mount(ClusterA, presetTraceId: "t-1");
+
+        // Assert — the pod on the line, and what owns it one hover away
+        cut.FindAll("[data-line-pod]").Select(e => e.TextContent)
+            .Should().Equal("checkout-7d9f8c6b5d-x2k4p", "postgres-0");
+        cut.Find("[data-line-pod]").GetAttribute("title").Should().Contain("Deployment checkout");
+    }
+
     /// <summary>A line whose namespace is unknown fails closed: "whose line is this" has no safe default.</summary>
     [Fact]
     public void A_log_stream_with_no_namespace_label_is_not_shown_to_a_confined_mount()

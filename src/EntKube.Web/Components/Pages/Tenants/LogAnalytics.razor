@@ -145,6 +145,7 @@
     private static readonly (string Label, string Query)[] Examples =
     [
         ("Errors by pod", "logs\n| where level >= error\n| summarize failures = count() by pod\n| top 10 by failures"),
+        ("Errors by workload", "logs\n| where level >= error\n| summarize failures = count() by namespace, workload, workloadKind\n| top 10 by failures"),
         ("Errors over time", "logs\n| where level >= error\n| summarize count() by bin(timestamp, 5m)\n| sort by timestamp asc"),
         ("Timeouts", "logs\n| where body has \"timeout\"\n| project timestamp, pod, body\n| take 100"),
         ("Pods logging per namespace", "logs\n| summarize pods = dcount(pod) by namespace\n| sort by pods desc"),

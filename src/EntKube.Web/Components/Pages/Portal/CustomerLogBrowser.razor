@@ -67,15 +67,61 @@ else
                 }
             </select>
         </div>
+        @* An app's deployments can sit on several clusters and in several namespaces. These two
+           narrow to one of each, so "production on the Stockholm cluster" is something a customer
+           can ask for without knowing which deployment that is. *@
+        <div class="col-md-3">
+            <label class="form-label small text-muted mb-1">Cluster</label>
+            <select class="form-select form-select-sm" data-filter="cluster"
+                    @bind="selectedClusterId" @bind:after="OnClusterOrNamespaceChanged"
+                    disabled="@(selectedAppId is null)">
+                <option value="">All clusters</option>
+                @foreach (Guid clusterId in ClustersForApp)
+                {
+                    <option value="@clusterId">@ClusterName(clusterId)</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label small text-muted mb-1">Namespace</label>
+            <select class="form-select form-select-sm font-monospace" data-filter="namespace"
+                    @bind="selectedNamespace" @bind:after="OnClusterOrNamespaceChanged"
+                    disabled="@(selectedAppId is null)">
+                <option value="">All namespaces</option>
+                @foreach (string ns in NamespacesForApp)
+                {
+                    <option value="@ns">@ns</option>
+                }
+            </select>
+        </div>
+        @* The workload — a Deployment, StatefulSet and so on — is read from the names of the pods
+           that wrote logs, so it needs nothing the customer has to set up first. *@
+        <div class="col-md-3">
+            <label class="form-label small text-muted mb-1">Workload</label>
+            <select class="form-select form-select-sm font-monospace" data-filter="workload"
+                    @bind="selectedWorkloadKey" @bind:after="OnWorkloadChanged"
+                    disabled="@(selectedAppId is null || workloads.Count == 0)">
+                <option value="">All workloads</option>
+                @foreach (IGrouping<LogWorkloadKind?, LogWorkloadGroup> kind in workloads.GroupBy(w => w.Workload.Kind))
+                {
+                    <optgroup label="@LogWorkload.KindLabel(kind.Key)">
+                        @foreach (LogWorkloadGroup group in kind)
+                        {
+                            <option value="@WorkloadKey(group.Workload)">@group.Workload.Name (@group.Pods.Count)</option>
+                        }
+                    </optgroup>
+                }
+            </select>
+        </div>
         <div class="col-md-3">
             <label class="form-label small text-muted mb-1">
                 Pod
                 @if (loadingFacets) { <span class="spinner-border spinner-border-sm ms-1" style="width:.7rem;height:.7rem"></span> }
             </label>
-            <select class="form-select form-select-sm font-monospace" @bind="selectedPod"
+            <select class="form-select form-select-sm font-monospace" data-filter="pod" @bind="selectedPod"
                     disabled="@(selectedAppId is null || pods.Count == 0)">
-                <option value="">All pods</option>
-                @foreach (string p in pods)
+                <option value="">@(SelectedWorkload is null ? "All pods" : "All pods of this workload")</option>
+                @foreach (string p in PodsInScope)
                 {
                     <option value="@p">@p</option>
                 }
@@ -153,6 +199,10 @@ else
     @if (entries.Count > 0)
     {
         var shown = FilteredList;
+
+        // One cluster and one namespace need no label on every line. Several do: without it the
+        // merged list cannot be told apart again.
+        bool mixedOrigin = entries.Select(e => (e.Cluster, e.Namespace)).Distinct().Skip(1).Any();
         <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
             <span class="text-muted small">
                 @shown.Count of @entries.Count entries · @queried.ToLocalTime().ToString("HH:mm:ss")
@@ -209,7 +259,11 @@ else
                     <span class="console-gutter">
                         @FormatTs(entry.Timestamp)
                     </span>
-                    <span class="ms-2 console-key"  title="@entry.Namespace">@entry.Pod</span>
+                    @if (mixedOrigin)
+                    {
+                        <span class="ms-2 text-muted" data-line-origin style="font-size:0.72rem">@entry.Cluster/@entry.Namespace</span>
+                    }
+                    <span class="ms-2 console-key"  title="@OriginTitle(entry)">@entry.Pod</span>
                     @if (entry.DeploymentName is not null)
                     {
                         <span class="ms-2 badge bg-dark border border-secondary" style="font-size:0.62rem;font-weight:normal">@entry.DeploymentName</span>
@@ -270,6 +324,9 @@ else
     private Guid? selectedAppId;
     private Guid? selectedEnvId;
     private Guid? selectedDeploymentId;
+    private Guid? selectedClusterId;
+    private string selectedNamespace = "";
+    private string selectedWorkloadKey = "";
     private string selectedPod = "";
     private string selectedContainer = "";
     private string textFilter = "";
@@ -280,6 +337,8 @@ else
     // Facet options for the pod/container dropdowns, loaded from Loki labels.
     private List<string> pods = [];
     private List<string> containers = [];
+    private IReadOnlyList<LogWorkloadGroup> workloads = [];
+    private Dictionary<Guid, string> clusterNames = [];
     private bool loadingFacets;
 
     // Display toggles.
@@ -325,6 +384,47 @@ else
                             && (selectedEnvId is not Guid envId || d.EnvironmentId == envId))
                 .OrderBy(d => d.Name);
 
+    // The app's deployments once the environment is chosen — what the cluster and namespace
+    // pickers are filled from, so neither offers a place the app does not run.
+    private IEnumerable<DeploymentRow> DeploymentsInEnvironment =>
+        deployments.Where(d => d.AppId == selectedAppId
+                               && (selectedEnvId is not Guid envId || d.EnvironmentId == envId));
+
+    private IEnumerable<Guid> ClustersForApp =>
+        selectedAppId is null
+            ? []
+            : DeploymentsInEnvironment.Select(d => d.ClusterId).Distinct().OrderBy(ClusterName);
+
+    // Namespaces follow the cluster: with one cluster chosen, only its namespaces are offered.
+    private IEnumerable<string> NamespacesForApp =>
+        selectedAppId is null
+            ? []
+            : DeploymentsInEnvironment
+                .Where(d => selectedClusterId is not Guid clusterId || d.ClusterId == clusterId)
+                .Select(d => d.Namespace)
+                .Distinct()
+                .OrderBy(ns => ns, StringComparer.Ordinal);
+
+    private string ClusterName(Guid clusterId) => clusterNames.GetValueOrDefault(clusterId, clusterId.ToString());
+
+    // A workload is picked by kind and name together, because a Deployment and a StatefulSet may
+    // share a name.
+    private static string WorkloadKey(LogWorkload workload) => $"{workload.Kind}|{workload.Name}";
+
+    private LogWorkloadGroup? SelectedWorkload =>
+        workloads.FirstOrDefault(group => WorkloadKey(group.Workload) == selectedWorkloadKey);
+
+    // The pods offered are the chosen workload's own; with no workload chosen, every pod in scope.
+    private IReadOnlyList<string> PodsInScope => SelectedWorkload?.Pods ?? pods;
+
+    private static string OriginTitle(LogRow row)
+    {
+        LogWorkload? workload = LogWorkload.FromPod(row.Pod);
+        string owner = workload is null ? "" : $" · {LogWorkload.KindLabel(workload.Kind)} {workload.Name}";
+
+        return $"cluster {row.Cluster} · namespace {row.Namespace}{owner}";
+    }
+
     private IEnumerable<LogRow> FilteredEntries => entries.Where(e => levelFilter switch
     {
         "Error" => e.Level >= LogLevel.Error,
@@ -351,10 +451,14 @@ else
         selectedAppId = null;
         selectedEnvId = null;
         selectedDeploymentId = null;
+        selectedClusterId = null;
+        selectedNamespace = "";
+        selectedWorkloadKey = "";
         selectedPod = "";
         selectedContainer = "";
         pods = [];
         containers = [];
+        workloads = [];
         entries = [];
         hasQueried = false;
         queryError = null;
@@ -372,6 +476,13 @@ else
             .Where(e => envIds.Contains(e.Id))
             .Select(e => new EnvRow(e.Id, e.Name))
             .ToListAsync();
+
+        // The clusters those deployments run on, by name: a log line says which cluster it came
+        // from, and a customer knows a cluster by its name. Only this tenant's clusters are read.
+        List<Guid> clusterIds = deployments.Select(d => d.ClusterId).Distinct().ToList();
+        clusterNames = await db.KubernetesClusters
+            .Where(c => c.TenantId == TenantId && clusterIds.Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, c => c.Name);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -391,6 +502,8 @@ else
         StopFollow();
         selectedEnvId = null;
         selectedDeploymentId = null;
+        selectedClusterId = null;
+        selectedNamespace = "";
         entries = [];
         hasQueried = false;
         queryError = null;
@@ -406,10 +519,65 @@ else
         {
             selectedDeploymentId = null;
         }
+
+        DropPlacesTheAppIsNotIn();
         await LoadFacetsAsync();
     }
 
-    private async Task OnDeploymentChanged() => await LoadFacetsAsync();
+    // A deployment lives on one cluster in one namespace, so choosing one answers both of the
+    // other questions. Leaving an older, different answer in place would ask for a deployment
+    // somewhere it is not, and show nothing.
+    private async Task OnDeploymentChanged()
+    {
+        if (selectedDeploymentId is not null)
+        {
+            selectedClusterId = null;
+            selectedNamespace = "";
+        }
+
+        await LoadFacetsAsync();
+    }
+
+    // The other way round: narrowing to a cluster or namespace the chosen deployment is not in
+    // lets go of the deployment, for the same reason.
+    private async Task OnClusterOrNamespaceChanged()
+    {
+        DropPlacesTheAppIsNotIn();
+
+        DeploymentRow? chosen = deployments.FirstOrDefault(d => d.Id == selectedDeploymentId);
+
+        if (chosen is not null
+            && ((selectedClusterId is Guid clusterId && chosen.ClusterId != clusterId)
+                || (selectedNamespace.Length > 0 && chosen.Namespace != selectedNamespace)))
+        {
+            selectedDeploymentId = null;
+        }
+
+        await LoadFacetsAsync();
+    }
+
+    // A cluster or namespace picked earlier may not be among the ones now on offer.
+    private void DropPlacesTheAppIsNotIn()
+    {
+        if (selectedClusterId is Guid clusterId && !ClustersForApp.Contains(clusterId))
+        {
+            selectedClusterId = null;
+        }
+
+        if (selectedNamespace.Length > 0 && !NamespacesForApp.Contains(selectedNamespace))
+        {
+            selectedNamespace = "";
+        }
+    }
+
+    private void OnWorkloadChanged()
+    {
+        // A pod picked under another workload is not one of this workload's pods.
+        if (!PodsInScope.Contains(selectedPod))
+        {
+            selectedPod = "";
+        }
+    }
 
     // Deployments actually targeted by the current app/environment/deployment selection.
     private IEnumerable<DeploymentRow> TargetDeployments()
@@ -417,6 +585,8 @@ else
         IEnumerable<DeploymentRow> t = deployments.Where(d => d.AppId == selectedAppId);
         if (selectedEnvId is Guid envId) t = t.Where(d => d.EnvironmentId == envId);
         if (selectedDeploymentId is Guid depId) t = t.Where(d => d.Id == depId);
+        if (selectedClusterId is Guid clusterId) t = t.Where(d => d.ClusterId == clusterId);
+        if (selectedNamespace.Length > 0) t = t.Where(d => d.Namespace == selectedNamespace);
         return t;
     }
 
@@ -427,8 +597,10 @@ else
     {
         selectedPod = "";
         selectedContainer = "";
+        selectedWorkloadKey = "";
         pods = [];
         containers = [];
+        workloads = [];
         if (selectedAppId is null) return;
 
         loadingFacets = true;
@@ -461,6 +633,9 @@ else
 
         pods = [.. podSet];
         containers = [.. containerSet];
+
+        // The workloads on offer are the ones behind those pods.
+        workloads = LogWorkload.Group(pods);
         loadingFacets = false;
     }
 
@@ -632,7 +807,14 @@ else
             [.. byCluster.Select(c => Logs.QueryAsync(
                 TenantId,
                 c.ClusterId,
-                new LogQueryFilter { Namespaces = c.Namespaces, Pod = pod, Container = container, Text = text },
+                new LogQueryFilter
+                {
+                    Namespaces = c.Namespaces,
+                    Pod = pod,
+                    Workload = SelectedWorkload?.Workload,
+                    Container = container,
+                    Text = text,
+                },
                 from, to, limit))];
         await Task.WhenAll(searches);
 
@@ -667,7 +849,7 @@ else
                     foreach (LokiLogEntry e in stream.Entries)
                         collected.Add(new LogRow(
                             e.Timestamp, e.Line, e.DetectedLevel,
-                            ns ?? "", podName ?? "", depId, depName));
+                            ns ?? "", podName ?? "", depId, depName, ClusterName(cluster.ClusterId)));
                 }
             }
             else
@@ -751,7 +933,7 @@ else
     }
 
     private string BuildExportText() => string.Join("\n", FilteredEntries.Select(e =>
-        $"{e.Timestamp:yyyy-MM-dd HH:mm:ss.fff}Z [{e.Level}] {e.Pod} {e.Line}"));
+        $"{e.Timestamp:yyyy-MM-dd HH:mm:ss.fff}Z [{e.Level}] {e.Cluster}/{e.Namespace}/{e.Pod} {e.Line}"));
 
     // ──────── Rendering helpers ────────
 
@@ -827,5 +1009,5 @@ else
 
     private record DeploymentRow(Guid Id, Guid AppId, Guid EnvironmentId, Guid ClusterId, string Namespace, string Name);
     private record EnvRow(Guid Id, string Name);
-    private record LogRow(DateTime Timestamp, string Line, LogLevel Level, string Namespace, string Pod, Guid? DeploymentId, string? DeploymentName);
+    private record LogRow(DateTime Timestamp, string Line, LogLevel Level, string Namespace, string Pod, Guid? DeploymentId, string? DeploymentName, string Cluster);
 }
