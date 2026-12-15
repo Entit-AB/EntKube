@@ -383,4 +383,115 @@ public interface IDeliveryApi
     /// </summary>
     Task<IReadOnlyList<PolicyEnforcementScope>> GetPolicyEnforcementScopesAsync(
         Guid tenantId, Guid clusterId, CancellationToken ct = default);
+
+    // ── What a deployment is made of ──
+    //
+    // The deployment page can read and change a deployment's chart, values, Git source and
+    // manifests; until these existed nothing outside the page could. Every write answers with the
+    // value it replaced, because these change what the next sync applies and a caller that changed
+    // the wrong thing needs the old value to put it back.
+
+    /// <summary>
+    /// A deployment with everything it deploys from: its chart and values, its Git source, its
+    /// manifests in the order they are applied. Null when the deployment is not this tenant's.
+    /// </summary>
+    Task<DeploymentSource?> GetDeploymentSourceAsync(
+        Guid tenantId, Guid deploymentId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The Kubernetes resources the cluster watcher last saw for a deployment, with their health
+    /// and the parent each hangs under. Null when the deployment is not this tenant's.
+    /// </summary>
+    Task<IReadOnlyList<DeploymentResourceSummary>?> GetDeploymentResourcesAsync(
+        Guid tenantId, Guid deploymentId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Points a chart-from-a-repository deployment at another chart version. A null repository or
+    /// chart name keeps the current one. Takes effect at the next sync.
+    /// </summary>
+    Task<SourceEdit<HelmSource>> SetHelmChartAsync(
+        Guid tenantId, Guid deploymentId, string? repoUrl, string? chartName, string version,
+        CancellationToken ct = default);
+
+    /// <summary>Replaces a chart-from-a-repository deployment's Helm values. Takes effect at the next sync.</summary>
+    Task<SourceEdit<HelmSource>> SetHelmValuesAsync(
+        Guid tenantId, Guid deploymentId, string values, CancellationToken ct = default);
+
+    /// <summary>
+    /// Changes where a Git-backed deployment syncs from. A null field keeps its current value. The
+    /// record of the last synced commit is cleared, so the next Git sync fetches afresh.
+    /// </summary>
+    Task<SourceEdit<GitSource>> SetGitSourceAsync(
+        Guid tenantId, Guid deploymentId, string? url, string? path, string? revision, bool? autoSync,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Replaces one manifest of a pasted-YAML deployment. The manifest must belong to the deployment
+    /// named. Takes effect at the next sync.
+    /// </summary>
+    Task<SourceEdit<ManifestSource>> SetManifestAsync(
+        Guid tenantId, Guid deploymentId, Guid manifestId, string yaml, CancellationToken ct = default);
+}
+
+/// <summary>A deployment and everything it deploys from.</summary>
+/// <param name="Helm">For a chart deployment, from a repository or from Git; otherwise null.</param>
+/// <param name="Git">For a deployment kept in Git; otherwise null.</param>
+/// <param name="Manifests">The YAML applied, in apply order. Empty for a chart.</param>
+public sealed record DeploymentSource(
+    DeploymentSummary Deployment,
+    HelmSource? Helm,
+    GitSource? Git,
+    IReadOnlyList<ManifestSource> Manifests);
+
+/// <summary>Which chart a deployment releases, and the values it releases it with.</summary>
+public sealed record HelmSource(string? RepoUrl, string? ChartName, string? ChartVersion, string? Values);
+
+/// <summary>Where a deployment is synced from, and the last commit it took.</summary>
+public sealed record GitSource(
+    string? Url, string? Path, string? Revision, bool AutoSync, string? LastSyncedCommit, DateTime? LastSyncedAt);
+
+/// <summary>One manifest of a deployment, as it will be applied.</summary>
+public sealed record ManifestSource(Guid Id, string Kind, string Name, int SortOrder, string Yaml);
+
+/// <summary>One Kubernetes resource of a deployment as the cluster watcher last saw it.</summary>
+/// <param name="ParentId">The resource this one hangs under — a pod's ReplicaSet — or null at the top.</param>
+public sealed record DeploymentResourceSummary(
+    Guid Id,
+    string Group,
+    string Version,
+    string Kind,
+    string Name,
+    string? Namespace,
+    SyncStatus SyncStatus,
+    HealthStatus HealthStatus,
+    string? StatusMessage,
+    Guid? ParentId);
+
+/// <summary>How an attempt to change what a deployment deploys ended.</summary>
+public enum SourceEditOutcome
+{
+    /// <summary>Changed; the edit carries the value before and after.</summary>
+    Changed,
+
+    /// <summary>No such deployment (or manifest) in this tenant.</summary>
+    NotFound,
+
+    /// <summary>The deployment does not have this kind of source; the edit carries why.</summary>
+    NotThisKindOfDeployment,
+
+    /// <summary>The new value was refused; the edit carries why.</summary>
+    Invalid,
+}
+
+/// <summary>The outcome of a change to a deployment's source, and the value it replaced.</summary>
+public sealed record SourceEdit<T>(SourceEditOutcome Outcome, T? Previous, T? Current, string? Refusal)
+    where T : class
+{
+    public static SourceEdit<T> NotFound { get; } = new(SourceEditOutcome.NotFound, null, null, null);
+
+    public static SourceEdit<T> WrongKind(string why) => new(SourceEditOutcome.NotThisKindOfDeployment, null, null, why);
+
+    public static SourceEdit<T> Invalid(string why) => new(SourceEditOutcome.Invalid, null, null, why);
+
+    public static SourceEdit<T> Changed(T previous, T current) => new(SourceEditOutcome.Changed, previous, current, null);
 }

@@ -751,6 +751,118 @@ public sealed record DeploymentResponse(
             IsManaged: deployment.IsManaged);
 }
 
+/// <summary>
+/// One deployment and everything it deploys from. The first fields are the list's; the rest are
+/// what the deployment page shows of its source.
+/// </summary>
+/// <param name="Helm">Its chart and values, for a HelmChart or GitHelm deployment; otherwise null.</param>
+/// <param name="Git">Where it is synced from, for a Git deployment; otherwise null.</param>
+/// <param name="Manifests">The YAML it applies, in apply order; empty for a chart.</param>
+public sealed record DeploymentDetailResponse(
+    Guid Id,
+    string Name,
+    string App,
+    string Type,
+    string Environment,
+    string Cluster,
+    string? Ns,
+    string SyncStatus,
+    string HealthStatus,
+    string? StatusMessage,
+    DateTime? LastSyncedAt,
+    bool IsManaged,
+    HelmSourceResponse? Helm,
+    GitSourceResponse? Git,
+    IEnumerable<ManifestResponse> Manifests)
+{
+    public static DeploymentDetailResponse From(EntKube.Contracts.Delivery.DeploymentSource source)
+    {
+        EntKube.Contracts.Delivery.DeploymentSummary d = source.Deployment;
+
+        return new(
+            Id: d.Id,
+            Name: d.Name,
+            App: d.AppName,
+            Type: d.Type.ToString(),
+            Environment: d.EnvironmentName,
+            Cluster: d.ClusterName,
+            Ns: d.Namespace,
+            SyncStatus: d.SyncStatus.ToString(),
+            HealthStatus: d.HealthStatus.ToString(),
+            StatusMessage: d.StatusMessage,
+            LastSyncedAt: d.LastSyncedAt,
+            IsManaged: d.IsManaged,
+            Helm: source.Helm is null ? null : HelmSourceResponse.From(source.Helm),
+            Git: source.Git is null ? null : GitSourceResponse.From(source.Git),
+            Manifests: [.. source.Manifests.Select(ManifestResponse.From)]);
+    }
+}
+
+/// <summary>Which chart a deployment releases, at which version, with which values.</summary>
+public sealed record HelmSourceResponse(string? RepoUrl, string? ChartName, string? ChartVersion, string? Values)
+{
+    public static HelmSourceResponse From(EntKube.Contracts.Delivery.HelmSource helm) =>
+        new(helm.RepoUrl, helm.ChartName, helm.ChartVersion, helm.Values);
+}
+
+/// <summary>Where a deployment is synced from, and the last commit it took.</summary>
+public sealed record GitSourceResponse(
+    string? Url, string? Path, string? Revision, bool AutoSync, string? LastSyncedCommit, DateTime? LastSyncedAt)
+{
+    public static GitSourceResponse From(EntKube.Contracts.Delivery.GitSource git) =>
+        new(git.Url, git.Path, git.Revision, git.AutoSync, git.LastSyncedCommit, git.LastSyncedAt);
+}
+
+/// <summary>One manifest, as it will be applied.</summary>
+public sealed record ManifestResponse(Guid Id, string Kind, string Name, int SortOrder, string Yaml)
+{
+    public static ManifestResponse From(EntKube.Contracts.Delivery.ManifestSource manifest) =>
+        new(manifest.Id, manifest.Kind, manifest.Name, manifest.SortOrder, manifest.Yaml);
+}
+
+/// <summary>One Kubernetes resource of a deployment, as the cluster watcher last saw it.</summary>
+/// <param name="ParentId">The resource this one hangs under, or null at the top of the tree.</param>
+public sealed record DeploymentResourceResponse(
+    Guid Id,
+    string Group,
+    string Version,
+    string Kind,
+    string Name,
+    string? Ns,
+    string SyncStatus,
+    string HealthStatus,
+    string? StatusMessage,
+    Guid? ParentId)
+{
+    public static DeploymentResourceResponse From(EntKube.Contracts.Delivery.DeploymentResourceSummary r) =>
+        new(r.Id, r.Group, r.Version, r.Kind, r.Name, r.Namespace,
+            r.SyncStatus.ToString(), r.HealthStatus.ToString(), r.StatusMessage, r.ParentId);
+}
+
+/// <summary>A deployment's chart before and after a change — the before is what undoes it.</summary>
+public sealed record HelmSourceChangeResponse(HelmSourceResponse Previous, HelmSourceResponse Current)
+{
+    public static HelmSourceChangeResponse From(
+        EntKube.Contracts.Delivery.HelmSource previous, EntKube.Contracts.Delivery.HelmSource current) =>
+        new(HelmSourceResponse.From(previous), HelmSourceResponse.From(current));
+}
+
+/// <summary>A deployment's Git source before and after a change — the before is what undoes it.</summary>
+public sealed record GitSourceChangeResponse(GitSourceResponse Previous, GitSourceResponse Current)
+{
+    public static GitSourceChangeResponse From(
+        EntKube.Contracts.Delivery.GitSource previous, EntKube.Contracts.Delivery.GitSource current) =>
+        new(GitSourceResponse.From(previous), GitSourceResponse.From(current));
+}
+
+/// <summary>A manifest before and after a change — the before is what undoes it.</summary>
+public sealed record ManifestChangeResponse(ManifestResponse Previous, ManifestResponse Current)
+{
+    public static ManifestChangeResponse From(
+        EntKube.Contracts.Delivery.ManifestSource previous, EntKube.Contracts.Delivery.ManifestSource current) =>
+        new(ManifestResponse.From(previous), ManifestResponse.From(current));
+}
+
 /// <summary>One submission from the in-app feedback widget.</summary>
 /// <param name="Id">The item's id.</param>
 /// <param name="Kind">Bug, Idea, Question or Praise.</param>
