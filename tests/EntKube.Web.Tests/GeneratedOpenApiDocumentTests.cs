@@ -9,6 +9,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -127,6 +128,12 @@ public sealed class GeneratedOpenApiDocumentFixture : IDisposable
     }
 
     /// <summary>
+    /// Sends a request the caller built in full — its own headers, its own token or none. For the
+    /// hosted MCP endpoint, whose refusals depend on headers no other helper here sets.
+    /// </summary>
+    public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request) => _client.SendAsync(request);
+
+    /// <summary>
     /// Sends one request exactly as given, with no stub body and no parameter filling, as the
     /// holder of <paramref name="scope"/>. For asserting what the server does with a request a
     /// client could not make — see <c>McpEndpointParityTests</c>'s bodyless-PUT check.
@@ -232,6 +239,17 @@ public sealed class GeneratedOpenApiDocumentFixture : IDisposable
             // whatever test was running. Switching the flag off is what it exists for, and it
             // makes the shared host cheaper and more deterministic for every suite here.
             b.UseSetting(HostedWork.RunSingletonWorkKey, "false");
+
+            // The hosted MCP endpoint calls this application's own /api/v1 for every tool, over
+            // the address Kestrel listens on. A test host listens on nothing, so the loopback is
+            // pointed at the test server's in-memory handler instead: the call still travels the
+            // whole pipeline — token check, scope filter, handler — exactly as a loopback would.
+            // Resolved when the first tool is called, by which time the host has been built and
+            // _factory assigned — hence the `!`: the compiler sees only that this lambda is written
+            // inside the constructor, before the assignment.
+            b.ConfigureTestServices(services => services.AddSingleton(
+                new EntKube.Web.Services.Mcp.McpLoopback(
+                    new Uri("http://localhost/"), () => _factory!.Server.CreateHandler())));
         });
 
         IServiceProvider services = _factory.Services; // builds the host

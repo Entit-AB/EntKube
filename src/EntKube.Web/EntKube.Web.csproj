@@ -49,6 +49,8 @@
     <ProjectReference Include="..\EntKube.Contracts\EntKube.Contracts.csproj" />
     <ProjectReference Include="..\EntKube.Web.Client\EntKube.Web.Client.csproj" />
     <ProjectReference Include="..\EntKube.Agents.Protocol\EntKube.Agents.Protocol.csproj" />
+    <!-- The MCP server hosted at /mcp: the same server the entkube-mcp binary runs over stdio. -->
+    <ProjectReference Include="..\EntKube.Mcp.Core\EntKube.Mcp.Core.csproj" />
     <!--
       ⚠️ 10.0.14, not 10.0.13, because of CVE-2026-102870 (GHSA-g27p-qf6j-c96c, high): the
       Blazor WebAssembly debug proxy compiles generated C# to evaluate debugger
