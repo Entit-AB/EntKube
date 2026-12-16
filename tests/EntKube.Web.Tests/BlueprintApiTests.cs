@@ -788,6 +788,66 @@ public sealed class BlueprintApiTests : IDisposable
         viaAnother.Should().Be(HttpStatusCode.NotFound);
     }
 
+    /// <summary>
+    /// A rollout over two clusters, the first still running. Promoting would start the second while
+    /// the first has not shown the change works — so it is refused, and the second stays pending.
+    ///
+    /// <para>With one target the refusal is also "none left to promote", which is why this needs two:
+    /// the service itself does nothing, and says nothing, when asked to promote past a running one.</para>
+    ///
+    /// <para>⚠️ Seeded rather than started through the API: this host runs the bootstrap runner, which
+    /// finishes a started run on a cluster it cannot reach before the promote arrives. A run already
+    /// <c>Running</c> is not one the runner picks up, so the state holds.</para>
+    /// </summary>
+    [Fact]
+    public async Task PromoteBlueprintRollout_WhileATargetRuns_IsRefusedAndStartsNothing()
+    {
+        Guid rolloutId = Guid.NewGuid();
+        Guid runningRunId = Guid.NewGuid();
+
+        using (ApplicationDbContext db = Db())
+        {
+            db.BootstrapRuns.Add(new BootstrapRun
+            {
+                Id = runningRunId, ClusterId = devClusterId, BlueprintId = baselineId, BlueprintName = Baseline,
+                Status = BootstrapRunStatus.Running, TriggeredBy = "rollout",
+            });
+            db.BlueprintRollouts.Add(new BlueprintRollout
+            {
+                Id = rolloutId, BlueprintId = baselineId, BlueprintName = Baseline, AutoAdvance = false,
+                Status = RolloutStatus.InProgress, TriggeredBy = "someone",
+            });
+            db.SaveChanges();
+
+            db.BlueprintRolloutTargets.AddRange(
+                new BlueprintRolloutTarget
+                {
+                    Id = Guid.NewGuid(), RolloutId = rolloutId, ClusterId = devClusterId, ClusterName = "bp-dev",
+                    Order = 0, Status = RolloutTargetStatus.Running, BootstrapRunId = runningRunId,
+                    StartedAt = DateTime.UtcNow,
+                },
+                new BlueprintRolloutTarget
+                {
+                    Id = Guid.NewGuid(), RolloutId = rolloutId, ClusterId = prodClusterId, ClusterName = "bp-prod",
+                    Order = 1, Status = RolloutTargetStatus.Pending,
+                });
+            db.SaveChanges();
+        }
+
+        string rollouts = $"/api/v1/blueprints/{baselineId}/rollouts";
+
+        (HttpStatusCode promote, JsonElement why) = await CallAsync("POST", $"{rollouts}/{rolloutId}/promote", ApiScopes.BlueprintsRollout);
+
+        promote.Should().Be(HttpStatusCode.Conflict, "the first cluster is still running (answered {0})", why.ToString());
+        why.GetProperty("detail").GetString().Should().Contain("still running");
+
+        using ApplicationDbContext after = Db();
+        after.BlueprintRolloutTargets.AsNoTracking().Where(t => t.RolloutId == rolloutId).OrderBy(t => t.Order)
+            .Select(t => t.Status).ToList()
+            .Should().Equal([RolloutTargetStatus.Running, RolloutTargetStatus.Pending], "nothing was started");
+        after.BootstrapRuns.Count(r => r.ClusterId == prodClusterId).Should().Be(0, "no run was queued on prod");
+    }
+
     [Fact]
     public async Task BlueprintRollouts_OfAStrangersBlueprint_AreNotFound()
     {
