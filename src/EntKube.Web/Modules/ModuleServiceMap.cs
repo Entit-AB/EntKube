@@ -61,6 +61,7 @@ public static partial class ModuleMap
         [typeof(AgentRegistry)] = Module.Fleet,
         [typeof(Services.Clusters.ClusterClientFactory)] = Module.Fleet,
         [typeof(Api.FleetApi)] = Module.Fleet,
+        [typeof(Api.BlueprintOperationsApi)] = Module.Fleet,
         [typeof(BlueprintFromClusterService)] = Module.Fleet,
         [typeof(BootstrapRunnerService)] = Module.Fleet,
         [typeof(ClusterBlueprintService)] = Module.Fleet,

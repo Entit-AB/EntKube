@@ -128,6 +128,331 @@ public static class PublicApiEndpoints
             .WithDescription("With chart versions and install status. Find the cluster's id with `ListClusters`.")
             .RequireApiScope("ListClusterComponents", ApiScopes.FleetRead);
 
+        // ── Cluster blueprints ──
+        //
+        // The Blueprints page's recipes, at its levels: reading is blueprints:read; changing a recipe's
+        // steps and variables is blueprints:write (Lifecycle: Edit); bringing one into being or deleting
+        // it is blueprints:manage (Lifecycle: Manage). Running one is split where the page splits it:
+        // bootstrapping a cluster is blueprints:bootstrap (Clusters: Manage), resuming or cancelling a
+        // run blueprints:runs (Clusters: Edit), starting or promoting a rollout blueprints:rollout
+        // (Lifecycle: Manage + Clusters: Manage), and cancelling a rollout blueprints:write. Bootstrapping
+        // and rolling out only queue runs: the runner executes them and declares itself to the cluster
+        // change gate as it does.
+
+        api.MapGet("/blueprints",
+            async Task<Ok<IEnumerable<BlueprintSummaryResponse>>> (
+            HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Fleet.BlueprintSummary> list = await blueprints.ListAsync(tenantId, ct);
+
+            return TypedResults.Ok<IEnumerable<BlueprintSummaryResponse>>([.. list.Select(BlueprintSummaryResponse.From)]);
+        }).WithSummary("List the tenant's cluster blueprints: ordered recipes of components and data services that set a cluster up.")
+            .RequireApiScope("ListBlueprints", ApiScopes.BlueprintsRead);
+
+        api.MapGet("/blueprints/{blueprintId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound>> (
+            Guid blueprintId, HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await blueprints.GetAsync(tenantId, blueprintId, ct) is { } blueprint
+                ? TypedResults.Ok(BlueprintResponse.From(blueprint))
+                : TypedResults.NotFound();
+        }).WithSummary("Read a blueprint: its steps in the order they run, with their parameters, and its variables per environment.")
+            .WithDescription("A step's parameters can use `${variable}`, resolved per environment when a run starts. Passwords and vaulted fields are never shown: `withheldParameters` names them, and `UpdateBlueprintStep` keeps them when they are left out.")
+            .RequireApiScope("GetBlueprint", ApiScopes.BlueprintsRead);
+
+        api.MapPost("/blueprints",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            BlueprintInput input, HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.CreateAsync(tenantId, input.Name ?? "", input.Description, ct));
+        }).WithSummary("Create an empty blueprint. Add its steps with `AddBlueprintStep`.")
+            .RequireApiScope("CreateBlueprint", ApiScopes.BlueprintsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/blueprints/{blueprintId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, BlueprintInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.RenameAsync(tenantId, blueprintId, input.Name ?? "", input.Description, ct));
+        }).WithSummary("Rename a blueprint and replace its description.")
+            .RequireApiScope("UpdateBlueprint", ApiScopes.BlueprintsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/blueprints/{blueprintId:guid}",
+            async Task<Results<NoContent, NotFound>> (
+            Guid blueprintId, HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await blueprints.DeleteAsync(tenantId, blueprintId, ct) == EntKube.Contracts.Fleet.BlueprintOutcome.Done
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound();
+        }).WithSummary("Delete a blueprint with its steps, variables and rollouts. Clusters built from it keep what was installed.")
+            .RequireApiScope("DeleteBlueprint", ApiScopes.BlueprintsManage);
+
+        api.MapPost("/clusters/{clusterId:guid}/blueprint",
+            async Task<Results<Ok<BlueprintCaptureResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, BlueprintInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            EntKube.Contracts.Fleet.BlueprintCapture capture =
+                await blueprints.CaptureClusterAsync(tenantId, clusterId, input.Name ?? "", input.Description, ct);
+
+            return capture.Outcome switch
+            {
+                EntKube.Contracts.Fleet.BlueprintOutcome.Done => TypedResults.Ok(BlueprintCaptureResponse.From(capture)),
+                EntKube.Contracts.Fleet.BlueprintOutcome.NotFound => TypedResults.NotFound(),
+                EntKube.Contracts.Fleet.BlueprintOutcome.Refused =>
+                    TypedResults.Problem(capture.Refusal, statusCode: StatusCodes.Status409Conflict),
+                _ => TypedResults.Problem(capture.Refusal, statusCode: StatusCodes.Status400BadRequest),
+            };
+        }).WithSummary("Create a blueprint from what a cluster runs: its catalog components and data services, as steps.")
+            .WithDescription("Environment-specific values (issuers, domains, storage links) become variables, with this cluster's environment's values filled in. Secrets are never copied. `skipped` says what was left to defaults or out.")
+            .RequireApiScope("CreateBlueprintFromCluster", ApiScopes.BlueprintsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapGet("/blueprints/{blueprintId:guid}/preview/{clusterId:guid}",
+            async Task<Results<Ok<BlueprintPreviewResponse>, NotFound>> (
+            Guid blueprintId, Guid clusterId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await blueprints.PreviewAsync(tenantId, blueprintId, clusterId, ct) is { } preview
+                ? TypedResults.Ok(BlueprintPreviewResponse.From(preview))
+                : TypedResults.NotFound();
+        }).WithSummary("Show how a blueprint's variables would resolve on a cluster, and which references nothing resolves.")
+            .RequireApiScope("PreviewBlueprintVariables", ApiScopes.BlueprintsRead);
+
+        api.MapPost("/blueprints/{blueprintId:guid}/steps",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, BlueprintStepInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.AddStepAsync(tenantId, blueprintId,
+                new EntKube.Contracts.Fleet.BlueprintStepRequest(input.Type ?? "", input.Key ?? "", input.Name, input.Namespace, input.Parameters), ct));
+        }).WithSummary("Add a step to the end of a blueprint: a catalog component, or a data service (cnpg, redis, rabbitmq).")
+            .WithDescription("A component step starts from the catalog's release name, namespace and form defaults (see `GetCatalogEntry`), with `parameters` laid over them; a parameter the form does not have is refused. Values can use `${variable}`.")
+            .RequireApiScope("AddBlueprintStep", ApiScopes.BlueprintsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPut("/blueprints/{blueprintId:guid}/steps/{stepId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid stepId, BlueprintStepChangeInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.ChangeStepAsync(tenantId, blueprintId, stepId,
+                new EntKube.Contracts.Fleet.BlueprintStepChangeRequest(input.Name, input.Namespace, input.Parameters), ct));
+        }).WithSummary("Change a step's name, namespace or parameters. Clusters change only when the blueprint is run or rolled out.")
+            .WithDescription("`parameters` replaces the step's parameters, except that a withheld one (a password) that is not sent is kept.")
+            .RequireApiScope("UpdateBlueprintStep", ApiScopes.BlueprintsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/blueprints/{blueprintId:guid}/steps/{stepId:guid}/move",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid stepId, BlueprintStepMoveInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            // Anything but up or down is a direction the service has no word for.
+            int direction = input.Direction?.ToLowerInvariant() switch
+            {
+                "up" => -1,
+                "down" => 1,
+                _ => 0,
+            };
+
+            return BlueprintAnswer(await blueprints.MoveStepAsync(tenantId, blueprintId, stepId, direction, ct));
+        }).WithSummary("Move a step one place earlier (`up`) or later (`down`). Steps run in order, so a dependency goes first.")
+            .RequireApiScope("MoveBlueprintStep", ApiScopes.BlueprintsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/blueprints/{blueprintId:guid}/steps/{stepId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid stepId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.RemoveStepAsync(tenantId, blueprintId, stepId, ct));
+        }).WithSummary("Remove a step from a blueprint. Nothing already installed on a cluster is removed.")
+            .RequireApiScope("RemoveBlueprintStep", ApiScopes.BlueprintsWrite);
+
+        api.MapPost("/blueprints/{blueprintId:guid}/variables",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, BlueprintVariableInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.AddVariableAsync(
+                tenantId, blueprintId, input.Name ?? "", input.Description, input.DefaultValue, ct));
+        }).WithSummary("Add a variable steps can use as `${name}`, with a default for environments that have no value of their own.")
+            .RequireApiScope("AddBlueprintVariable", ApiScopes.BlueprintsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/blueprints/{blueprintId:guid}/variables/{variableId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid variableId, BlueprintVariableInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.ChangeVariableAsync(
+                tenantId, blueprintId, variableId, input.Name ?? "", input.Description, input.DefaultValue, ct));
+        }).WithSummary("Replace a variable's name, description and default. Steps that use the old name are not rewritten.")
+            .RequireApiScope("UpdateBlueprintVariable", ApiScopes.BlueprintsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/blueprints/{blueprintId:guid}/variables/{variableId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid variableId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.RemoveVariableAsync(tenantId, blueprintId, variableId, ct));
+        }).WithSummary("Remove a variable and its values. A step still using it keeps the `${name}` text unresolved.")
+            .RequireApiScope("RemoveBlueprintVariable", ApiScopes.BlueprintsWrite);
+
+        api.MapPut("/blueprints/{blueprintId:guid}/variables/{variableId:guid}/environments/{environmentId:guid}",
+            async Task<Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid variableId, Guid environmentId, BlueprintVariableValueInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BlueprintAnswer(await blueprints.SetVariableValueAsync(
+                tenantId, blueprintId, variableId, environmentId, input.Value, ct));
+        }).WithSummary("Set a variable's value in one environment. An empty value clears it, so the default applies there.")
+            .RequireApiScope("SetBlueprintVariableValue", ApiScopes.BlueprintsWrite);
+
+        api.MapGet("/blueprints/{blueprintId:guid}/rollouts",
+            async Task<Results<Ok<IEnumerable<BlueprintRolloutResponse>>, NotFound>> (
+            Guid blueprintId, HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await blueprints.ListRolloutsAsync(tenantId, blueprintId, ct) is { } rollouts
+                ? TypedResults.Ok<IEnumerable<BlueprintRolloutResponse>>([.. rollouts.Select(BlueprintRolloutResponse.From)])
+                : TypedResults.NotFound();
+        }).WithSummary("List a blueprint's rollouts, newest first, with each cluster's progress.")
+            .RequireApiScope("ListBlueprintRollouts", ApiScopes.BlueprintsRead);
+
+        api.MapPost("/blueprints/{blueprintId:guid}/rollouts",
+            async Task<Results<Ok<BlueprintRolloutResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, BlueprintRolloutInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return RolloutAnswer(await blueprints.StartRolloutAsync(
+                principal.TenantId, blueprintId, input.ClusterIds ?? [], input.AutoAdvance ?? false,
+                $"api-token:{principal.TokenName}", ct));
+        }).WithSummary("Roll a changed blueprint out to clusters built from it, one cluster at a time, starting the first now.")
+            .WithDescription("THIS CHANGES LIVE CLUSTERS: each cluster's run installs or upgrades every component step with the blueprint's current values; data services that exist are left as they are. Only clusters bootstrapped from this blueprint can be updated — others are refused (409) and bootstrapped with `BootstrapCluster`. One rollout per blueprint at a time.")
+            .RequireApiScope("StartBlueprintRollout", ApiScopes.BlueprintsRollout,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPost("/blueprints/{blueprintId:guid}/rollouts/{rolloutId:guid}/promote",
+            async Task<Results<Ok<BlueprintRolloutResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid rolloutId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return RolloutAnswer(await blueprints.PromoteRolloutAsync(tenantId, blueprintId, rolloutId, ct));
+        }).WithSummary("Start the next cluster of a rollout that does not advance by itself.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER. Refused (409) while a cluster of the rollout is still running, and when none is left.")
+            .RequireApiScope("PromoteBlueprintRollout", ApiScopes.BlueprintsRollout, StatusCodes.Status409Conflict);
+
+        api.MapPost("/blueprints/{blueprintId:guid}/rollouts/{rolloutId:guid}/cancel",
+            async Task<Results<Ok<BlueprintRolloutResponse>, NotFound, ProblemHttpResult>> (
+            Guid blueprintId, Guid rolloutId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return RolloutAnswer(await blueprints.CancelRolloutAsync(tenantId, blueprintId, rolloutId, ct));
+        }).WithSummary("Cancel a rollout: the clusters not yet started are skipped; one already running finishes its run.")
+            .RequireApiScope("CancelBlueprintRollout", ApiScopes.BlueprintsWrite, StatusCodes.Status409Conflict);
+
+        api.MapGet("/clusters/{clusterId:guid}/bootstrap-runs",
+            async Task<Results<Ok<IEnumerable<BootstrapRunResponse>>, NotFound>> (
+            Guid clusterId, HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await blueprints.ListRunsAsync(tenantId, clusterId, ct) is { } runs
+                ? TypedResults.Ok<IEnumerable<BootstrapRunResponse>>([.. runs.Select(BootstrapRunResponse.From)])
+                : TypedResults.NotFound();
+        }).WithSummary("List the blueprint runs on a cluster, newest first. `GetBootstrapRun` gives a run's steps.")
+            .RequireApiScope("ListBootstrapRuns", ApiScopes.BlueprintsRead);
+
+        api.MapGet("/clusters/{clusterId:guid}/bootstrap-runs/{runId:guid}",
+            async Task<Results<Ok<BootstrapRunResponse>, NotFound>> (
+            Guid clusterId, Guid runId, HttpContext ctx, EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await blueprints.GetRunAsync(tenantId, clusterId, runId, ct) is { } run
+                ? TypedResults.Ok(BootstrapRunResponse.From(run))
+                : TypedResults.NotFound();
+        }).WithSummary("Read a blueprint run with each step's status, output and error.")
+            .RequireApiScope("GetBootstrapRun", ApiScopes.BlueprintsRead);
+
+        api.MapPost("/clusters/{clusterId:guid}/bootstrap-runs",
+            async Task<Results<Ok<BootstrapRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, BootstrapInput input, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, string>>? overrides =
+                input.Overrides?.ToDictionary(o => o.Key, o => (IReadOnlyDictionary<string, string>)o.Value);
+
+            return BootstrapRunAnswer(await blueprints.BootstrapAsync(
+                principal.TenantId, clusterId, input.BlueprintId, overrides, $"api-token:{principal.TokenName}", ct));
+        }).WithSummary("Bootstrap a cluster with a blueprint: queue a run that installs its steps in order.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER: each component step is installed (or upgraded, if already there) and each data service created. The run is queued and executed in the background; follow it with `GetBootstrapRun`. Variables resolve for the cluster's environment (see `PreviewBlueprintVariables`). Refused (409) while the cluster has a run in progress, for an empty blueprint, and for one that provisions its own cloud cluster.")
+            .RequireApiScope("BootstrapCluster", ApiScopes.BlueprintsBootstrap,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPost("/clusters/{clusterId:guid}/bootstrap-runs/{runId:guid}/resume",
+            async Task<Results<Ok<BootstrapRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid runId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BootstrapRunAnswer(await blueprints.ResumeRunAsync(tenantId, clusterId, runId, ct));
+        }).WithSummary("Resume a failed or cancelled run from its first unfinished step.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER: the steps that failed or were skipped run again; those that succeeded are not repeated.")
+            .RequireApiScope("ResumeBootstrapRun", ApiScopes.BlueprintsRuns, StatusCodes.Status409Conflict);
+
+        api.MapPost("/clusters/{clusterId:guid}/bootstrap-runs/{runId:guid}/cancel",
+            async Task<Results<Ok<BootstrapRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid runId, HttpContext ctx,
+            EntKube.Contracts.Fleet.IBlueprintOperations blueprints, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return BootstrapRunAnswer(await blueprints.CancelRunAsync(tenantId, clusterId, runId, ct));
+        }).WithSummary("Cancel a queued or running run. A step already running finishes; nothing installed is removed.")
+            .RequireApiScope("CancelBootstrapRun", ApiScopes.BlueprintsRuns, StatusCodes.Status409Conflict);
+
         // ── Cluster components: the catalog, and configuring, applying, adding and removing ──
         //
         // The cluster page's component actions, at the page's two levels. Configuring and applying
@@ -1680,6 +2005,67 @@ public static class PublicApiEndpoints
     /// the portal is a deliberate choice, never a default.
     /// </summary>
     public sealed record TicketNoteInput(string Text, bool? CustomerVisible = null);
+
+    /// <summary>A blueprint's name and description.</summary>
+    public sealed record BlueprintInput(string? Name, string? Description = null);
+
+    /// <summary>
+    /// A step to add. <c>Type</c> is <c>component</c> (a catalog key) or <c>service</c> (cnpg, redis or
+    /// rabbitmq). Name and namespace default to the catalog's, or to the service kind and "default".
+    /// </summary>
+    public sealed record BlueprintStepInput(
+        string? Type, string? Key, string? Name = null, string? Namespace = null,
+        Dictionary<string, string>? Parameters = null);
+
+    /// <summary>A change to a step; whatever is left out is kept.</summary>
+    public sealed record BlueprintStepChangeInput(
+        string? Name = null, string? Namespace = null, Dictionary<string, string>? Parameters = null);
+
+    /// <summary><c>up</c> to run one step earlier, <c>down</c> to run one step later.</summary>
+    public sealed record BlueprintStepMoveInput(string? Direction);
+
+    /// <summary>A variable a step can use as <c>${name}</c>, with the value used where an environment has none.</summary>
+    public sealed record BlueprintVariableInput(string? Name, string? Description = null, string? DefaultValue = null);
+
+    /// <summary>A variable's value in one environment. Empty clears it, so the default applies there.</summary>
+    public sealed record BlueprintVariableValueInput(string? Value);
+
+    /// <summary>The blueprint to run, and per step id any parameters to use for this run only.</summary>
+    public sealed record BootstrapInput(Guid BlueprintId, Dictionary<Guid, Dictionary<string, string>>? Overrides = null);
+
+    /// <summary>
+    /// The clusters to update, in order. With <c>AutoAdvance</c> the next starts when one succeeds;
+    /// without it each is started with <c>PromoteBlueprintRollout</c>.
+    /// </summary>
+    public sealed record BlueprintRolloutInput(List<Guid>? ClusterIds, bool? AutoAdvance = null);
+
+    /// <summary>A change to a blueprint as an answer: the blueprint afterwards, or why not.</summary>
+    private static Results<Ok<BlueprintResponse>, NotFound, ProblemHttpResult> BlueprintAnswer(
+        EntKube.Contracts.Fleet.BlueprintChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.Fleet.BlueprintOutcome.Done => TypedResults.Ok(BlueprintResponse.From(change.Blueprint!)),
+        EntKube.Contracts.Fleet.BlueprintOutcome.NotFound => TypedResults.NotFound(),
+        EntKube.Contracts.Fleet.BlueprintOutcome.Refused => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status409Conflict),
+        _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+    };
+
+    private static Results<Ok<BootstrapRunResponse>, NotFound, ProblemHttpResult> BootstrapRunAnswer(
+        EntKube.Contracts.Fleet.BootstrapRunChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.Fleet.BlueprintOutcome.Done => TypedResults.Ok(BootstrapRunResponse.From(change.Run!)),
+        EntKube.Contracts.Fleet.BlueprintOutcome.NotFound => TypedResults.NotFound(),
+        EntKube.Contracts.Fleet.BlueprintOutcome.Refused => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status409Conflict),
+        _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+    };
+
+    private static Results<Ok<BlueprintRolloutResponse>, NotFound, ProblemHttpResult> RolloutAnswer(
+        EntKube.Contracts.Fleet.BlueprintRolloutChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.Fleet.BlueprintOutcome.Done => TypedResults.Ok(BlueprintRolloutResponse.From(change.Rollout!)),
+        EntKube.Contracts.Fleet.BlueprintOutcome.NotFound => TypedResults.NotFound(),
+        EntKube.Contracts.Fleet.BlueprintOutcome.Refused => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status409Conflict),
+        _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+    };
 
     /// <summary>
     /// How a run against a cluster is answered. A refusal changed nothing (409, or 400 for a request

@@ -124,6 +124,24 @@ applied: nothing reaches the cluster until `SyncDeployment` (or, for a Git deplo
 with auto-sync, the Git sync loop). Each answers with the value it replaced, so the
 same call with `previous` undoes it.
 
+Cluster blueprints are reached this way — there is no table command for them:
+
+```bash
+entkube api ListBlueprints
+entkube api GetBlueprint --blueprint-id 7a0...           # steps, parameters (passwords withheld), variables
+entkube api AddBlueprintStep --blueprint-id 7a0... \
+    --body '{"type":"component","key":"cert-manager"}'
+entkube api PreviewBlueprintVariables --blueprint-id 7a0... --cluster-id 3f2...
+entkube api BootstrapCluster --cluster-id 3f2... --body '{"blueprintId":"7a0..."}'
+entkube api GetBootstrapRun --cluster-id 3f2... --run-id 51c...
+entkube api StartBlueprintRollout --blueprint-id 7a0... \
+    --body '{"clusterIds":["3f2...","8d4..."],"autoAdvance":false}'
+```
+
+A step's passwords are never shown; `UpdateBlueprintStep` keeps a withheld one it is
+not sent. Bootstrapping and rolling out queue runs that execute in the background:
+follow them with `GetBootstrapRun` and `ListBlueprintRollouts`.
+
 `list` and `--help` work without a URL or token; they then describe the operations
 this binary was built with. SCIM is not reachable here: it is a directory connector's
 surface, with a scope of its own.

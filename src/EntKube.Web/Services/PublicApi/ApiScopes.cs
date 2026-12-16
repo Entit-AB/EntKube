@@ -118,6 +118,41 @@ public static class ApiScopes
     /// <summary>Clusters and the components installed on them.</summary>
     public const string FleetRead = "fleet:read";
 
+    /// <summary>
+    /// Read cluster blueprints, their rollouts, and the blueprint runs on clusters. A run is on a
+    /// cluster, so this needs Clusters: View beside Lifecycle: View.
+    /// </summary>
+    public const string BlueprintsRead = "blueprints:read";
+
+    /// <summary>Change a blueprint's steps and variables — the Blueprints page's Edit. No cluster changes.</summary>
+    public const string BlueprintsWrite = "blueprints:write";
+
+    /// <summary>
+    /// Create and delete blueprints, including capturing one from a cluster — the page's Manage.
+    /// Its own scope so a token that tends a recipe cannot remove it.
+    /// </summary>
+    public const string BlueprintsManage = "blueprints:manage";
+
+    /// <summary>
+    /// Bootstrap a cluster with a blueprint — the cluster page's Manage, which is all the bootstrap
+    /// panel asks. It puts software on a cluster.
+    /// </summary>
+    public const string BlueprintsBootstrap = "blueprints:bootstrap";
+
+    /// <summary>
+    /// Resume or cancel a blueprint run on a cluster — the cluster page's Edit. Resuming installs the
+    /// steps that failed, so it changes the cluster; its own scope so a token that only nurses runs
+    /// along cannot start new ones.
+    /// </summary>
+    public const string BlueprintsRuns = "blueprints:runs";
+
+    /// <summary>
+    /// Start a rollout of a changed blueprint and promote it from cluster to cluster. The page asks
+    /// Manage on both Lifecycle and Clusters: it decides what runs where, across clusters.
+    /// Cancelling one is the page's Lifecycle: Edit and lives in blueprints:write.
+    /// </summary>
+    public const string BlueprintsRollout = "blueprints:rollout";
+
     /// <summary>Apps and deployments.</summary>
     /// <summary>
     /// Configure and apply the components on a tenant's clusters — the everyday level of the cluster
@@ -194,6 +229,16 @@ public static class ApiScopes
         FleetRead => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.View)],
         ComponentsWrite => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Edit)],
         ComponentsManage => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
+        BlueprintsRead => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View)],
+        BlueprintsWrite => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Edit)],
+        // Capturing a cluster reads what the cluster runs, so the cluster has to be visible too.
+        BlueprintsManage => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Manage), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View)],
+        // The three run scopes are split exactly where the page's checks are: the bootstrap panel asks
+        // Clusters: Manage to start a run and Clusters: Edit to resume or cancel one; the rollout panel
+        // asks Manage on both Lifecycle and Clusters to start or promote a rollout.
+        BlueprintsBootstrap => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
+        BlueprintsRuns => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Edit)],
+        BlueprintsRollout => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Manage), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
         AppsRead => [(EntKube.Web.Data.TenantFeature.Apps, EntKube.Web.Data.AccessLevel.View)],
         AppsWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
         VmsWrite => [(EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit)],
@@ -214,7 +259,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, AppsRead, AppsWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -239,6 +284,50 @@ public static class ApiScopes
             new("the component catalog with each entry's default values and form fields",
                 ["GET /catalog", "GET /catalog/{}"]),
             new("the virtual machines on a cluster and their state", ["GET /clusters/{}/virtual-machines"]),
+        ]),
+
+        // ⚠️ A step's parameters are configuration and can hold whatever was typed there; passwords and
+        // vaulted fields are withheld, which the label says so a reader does not assume everything is.
+        [BlueprintsRead] = new("Read", [
+            new("cluster blueprints with their steps, parameters (passwords withheld) and variables per environment",
+                ["GET /blueprints", "GET /blueprints/{}", "GET /blueprints/{}/preview/{}"]),
+            new("blueprint rollouts", ["GET /blueprints/{}/rollouts"]),
+            new("the blueprint runs on a cluster with each step's output and error",
+                ["GET /clusters/{}/bootstrap-runs", "GET /clusters/{}/bootstrap-runs/{}"]),
+        ]),
+
+        [BlueprintsWrite] = new("Change", [
+            new("the name, steps and variables of cluster blueprints, without running them", [
+                "PUT /blueprints/{}",
+                "POST /blueprints/{}/steps", "PUT /blueprints/{}/steps/{}", "POST /blueprints/{}/steps/{}/move",
+                "DELETE /blueprints/{}/steps/{}",
+                "POST /blueprints/{}/variables", "PUT /blueprints/{}/variables/{}", "DELETE /blueprints/{}/variables/{}",
+                "PUT /blueprints/{}/variables/{}/environments/{}",
+            ]),
+            // The page's Lifecycle: Edit, as here: stopping a rollout skips the clusters not yet
+            // started and installs nothing.
+            new("a rollout in progress, by cancelling it", ["POST /blueprints/{}/rollouts/{}/cancel"]),
+        ]),
+
+        [BlueprintsManage] = new("Create and delete", [
+            new("cluster blueprints, including one captured from what a cluster runs",
+                ["POST /blueprints", "DELETE /blueprints/{}", "POST /clusters/{}/blueprint"]),
+        ]),
+
+        // "Install" is what a run does to a cluster, and each sentence says so rather than "apply".
+        [BlueprintsBootstrap] = new("Install software on", [
+            new("a cluster by bootstrapping it with a blueprint", ["POST /clusters/{}/bootstrap-runs"]),
+        ]),
+
+        // Resuming re-runs the failed steps, so it installs too; the sentence leads with that.
+        [BlueprintsRuns] = new("Resume, which installs the failed steps again, or cancel", [
+            new("a blueprint run on a cluster",
+                ["POST /clusters/{}/bootstrap-runs/{}/resume", "POST /clusters/{}/bootstrap-runs/{}/cancel"]),
+        ]),
+
+        [BlueprintsRollout] = new("Install software on clusters by starting and promoting", [
+            new("rollouts of a changed blueprint to the clusters built from it",
+                ["POST /blueprints/{}/rollouts", "POST /blueprints/{}/rollouts/{}/promote"]),
         ]),
 
         // Deleting is not here and has no route: it destroys the VM's imported disks, and the page

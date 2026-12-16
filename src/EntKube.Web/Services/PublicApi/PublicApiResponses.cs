@@ -2000,6 +2000,110 @@ public sealed record TicketTagsResponse(int Number, IEnumerable<string> Tags);
 /// <param name="ResponseWasLate">That response, or an earlier one, missed its deadline. A merge never erases that.</param>
 public sealed record TicketMergeResponse(int Duplicate, int Original, bool RecordedAsResponse, bool ResponseWasLate);
 
+// ── Cluster blueprints ──
+
+/// <summary>A blueprint as it appears in a list.</summary>
+/// <param name="ProvisionsItsCluster">It creates its own cloud cluster first; those are run from the Blueprints page.</param>
+public sealed record BlueprintSummaryResponse(
+    Guid Id, string Name, string? Description, bool ProvisionsItsCluster, DateTime CreatedAt)
+{
+    public static BlueprintSummaryResponse From(EntKube.Contracts.Fleet.BlueprintSummary b) =>
+        new(b.Id, b.Name, b.Description, b.ProvisionsItsCluster, b.CreatedAt);
+}
+
+/// <summary>A blueprint: its steps in the order they run, and its variables.</summary>
+public sealed record BlueprintResponse(
+    Guid Id, string Name, string? Description, bool ProvisionsItsCluster, DateTime CreatedAt,
+    IEnumerable<BlueprintStepResponse> Steps, IEnumerable<BlueprintVariableResponse> Variables)
+{
+    public static BlueprintResponse From(EntKube.Contracts.Fleet.BlueprintView b) =>
+        new(b.Id, b.Name, b.Description, b.ProvisionsItsCluster, b.CreatedAt,
+            [.. b.Steps.Select(BlueprintStepResponse.From)], [.. b.Variables.Select(BlueprintVariableResponse.From)]);
+}
+
+/// <summary>One step of a blueprint.</summary>
+/// <param name="Type">Component, Service or ProvisionCluster.</param>
+/// <param name="Parameters">The step's parameters, without the withheld ones.</param>
+/// <param name="WithheldParameters">Passwords and vaulted fields the step holds but does not show. A change that leaves them out keeps them.</param>
+public sealed record BlueprintStepResponse(
+    Guid Id, int Order, string Type, string Key, string Name, string? Namespace,
+    IDictionary<string, string> Parameters, IEnumerable<string> WithheldParameters)
+{
+    public static BlueprintStepResponse From(EntKube.Contracts.Fleet.BlueprintStepView s) =>
+        new(s.Id, s.Order, s.Type, s.Key, s.Name, s.Namespace,
+            new Dictionary<string, string>(s.Parameters), [.. s.WithheldParameters]);
+}
+
+/// <summary>A <c>${name}</c> a step can use, with its default and its value in each environment that has one.</summary>
+public sealed record BlueprintVariableResponse(
+    Guid Id, string Name, string? Description, string? DefaultValue, IEnumerable<BlueprintVariableValueResponse> Values)
+{
+    public static BlueprintVariableResponse From(EntKube.Contracts.Fleet.BlueprintVariableView v) =>
+        new(v.Id, v.Name, v.Description, v.DefaultValue,
+            [.. v.Values.Select(x => new BlueprintVariableValueResponse(x.EnvironmentId, x.Value))]);
+}
+
+public sealed record BlueprintVariableValueResponse(Guid EnvironmentId, string Value);
+
+/// <summary>A blueprint captured from a cluster, and what the capture left out.</summary>
+/// <param name="Skipped">What could not be captured and was left to the catalog's defaults or out, in words.</param>
+public sealed record BlueprintCaptureResponse(
+    BlueprintResponse Blueprint, int ComponentSteps, int ServiceSteps, int VariablesCreated, IEnumerable<string> Skipped)
+{
+    public static BlueprintCaptureResponse From(EntKube.Contracts.Fleet.BlueprintCapture c) =>
+        new(BlueprintResponse.From(c.Blueprint!), c.ComponentSteps, c.ServiceSteps, c.VariablesCreated, [.. c.Skipped]);
+}
+
+/// <summary>A blueprint's variables as they would resolve on one cluster.</summary>
+/// <param name="UnresolvedReferences">Variables a step uses that have neither a value for the cluster's environment nor a default.</param>
+public sealed record BlueprintPreviewResponse(
+    IEnumerable<BlueprintPreviewVariableResponse> Variables, IEnumerable<string> UnresolvedReferences)
+{
+    public static BlueprintPreviewResponse From(EntKube.Contracts.Fleet.BlueprintPreview p) =>
+        new([.. p.Variables.Select(v => new BlueprintPreviewVariableResponse(v.Name, v.Value, v.Resolved))], [.. p.UnresolvedReferences]);
+}
+
+public sealed record BlueprintPreviewVariableResponse(string Name, string? Value, bool Resolved);
+
+/// <summary>A blueprint run on a cluster: a bootstrap, or one cluster's part of a rollout.</summary>
+/// <param name="Status">Queued, Running, Succeeded, Failed or Cancelled.</param>
+/// <param name="Mode">Bootstrap, or Update for a rollout's run.</param>
+/// <param name="Steps">Empty in a list; each step's status, output and error when one run is read.</param>
+public sealed record BootstrapRunResponse(
+    Guid Id, Guid ClusterId, Guid BlueprintId, string BlueprintName, string Status, string Mode, string? TriggeredBy,
+    DateTime CreatedAt, DateTime? StartedAt, DateTime? FinishedAt, IEnumerable<BootstrapStepRunResponse> Steps)
+{
+    public static BootstrapRunResponse From(EntKube.Contracts.Fleet.BootstrapRunView r) =>
+        new(r.Id, r.ClusterId, r.BlueprintId, r.BlueprintName, r.Status, r.Mode, r.TriggeredBy,
+            r.CreatedAt, r.StartedAt, r.FinishedAt,
+            [.. r.Steps.Select(s => new BootstrapStepRunResponse(
+                s.Order, s.Type, s.Key, s.Name, s.Namespace, s.Status, s.Output, s.Error, s.StartedAt, s.FinishedAt))]);
+}
+
+/// <summary>One step of a run. Its resolved parameters are not shown: they hold the recipe's passwords.</summary>
+/// <param name="Status">Pending, Running, Succeeded, Failed or Skipped.</param>
+public sealed record BootstrapStepRunResponse(
+    int Order, string Type, string Key, string Name, string? Namespace, string Status,
+    string? Output, string? Error, DateTime? StartedAt, DateTime? FinishedAt);
+
+/// <summary>A changed blueprint pushed to the clusters built from it, one cluster at a time.</summary>
+/// <param name="Status">InProgress, Completed, Failed or Cancelled.</param>
+/// <param name="AutoAdvance">The next cluster starts by itself when one succeeds; otherwise it is promoted.</param>
+public sealed record BlueprintRolloutResponse(
+    Guid Id, Guid BlueprintId, string Status, bool AutoAdvance, string? TriggeredBy,
+    DateTime CreatedAt, DateTime? FinishedAt, IEnumerable<BlueprintRolloutTargetResponse> Targets)
+{
+    public static BlueprintRolloutResponse From(EntKube.Contracts.Fleet.BlueprintRolloutView r) =>
+        new(r.Id, r.BlueprintId, r.Status, r.AutoAdvance, r.TriggeredBy, r.CreatedAt, r.FinishedAt,
+            [.. r.Targets.Select(t => new BlueprintRolloutTargetResponse(
+                t.ClusterId, t.ClusterName, t.Order, t.Status, t.RunId, t.StartedAt, t.FinishedAt))]);
+}
+
+/// <param name="Status">Pending, Running, Succeeded, Failed or Skipped.</param>
+/// <param name="RunId">This cluster's run, once it has started.</param>
+public sealed record BlueprintRolloutTargetResponse(
+    Guid ClusterId, string ClusterName, int Order, string Status, Guid? RunId, DateTime? StartedAt, DateTime? FinishedAt);
+
 /// <summary>
 /// A component the catalog offers, and whether the API can add it.
 ///

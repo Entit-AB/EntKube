@@ -63,7 +63,12 @@ Beyond the page:
 - **API tokens** carry no more than their minter holds. Each scope needs the permission that does
   the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs), `components:write` Clusters: Edit,
   `components:manage` Clusters: Manage (installing, uninstalling, and an apply across a major chart version
-  or with downtime — the page's top level), `apps:read` Apps: View, `apps:write`
+  or with downtime — the page's top level),
+  `blueprints:read` Lifecycle: View and Clusters: View (runs are on clusters), `blueprints:write` Lifecycle: Edit,
+  `blueprints:manage` Lifecycle: Manage and Clusters: View (capturing a cluster reads it), `blueprints:bootstrap`
+  Clusters: Manage, `blueprints:runs` (resume or cancel a run) Clusters: Edit, `blueprints:rollout` (start or
+  promote a rollout) Lifecycle: Manage and Clusters: Manage; cancelling a rollout is `blueprints:write`, as the
+  page's Lifecycle: Edit. `apps:read` Apps: View, `apps:write`
   Deployments: Edit, `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
