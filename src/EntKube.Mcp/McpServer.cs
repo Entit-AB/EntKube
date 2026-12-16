@@ -195,24 +195,23 @@ public sealed class McpServer(EntKubeApiClient api, IReadOnlyList<McpTool> tools
     /// <summary>Why a destructive call is not confirmed, or null when it is.</summary>
     private static string? Unconfirmed(McpTool tool, JsonObject? arguments)
     {
-        string? confirm = EntKubeApiClient.OptionalString(arguments, OpenApiToolCatalog.ConfirmArgumentName)?.Trim();
+        string? confirm = EntKubeApiClient.OptionalString(arguments, OpenApiToolCatalog.ConfirmArgumentName);
 
-        string? expected = tool.ConfirmArgument is null
-            ? tool.Name
-            : EntKubeApiClient.OptionalString(arguments, tool.ConfirmArgument)?.Trim();
-
-        if (string.IsNullOrEmpty(expected))
-        {
-            // The target itself is missing; the handler's own check says which argument.
-            return null;
-        }
-
-        if (string.Equals(confirm, expected, StringComparison.Ordinal))
+        // The target itself is missing: the handler's own check says which argument to add.
+        if (tool.ConfirmArgument is not null
+            && string.IsNullOrWhiteSpace(EntKubeApiClient.OptionalString(arguments, tool.ConfirmArgument)))
         {
             return null;
         }
 
-        string what = tool.ConfirmArgument is null ? "the tool's name" : $"the value of {tool.ConfirmArgument}";
+        if (tool.Operation.IsConfirmed(arguments, confirm))
+        {
+            return null;
+        }
+
+        string what = tool.ConfirmArgument is null
+            ? $"the operation's name, {tool.Operation.OperationId}"
+            : $"the value of {tool.ConfirmArgument}";
 
         return confirm is null
             ? $"'{tool.Name}' cannot be undone, so it needs a confirm argument repeating {what}. "

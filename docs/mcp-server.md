@@ -92,6 +92,9 @@ or keep it from agents entirely with `.NotForAgents("why")`. `AgentExposureDocum
 fails if an operation has no summary, if a state-changing operation is labelled read,
 or if an exclusion has no reason.
 
+The same document drives the CLI's `entkube api <OperationId>` (see `docs/cli.md`), so
+a new endpoint is reachable from both clients without either being edited.
+
 ### Kept from agents
 
 - **Tickets** — they carry customers' correspondence, which here includes patient

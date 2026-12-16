@@ -61,11 +61,14 @@ public class CliEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>⚠️ "Three of them need a request body besides" used to follow, and is gone rather
     /// than corrected: it was a second reason resting on a capability the client now has, and the
     /// scope argument above never needed it.</para>
+    ///
+    /// <para><b>2026-12-15.</b> <c>PUT /api/v1/cost-rates/{}</c> left this list: <c>entkube api
+    /// SetCostRate --cluster-id … --body '{…}'</c> reaches it, and so does every other
+    /// <c>/api/v1</c> operation, because that command is built from the API's own document. The
+    /// operator interface for a body is JSON, given inline or as <c>@file</c>.</para>
     /// </summary>
     private static readonly HashSet<string> NoCommandYet = new(StringComparer.Ordinal)
     {
-        "PUT /api/v1/cost-rates/{}",
-
         "GET /scim/v2/ServiceProviderConfig",
         "GET /scim/v2/Users",
         "POST /scim/v2/Users",
@@ -122,7 +125,54 @@ public class CliEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
             routes.Add($"{verb} {built.Split('?')[0]}");
         }
 
-        return routes;
+        return [.. routes, .. GenericRoutes()];
+    }
+
+    /// <summary>
+    /// Every route <c>entkube api</c> reaches, learned the same way as the commands' — by running
+    /// each operation against a recording transport with stub arguments, not by reading the
+    /// document back.
+    /// </summary>
+    private static List<string> GenericRoutes()
+    {
+        RecordingTransport transport = new();
+        using EntKube.ApiClient.EntKubeApiClient api = new("http://localhost", "token", transport: transport);
+
+        IReadOnlyList<EntKube.ApiClient.ApiOperation> operations = CliApiCommand.Operations(
+            System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(ApiDocumentSnapshotTests.Path_))!.AsObject());
+
+        foreach (EntKube.ApiClient.ApiOperation operation in operations)
+        {
+            System.Text.Json.Nodes.JsonObject args = [];
+
+            foreach (EntKube.ApiClient.ApiOperationParameter parameter in operation.Parameters.Where(p => p.Required))
+            {
+                args[parameter.Name] = "STUB";
+            }
+
+            if (operation.BodyRequired)
+            {
+                args["body"] = new System.Text.Json.Nodes.JsonObject();
+            }
+
+            operation.SendAsync(api, args, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        return [.. transport.Seen.Select(r => $"{r.Method} {r.Path.Replace("STUB", "{}", StringComparison.Ordinal)}")];
+    }
+
+    private sealed class RecordingTransport : HttpMessageHandler
+    {
+        public List<(string Method, string Path)> Seen { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Seen.Add((request.Method.Method, request.RequestUri!.AbsolutePath));
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}"),
+            });
+        }
     }
 
     /// <summary>
@@ -140,7 +190,10 @@ public class CliEndpointParityTests(GeneratedOpenApiDocumentFixture fixture)
         // ⚠️ Pinned exactly, not loosely. "More than fifteen" stays satisfied while a whole verb
         // silently stops being produced — which is how the regex version of this ratchet managed
         // to be blind to PATCH while reporting itself healthy.
-        CliRoutes().Should().HaveCount(CliCommands.All.Count,
+        GenericRoutes().Should().HaveCountGreaterThan(30,
+            "entkube api reaches every /api/v1 operation; fewer means the document was not read");
+
+        CliRoutes().Should().HaveCount(CliCommands.All.Count + GenericRoutes().Count,
             "every command must contribute exactly one path, or the comparison below runs over a "
             + "partial surface because BuildPath threw for the rest");
     }

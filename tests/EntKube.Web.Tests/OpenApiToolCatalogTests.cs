@@ -227,7 +227,7 @@ public class OpenApiToolCatalogTests
     [Fact]
     public void A_document_says_whether_it_declares_tiers_at_all()
     {
-        OpenApiToolCatalog.DeclaresTiers(Document()).Should().BeTrue();
+        ApiOperationCatalog.DeclaresTiers(Document()).Should().BeTrue();
 
         JsonObject old = new()
         {
@@ -240,7 +240,7 @@ public class OpenApiToolCatalogTests
             },
         };
 
-        OpenApiToolCatalog.DeclaresTiers(old).Should().BeFalse();
+        ApiOperationCatalog.DeclaresTiers(old).Should().BeFalse();
     }
 
     // ── What a model reads ──
@@ -406,7 +406,7 @@ public class OpenApiToolCatalogTests
         using EntKubeApiClient api = new("http://localhost", "token",
             transport: new FixedTransport(HttpStatusCode.OK, Document().ToJsonString()));
 
-        (JsonObject document, string source) = await OpenApiToolCatalog.ChooseDocumentAsync(api, () => Embedded);
+        (JsonObject document, string source) = await ApiOperationCatalog.ChooseDocumentAsync(api, () => Embedded);
 
         source.Should().Contain("connected server");
         OpenApiToolCatalog.FromDocument(document).Should().NotBeEmpty();
@@ -419,7 +419,7 @@ public class OpenApiToolCatalogTests
         using EntKubeApiClient api = new("http://localhost", "token",
             transport: new FixedTransport(HttpStatusCode.OK, """{"paths":{"/api/v1/x":{"get":{"operationId":"X"}}}}"""));
 
-        (JsonObject document, string source) = await OpenApiToolCatalog.ChooseDocumentAsync(api, () => Embedded);
+        (JsonObject document, string source) = await ApiOperationCatalog.ChooseDocumentAsync(api, () => Embedded);
 
         document["info"]!["title"]!.GetValue<string>().Should().Be("embedded");
         source.Should().Contain("does not declare");
@@ -431,7 +431,7 @@ public class OpenApiToolCatalogTests
         using EntKubeApiClient api = new("http://localhost", "token",
             transport: new FixedTransport(HttpStatusCode.Unauthorized, "{}"));
 
-        (JsonObject document, string source) = await OpenApiToolCatalog.ChooseDocumentAsync(api, () => Embedded);
+        (JsonObject document, string source) = await ApiOperationCatalog.ChooseDocumentAsync(api, () => Embedded);
 
         document["info"]!["title"]!.GetValue<string>().Should().Be("embedded");
         source.Should().Contain("token");

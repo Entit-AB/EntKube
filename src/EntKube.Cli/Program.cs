@@ -32,6 +32,12 @@ public static class Program
             return args.Length == 0 ? ExitUsage : ExitOk;
         }
 
+        // `entkube api …` reaches any operation by name, out of the API's own document.
+        if (args[0] == "api")
+        {
+            return await RunApiAsync(args[1..]);
+        }
+
         (CliCommand? command, string[] remaining) = CliCommands.Resolve(args);
         if (command is null)
         {
@@ -83,6 +89,82 @@ public static class Program
             };
 
         return Render(result, parsed, command, Console.Out, Console.Error);
+    }
+
+    /// <summary>
+    /// <c>entkube api</c>: connects, picks the document the operations are read from — the
+    /// server's own, or the one built in — and hands over to <see cref="CliApiCommand"/>.
+    ///
+    /// <para>Listing and help need no server, so without a URL and token they are answered from
+    /// the built-in document rather than refused; a call is refused, as every command's is.</para>
+    /// </summary>
+    private static async Task<int> RunApiAsync(string[] args)
+    {
+        CliArgs parsed = CliArgs.Parse(args);
+
+        string? baseUrl = parsed.Optional("url") ?? Environment.GetEnvironmentVariable("ENTKUBE_URL");
+        string? token = parsed.Optional("token") ?? Environment.GetEnvironmentVariable("ENTKUBE_TOKEN");
+        bool onlyDescribing = args.Length == 0 || args[0] is "list" or "--help" or "-h" || parsed.Flag("help");
+
+        // --url and --token are the connection's, not the operation's, so they are taken out
+        // before the operation reads its options.
+        string[] operationArgs = StripConnectionOptions(args);
+
+        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token))
+        {
+            if (!onlyDescribing)
+            {
+                Console.Error.WriteLine(
+                    "entkube: set ENTKUBE_URL and ENTKUBE_TOKEN (or pass --url and --token).\n"
+                    + "Create a token in EntKube under the tenant's API tokens tab.");
+                return ExitUsage;
+            }
+
+            using EntKubeApiClient offline = new("http://entkube.invalid", "none");
+            return await CliApiCommand.RunAsync(operationArgs,
+                CliApiCommand.Operations(ApiOperationCatalog.BuiltInDocument()), offline,
+                Console.Out, Console.Error, CancellationToken.None);
+        }
+
+        using EntKubeApiClient api = new(baseUrl, token);
+
+        (System.Text.Json.Nodes.JsonObject document, string source) =
+            await ApiOperationCatalog.ChooseDocumentAsync(api, ApiOperationCatalog.BuiltInDocument);
+
+        if (!source.StartsWith("the connected server's", StringComparison.Ordinal))
+        {
+            // Said on stderr, so --json output stays clean: the operations offered may not match
+            // the server exactly.
+            Console.Error.WriteLine($"entkube: using {source}.");
+        }
+
+        return await CliApiCommand.RunAsync(operationArgs, CliApiCommand.Operations(document), api,
+            Console.Out, Console.Error, CancellationToken.None);
+    }
+
+    /// <summary>Removes --url and --token, with their values, from an argument list.</summary>
+    private static string[] StripConnectionOptions(string[] args)
+    {
+        List<string> kept = [];
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string name = args[i].Split('=')[0];
+
+            if (name is "--url" or "--token")
+            {
+                if (!args[i].Contains('=', StringComparison.Ordinal))
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
+            kept.Add(args[i]);
+        }
+
+        return [.. kept];
     }
 
     /// <summary>
@@ -230,6 +312,12 @@ public static class Program
             output.WriteLine($"  {command.Usage.PadRight(width)}  {command.Description}");
         }
 
+        output.WriteLine();
+        output.WriteLine("Any API operation, by name (read out of the API's own document):");
+        output.WriteLine("  api list                    Every operation, its route and tier");
+        output.WriteLine("  api <Operation> --help      What one does and the options it takes");
+        output.WriteLine("  api <Operation> [--param value ...] [--body <json>|@file] [--confirm <target>]");
+        output.WriteLine("                              Destructive operations need --confirm repeating their target");
         output.WriteLine();
         output.WriteLine("Tokens are created in EntKube under the tenant's API tokens tab.");
         output.WriteLine("A command only works if the token carries the scope it needs; run");
