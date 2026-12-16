@@ -154,6 +154,20 @@ public static class ApiScopes
     public const string BlueprintsRollout = "blueprints:rollout";
 
     /// <summary>Apps and deployments.</summary>
+    /// <summary>
+    /// Configure and apply the components on a tenant's clusters — the everyday level of the cluster
+    /// page's Clusters permission. An apply that cannot be walked back is not in it.
+    /// </summary>
+    public const string ComponentsWrite = "components:write";
+
+    /// <summary>
+    /// Add components from the catalog, uninstall them, and apply what cannot be walked back: a move
+    /// across a major chart version, or one that takes workloads offline. The top level of the
+    /// Clusters permission, as on the page; its own scope so a token that keeps components current
+    /// does not also hold the power to remove them.
+    /// </summary>
+    public const string ComponentsManage = "components:manage";
+
     public const string AppsRead = "apps:read";
 
     /// <summary>Deployment syncs and restarts — and secret delivery.</summary>
@@ -213,6 +227,8 @@ public static class ApiScopes
         // The platform's: each scope needs what the role would need to see or do the same on the
         // page — every part of it. fleet:read also lists virtual machines.
         FleetRead => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.View)],
+        ComponentsWrite => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Edit)],
+        ComponentsManage => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
         BlueprintsRead => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View)],
         BlueprintsWrite => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Edit)],
         // Capturing a cluster reads what the cluster runs, so the cluster has to be visible too.
@@ -243,7 +259,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -262,6 +278,11 @@ public static class ApiScopes
         [FleetRead] = new("Read", [
             new("clusters", ["GET /clusters"]),
             new("the components installed on a cluster", ["GET /clusters/{}/components"]),
+            // ⚠️ Spelled out as the deployments' are: a component's Helm values are its configuration
+            // and can hold whatever whoever configured it typed there.
+            new("each component's chart version, Helm values and last error", ["GET /clusters/{}/components/{}"]),
+            new("the component catalog with each entry's default values and form fields",
+                ["GET /catalog", "GET /catalog/{}"]),
             new("the virtual machines on a cluster and their state", ["GET /clusters/{}/virtual-machines"]),
         ]),
 
@@ -319,19 +340,45 @@ public static class ApiScopes
             ]),
         ]),
 
+        [ComponentsWrite] = new("Change and apply", [
+            new("the Helm values and chart version of a cluster's components, within a major version",
+                ["PUT /clusters/{}/components/{}/values", "POST /clusters/{}/components/{}/apply"]),
+        ]),
+
+        // ⚠️ "Install" leads: this is the scope that puts software on a cluster and takes it off,
+        // and the breaking apply is named for what it does rather than folded into "change".
+        [ComponentsManage] = new("Install, uninstall and apply breaking changes to", [
+            new("a cluster's components, breaking meaning a move across a major chart version or one that takes workloads offline",
+                [
+                    "POST /clusters/{}/components", "POST /clusters/{}/components/{}/uninstall",
+                    "POST /clusters/{}/components/{}/apply-breaking",
+                ]),
+        ]),
+
         // `/apps` returns `customer = a.CustomerName` for every app, so this scope enumerates the
         // tenant's customer roster. ops:read was worded to admit per-customer attribution; this
         // discloses the same class of identity and had said only "apps".
         [AppsRead] = new("Read", [
             new("apps and the customer each one belongs to", ["GET /apps"]),
             new("deployments and their status", ["GET /deployments"]),
+            // ⚠️ Spelled out because it is more than status: a deployment's Helm values and
+            // manifests are its configuration, and can hold whatever its authors put in them.
+            new("each deployment's chart, Helm values, Git source and manifests", ["GET /deployments/{}"]),
+            new("the Kubernetes resources each deployment runs and their health", ["GET /deployments/{}/resources"]),
         ]),
 
         // ⚠️ The secret delivery is spelled out as its own resource, not folded into
         // "deployments", because it is a different privilege: the route pushes vaulted secret
         // material into a live cluster. An operator minting a token so CI could restart a pod was
         // granting that too, and the sentence did not say so.
-        [AppsWrite] = new("Trigger", [
+        // ⚠️ "Change" leads, not "Trigger": this scope now also rewrites what a deployment
+        // deploys — its chart version, values, Git source and manifests — and an operator minting a
+        // token for CI to press Sync must be told that, as they were not told about secret delivery.
+        [AppsWrite] = new("Change and trigger", [
+            new("a deployment's chart version, Helm values, Git source and manifests", [
+                "PUT /deployments/{}/chart", "PUT /deployments/{}/helm-values",
+                "PUT /deployments/{}/git", "PUT /deployments/{}/manifests/{}",
+            ]),
             new("a deployment sync or a restart",
                 ["POST /deployments/{}/sync", "POST /deployments/{}/restart"]),
             new("delivery of an app's vaulted secrets into its cluster",

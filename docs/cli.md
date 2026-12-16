@@ -70,6 +70,8 @@ These commands change something; everything else is read-only:
 | Commands | Scope |
 |---|---|
 | `deployments sync`, `deployments restart`, `secrets sync` | `apps:write` |
+| `api SetComponentValues`, `api ApplyComponent` | `components:write` |
+| `api InstallComponent`, `api UninstallComponent`, `api ApplyBreakingComponentChange` | `components:manage` |
 | `vms start`, `stop`, `restart`, `pause`, `unpause`, `migrate` | `vms:write` |
 | `advisor ack` | `ops:write` |
 | `cost rates clear` | `config:write` |
@@ -108,6 +110,19 @@ entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
   is being deleted. Without it nothing is sent and the command exits 2.
 - **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
   command.
+
+Rolling out a new chart version, for example, is three calls — look, change, apply:
+
+```bash
+entkube api GetDeployment --deployment-id 7a4... --json | jq .helm
+entkube api SetDeploymentChart --deployment-id 7a4... --body '{"version":"1.3.0"}'
+entkube api SyncDeployment --deployment-id 7a4...
+```
+
+A change to a deployment's chart, Helm values, Git source or manifests is stored, not
+applied: nothing reaches the cluster until `SyncDeployment` (or, for a Git deployment
+with auto-sync, the Git sync loop). Each answers with the value it replaced, so the
+same call with `previous` undoes it.
 
 Cluster blueprints are reached this way — there is no table command for them:
 

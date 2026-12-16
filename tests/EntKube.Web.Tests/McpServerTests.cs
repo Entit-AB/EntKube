@@ -59,6 +59,62 @@ public class McpServerTests
         response["id"]!.GetValue<int>().Should().Be(1);
     }
 
+    /// <summary>
+    /// A client over HTTP asks for a newer revision than the stdio clients did, and the
+    /// difference for a tools-only server is nothing it uses. Answering with an older revision
+    /// than the one asked for makes a strict client hang up, so a revision this server can speak
+    /// is agreed to as asked.
+    /// </summary>
+    [Theory]
+    [InlineData("2025-06-18")]
+    [InlineData("2025-03-26")]
+    [InlineData("2024-11-05")]
+    public async Task Initialize_agrees_to_a_protocol_revision_it_can_speak(string asked)
+    {
+        JsonObject? response = await Server().HandleAsync(Request("initialize", 1, new JsonObject
+        {
+            ["protocolVersion"] = asked,
+        }));
+
+        response!["result"]!["protocolVersion"]!.GetValue<string>().Should().Be(asked);
+    }
+
+    [Fact]
+    public async Task Initialize_answers_with_its_own_revision_when_asked_for_one_it_does_not_know()
+    {
+        // The spec's rule: the server names a revision it supports, and the client decides
+        // whether it can live with that.
+        JsonObject? response = await Server().HandleAsync(Request("initialize", 1, new JsonObject
+        {
+            ["protocolVersion"] = "1999-01-01",
+        }));
+
+        response!["result"]!["protocolVersion"]!.GetValue<string>().Should().Be(McpProtocol.ProtocolVersion);
+        McpProtocol.SupportedProtocolVersions.Should().Contain(McpProtocol.ProtocolVersion);
+    }
+
+    /// <summary>
+    /// A hosted server has no flags to restart with: its tiers are separate addresses. The advice
+    /// for reaching a hidden tool therefore comes from whoever hosts the server, not from the
+    /// server, which cannot know how it was reached.
+    /// </summary>
+    [Fact]
+    public async Task A_hidden_tool_is_explained_in_the_words_of_whoever_hosts_the_server()
+    {
+        McpServer hosted = new(
+            new EntKubeApiClient("https://entkube.invalid", "ekp_test"),
+            CommittedTools(),
+            AgentTier.Read,
+            tier => $"Connect to /mcp/{tier.ToString().ToLowerInvariant()} instead.");
+
+        JsonObject? response = await hosted
+            .HandleAsync(Request("tools/call", 1, CallTool("entkube_sync_deployment")));
+
+        string text = response!["result"]!["content"]![0]!["text"]!.GetValue<string>();
+        text.Should().Contain("Connect to /mcp/write instead.");
+        text.Should().NotContain("--allow-write", "a hosted server has no flags to restart with");
+    }
+
     [Fact]
     public async Task Initialize_advertises_only_the_tools_capability()
     {

@@ -61,7 +61,9 @@ portal, which renders an app's page for the customer's own people, the portal's 
 Beyond the page:
 
 - **API tokens** carry no more than their minter holds. Each scope needs the permission that does
-  the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs),
+  the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs), `components:write` Clusters: Edit,
+  `components:manage` Clusters: Manage (installing, uninstalling, and an apply across a major chart version
+  or with downtime — the page's top level),
   `blueprints:read` Lifecycle: View and Clusters: View (runs are on clusters), `blueprints:write` Lifecycle: Edit,
   `blueprints:manage` Lifecycle: Manage and Clusters: View (capturing a cluster reads it), `blueprints:bootstrap`
   Clusters: Manage, `blueprints:runs` (resume or cancel a run) Clusters: Edit, `blueprints:rollout` (start or

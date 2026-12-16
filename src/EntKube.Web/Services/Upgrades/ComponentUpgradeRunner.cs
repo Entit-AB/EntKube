@@ -46,8 +46,17 @@ public sealed record ComponentUpgradeOutcome
     /// <summary>The version the component is now pinned to.</summary>
     public string? AppliedVersion { get; init; }
 
+    /// <summary>
+    /// True when the upgrade was never started — the component was not found or was busy, or it
+    /// needs downtime nobody accepted — so nothing on the cluster or the component changed. False
+    /// when it got as far as the cluster and failed there. A caller with no page in front of it
+    /// (the API) answers the two differently: the first is a request to change and send again, the
+    /// second a release that may be part-way through a change.
+    /// </summary>
+    public bool Refusal { get; init; }
+
     public static ComponentUpgradeOutcome Refused(string error) =>
-        new() { Success = false, Output = "", Error = error };
+        new() { Success = false, Output = "", Error = error, Refusal = true };
 }
 
 /// <summary>
@@ -106,15 +115,6 @@ public class ComponentUpgradeRunner(
         // part-way. Only for a component that has something to go back to.
         int? revisionBefore = wasInstalled ? await ReadRevisionAsync(cluster, component, ct) : null;
 
-        // Helm builds the command from the component's *stored* chart version, so without
-        // repinning first an upgrade re-runs `--version <current>` and changes nothing.
-        if (!string.IsNullOrWhiteSpace(request.TargetChartVersion)
-            && !string.Equals(request.TargetChartVersion, component.HelmChartVersion, StringComparison.Ordinal))
-        {
-            await lifecycleService.UpdateConfigurationAsync(
-                request.TenantId, request.ComponentId, helmValues: null, chartVersion: request.TargetChartVersion, ct: ct);
-        }
-
         StringBuilder log = new();
         string version = request.TargetChartVersion ?? component.HelmChartVersion ?? "latest";
 
@@ -142,7 +142,19 @@ public class ComponentUpgradeRunner(
                 Error = $"{DescribeBlocked(preflight)} cannot be rolled in place on this cluster and would leave "
                     + "the upgrade stuck on a Multi-Attach error. Re-run the upgrade with downtime accepted.",
                 AppliedVersion = component.HelmChartVersion,
+                Refusal = true,
             };
+        }
+
+        // Helm builds the command from the component's *stored* chart version, so without
+        // repinning first an upgrade re-runs `--version <current>` and changes nothing.
+        // Only once the upgrade is going ahead: pinned before the downtime check, a refused upgrade
+        // left the component on the version it refused, and the next plain Apply ran that upgrade.
+        if (!string.IsNullOrWhiteSpace(request.TargetChartVersion)
+            && !string.Equals(request.TargetChartVersion, component.HelmChartVersion, StringComparison.Ordinal))
+        {
+            await lifecycleService.UpdateConfigurationAsync(
+                request.TenantId, request.ComponentId, helmValues: null, chartVersion: request.TargetChartVersion, ct: ct);
         }
 
         IReadOnlyList<BlockedWorkload> blocked = preflight.Blocked;

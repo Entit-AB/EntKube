@@ -37,6 +37,9 @@ RUN ARCH="$(echo "$TARGETARCH" | sed 's/^amd64$/x64/')" && \
     dotnet restore src/EntKube.Web/EntKube.Web.csproj -a "$ARCH"
 
 COPY src/ src/
+# The API client embeds the committed OpenAPI document — the hosted MCP server builds its tools from
+# it — and it lives outside src/. ImageBuildInputsTests fails when a build input is missed here.
+COPY docs/openapi/v1.json docs/openapi/v1.json
 # --self-contained false: the runtime stage is an aspnet image, so the framework is already there.
 RUN ARCH="$(echo "$TARGETARCH" | sed 's/^amd64$/x64/')" && \
     dotnet publish src/EntKube.Web/EntKube.Web.csproj \

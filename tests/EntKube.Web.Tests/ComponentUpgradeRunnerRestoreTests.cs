@@ -140,4 +140,70 @@ public class ComponentUpgradeRunnerRestoreTests : IDisposable
         Func<Task> stranger = () => lifecycle.RestoreAfterUnstartedUpgradeAsync(Guid.NewGuid(), componentId, "1", null);
         await stranger.Should().ThrowAsync<InvalidOperationException>();
     }
+
+    // ── Refusals: nothing ran ──
+    //
+    // A caller with no page in front of it — the API — has to tell "the upgrade was not started" from
+    // "Helm ran and failed": the first is a request to change and send again, the second is a broken
+    // release. The outcome says which, rather than leaving the caller to guess from the transcript.
+
+    /// <summary>
+    /// Kyverno's admission controller as a rolling Deployment holding a ReadWriteOnce claim — the
+    /// shape that cannot roll in place, so an upgrade needs downtime accepted.
+    /// </summary>
+    private void HoldAVolumeNoSecondPodCanMount()
+    {
+        cluster.Setup(c => c.GetJsonAsync("deployments", "kyverno", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""
+                {"items":[{"metadata":{"name":"kyverno-admission","labels":{},
+                  "annotations":{"meta.helm.sh/release-name":"kyverno","meta.helm.sh/release-namespace":"kyverno"}},
+                  "spec":{"replicas":1,"template":{"spec":{"volumes":[
+                    {"name":"data","persistentVolumeClaim":{"claimName":"kyverno-data"}}]}}}}]}
+                """);
+        cluster.Setup(c => c.GetJsonAsync("persistentvolumeclaims", "kyverno", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""{"items":[{"metadata":{"name":"kyverno-data"},"spec":{"accessModes":["ReadWriteOnce"]}}]}""");
+    }
+
+    [Fact]
+    public async Task An_upgrade_that_needs_downtime_nobody_accepted_is_a_refusal_and_pins_nothing()
+    {
+        HoldAVolumeNoSecondPodCanMount();
+        revisions.Enqueue(Revisions(9));
+
+        ComponentUpgradeOutcome outcome = await sut.UpgradeAsync(new ComponentUpgradeRequest
+        {
+            TenantId = tenantId, ComponentId = componentId, TargetChartVersion = "3.10.0", AllowScaleDown = false,
+        });
+
+        outcome.Success.Should().BeFalse();
+        outcome.Refusal.Should().BeTrue("nothing was started: the caller has to accept the downtime and ask again");
+        outcome.Error.Should().Contain("downtime");
+
+        // A refused upgrade used to have re-pinned the component already, so the next plain Apply
+        // would have upgraded it — the very change that was just refused.
+        (await Stored()).HelmChartVersion.Should().Be("3.8.1");
+    }
+
+    [Fact]
+    public async Task A_component_that_is_not_the_tenants_is_a_refusal()
+    {
+        ComponentUpgradeOutcome outcome = await sut.UpgradeAsync(new ComponentUpgradeRequest
+        {
+            TenantId = Guid.NewGuid(), ComponentId = componentId,
+        });
+
+        outcome.Refusal.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task An_upgrade_that_was_started_and_failed_is_not_a_refusal()
+    {
+        revisions.Enqueue(Revisions(9));
+        revisions.Enqueue(Revisions(9, 10));
+
+        ComponentUpgradeOutcome outcome = await UpgradeAsync();
+
+        outcome.Success.Should().BeFalse();
+        outcome.Refusal.Should().BeFalse("it got as far as Helm, and the release may have changed");
+    }
 }

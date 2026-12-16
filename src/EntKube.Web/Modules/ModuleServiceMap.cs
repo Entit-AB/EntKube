@@ -40,6 +40,8 @@ public static partial class ModuleMap
     {
         // ---- Identity --------------------------------------------------------------
         [typeof(EntKube.Web.Services.PublicApi.ApiTokenService)] = Module.Identity,
+        // The hosted MCP server's way back into the API, as the caller's token: API access is Identity's.
+        [typeof(EntKube.Web.Services.Mcp.McpLoopback)] = Module.Identity,
         [typeof(AuditService)] = Module.Identity,
         [typeof(CustomerAccessService)] = Module.Identity,
         [typeof(EntKube.Web.Services.Sso.ExternalGroupSync)] = Module.Identity,
@@ -118,6 +120,7 @@ public static partial class ModuleMap
 
         // ---- Catalog ---------------------------------------------------------------
         [typeof(Api.CatalogApi)] = Module.Catalog,
+        [typeof(Api.ComponentOperationsApi)] = Module.Catalog,
         [typeof(CatalogComponentRegistrar)] = Module.Catalog,
         [typeof(CertificateDistributionReconcileService)] = Module.Catalog,
         [typeof(CertificateDistributionService)] = Module.Catalog,
