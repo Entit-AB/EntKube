@@ -50,8 +50,10 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>2 → 4: removing a ticket link and clearing a ticket's reminder are deletions with
     /// nothing to return. Removing a <em>tag</em> is not among them: it answers the tags left, which
     /// is what a caller adjusting a set needs to see.</para>
+    ///
+    /// <para>4 → 5: deleting an app's secret. Nothing of it is left to describe.</para>
     /// </summary>
-    private const int BodylessSuccesses = 4;
+    private const int BodylessSuccesses = 5;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has

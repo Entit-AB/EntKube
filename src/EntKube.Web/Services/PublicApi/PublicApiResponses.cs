@@ -1887,3 +1887,83 @@ public sealed record TicketTagsResponse(int Number, IEnumerable<string> Tags);
 /// <param name="RecordedAsResponse">The duplicate had no response; the merge became its first.</param>
 /// <param name="ResponseWasLate">That response, or an earlier one, missed its deadline. A merge never erases that.</param>
 public sealed record TicketMergeResponse(int Duplicate, int Original, bool RecordedAsResponse, bool ResponseWasLate);
+
+// ── An app's vault ──
+
+/// <summary>
+/// One of an app's secrets, as metadata.
+///
+/// <para>⚠️ No value, and no field that could carry one: a token can write a secret and never read
+/// it back. <c>certificate</c> is filled for a certificate and <c>oauthClient</c> for an OAuth
+/// client, each with what the secret says about itself — never the private key or the client
+/// secret.</para>
+/// </summary>
+/// <param name="Kind"><c>Opaque</c>, <c>Certificate</c> or <c>OAuthClient</c>.</param>
+/// <param name="EnvironmentId">The one environment it belongs to, or null when every environment shares it.</param>
+/// <param name="Sync">Where it is written in a cluster. Disabled with a target means EntKube only observes it.</param>
+public sealed record AppSecretResponse(
+    Guid Id,
+    string Name,
+    string Kind,
+    Guid? EnvironmentId,
+    DateTime CreatedAt,
+    DateTime UpdatedAt,
+    string? UpdatedBy,
+    DateTime? LastRefreshedFromClusterAt,
+    AppSecretSyncTargetResponse Sync,
+    AppSecretCertificateResponse? Certificate,
+    // "Oauth", not "OAuth": the camel-case policy stops lowering at a capital followed by a
+    // lower-case letter, so OAuthClient went over the wire as "oAuthClient".
+    AppSecretOAuthClientResponse? OauthClient)
+{
+    public static AppSecretResponse From(EntKube.Contracts.Secrets.AppSecretView view) =>
+        new(view.Id, view.Name, view.Kind.ToString(), view.EnvironmentId,
+            view.CreatedAt, view.UpdatedAt, view.UpdatedBy, view.LastRefreshedFromClusterAt,
+            new AppSecretSyncTargetResponse(view.Sync.Enabled, view.Sync.ClusterId, view.Sync.Namespace, view.Sync.SecretName),
+            view.Certificate is { } c
+                ? new AppSecretCertificateResponse(c.Subject, c.Issuer, c.NotBefore, c.NotAfter,
+                    c.SubjectAlternativeNames, c.SelfSigned, c.Expired, c.ExpiringSoon)
+                : null,
+            view.OAuthClient is { } o
+                ? new AppSecretOAuthClientResponse(o.Provider, o.ClientId, o.Issuer, o.DirectoryTenantId, o.Scopes, o.ExpiresAt)
+                : null);
+}
+
+/// <summary>Where a secret is written in a cluster, and whether EntKube writes it.</summary>
+public sealed record AppSecretSyncTargetResponse(bool Enabled, Guid? ClusterId, string? Namespace, string? SecretName);
+
+/// <summary>What a stored certificate says about itself.</summary>
+public sealed record AppSecretCertificateResponse(
+    string Subject,
+    string Issuer,
+    DateTime NotBefore,
+    DateTime NotAfter,
+    IReadOnlyList<string> SubjectAlternativeNames,
+    bool SelfSigned,
+    bool Expired,
+    bool ExpiringSoon);
+
+/// <summary>What a stored OAuth client is. <c>directoryTenantId</c> is Entra's tenant, not EntKube's.</summary>
+public sealed record AppSecretOAuthClientResponse(
+    string Provider,
+    string? ClientId,
+    string? Issuer,
+    string? DirectoryTenantId,
+    string? Scopes,
+    DateTime? ExpiresAt);
+
+/// <summary>An app's secrets. <c>vaultInitialized</c> false means nothing can be stored until the tenant's vault is.</summary>
+public sealed record AppSecretListResponse(bool VaultInitialized, IReadOnlyList<AppSecretResponse> Secrets)
+{
+    public static AppSecretListResponse From(EntKube.Contracts.Secrets.AppSecretList list) =>
+        new(list.VaultInitialized, [.. list.Secrets.Select(AppSecretResponse.From)]);
+}
+
+/// <summary>One earlier value of a secret, without the value.</summary>
+public sealed record AppSecretVersionResponse(Guid Id, int VersionNumber, DateTime CreatedAt, string? CreatedBy);
+
+/// <summary>A secret's earlier values, newest first. A <c>versionId</c> here is what <c>RollbackAppSecret</c> takes.</summary>
+public sealed record AppSecretVersionListResponse(IReadOnlyList<AppSecretVersionResponse> Versions);
+
+/// <summary>What reading a secret back from its cluster found: <c>Updated</c> or <c>Unchanged</c>, and the secret as it now is.</summary>
+public sealed record AppSecretRefreshResponse(string Result, AppSecretResponse Secret);

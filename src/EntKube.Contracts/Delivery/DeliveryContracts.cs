@@ -133,6 +133,14 @@ public sealed record AppSummary(
     string Name,
     string? Namespace);
 
+/// <summary>An app's link to one environment.</summary>
+/// <param name="EnvironmentId">The environment.</param>
+/// <param name="Namespace">
+/// The namespace governance locks the app to there, or null when it is not locked and the app's
+/// deployments choose their own.
+/// </param>
+public sealed record AppEnvironmentLink(Guid EnvironmentId, string? Namespace);
+
 /// <summary>
 /// One deployment of an app into one environment on one cluster.
 ///
@@ -266,6 +274,17 @@ public interface IDeliveryApi
     /// <summary>Every deployment in the tenant.</summary>
     Task<IReadOnlyList<DeploymentSummary>> GetDeploymentsForTenantAsync(
         Guid tenantId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The environments one app is linked to, each with the namespace it locks the app to, if any.
+    /// Empty when the app is not this tenant's.
+    ///
+    /// <para>Asked by the app's vault, which may only write a secret into a cluster of an
+    /// environment the app is in, and must write it into the locked namespace when there is one —
+    /// the same two rules the Vault tab applies to its cluster list and namespace field.</para>
+    /// </summary>
+    Task<IReadOnlyList<AppEnvironmentLink>> GetAppEnvironmentsAsync(
+        Guid tenantId, Guid appId, CancellationToken ct = default);
 
     /// <summary>What one app has running in one environment — the most common question asked of this table.</summary>
     Task<IReadOnlyList<DeploymentSummary>> GetDeploymentsForAppEnvironmentAsync(

@@ -62,7 +62,8 @@ Beyond the page:
 
 - **API tokens** carry no more than their minter holds. Each scope needs the permission that does
   the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs), `apps:read` Apps: View, `apps:write`
-  Deployments: Edit, `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
+  Deployments: Edit, `secrets:read`/`secrets:write`/`secrets:manage` Secrets: View/Edit/Manage (an
+  app's vault; no scope reads a value back), `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
 - **The VM console** websocket needs Virtual machines: Edit, not only membership.

@@ -125,6 +125,18 @@ public static class ApiScopes
     public const string AppsWrite = "apps:write";
 
     /// <summary>
+    /// An app's vault as metadata: names, scopes, sync targets, certificate and OAuth details, and
+    /// history. Never a value — no scope reads one back.
+    /// </summary>
+    public const string SecretsRead = "secrets:read";
+
+    /// <summary>Store, rotate, re-scope, roll back and point an app's secrets at a cluster.</summary>
+    public const string SecretsWrite = "secrets:write";
+
+    /// <summary>Delete an app's secrets. Its own scope, as Secrets: Manage is on the page.</summary>
+    public const string SecretsManage = "secrets:manage";
+
+    /// <summary>
     /// Power actions on KubeVirt virtual machines. Its own scope: stopping a customer's VM is not what a
     /// token minted to sync a deployment was asked to do, and apps:write is advertised as exactly that.
     /// </summary>
@@ -180,6 +192,9 @@ public static class ApiScopes
         FleetRead => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.View)],
         AppsRead => [(EntKube.Web.Data.TenantFeature.Apps, EntKube.Web.Data.AccessLevel.View)],
         AppsWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
+        SecretsRead => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.View)],
+        SecretsWrite => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.Edit)],
+        SecretsManage => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.Manage)],
         VmsWrite => [(EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit)],
         OpsRead or LogsRead => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.View)],
         OpsWrite => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.Edit)],
@@ -198,7 +213,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, AppsRead, AppsWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -247,6 +262,26 @@ public static class ApiScopes
                 ["POST /deployments/{}/sync", "POST /deployments/{}/restart"]),
             new("delivery of an app's vaulted secrets into its cluster",
                 ["POST /apps/{}/secrets/sync"]),
+        ]),
+
+        // ⚠️ "as metadata" is the promise: a value, a private key or a client secret is never in
+        // what these routes answer. Revealing one is a person's act on the page.
+        [SecretsRead] = new("Read", [
+            new("an app's vaulted secrets as metadata, never their values", ["GET /apps/{}/secrets"]),
+            new("the history of an app's secret, without values", ["GET /apps/{}/secrets/{}/versions"]),
+        ]),
+
+        [SecretsWrite] = new("Store and change", [
+            new("an app's secrets, certificates and OAuth clients",
+                ["PUT /apps/{}/secrets", "PUT /apps/{}/certificates", "PUT /apps/{}/oauth-clients"]),
+            new("which environment an app's secret belongs to", ["PUT /apps/{}/secrets/{}/scope"]),
+            new("which cluster an app's secret is written to", ["PUT /apps/{}/secrets/{}/sync"]),
+            new("an app's secret, back to an earlier value or to what its cluster holds",
+                ["POST /apps/{}/secrets/{}/rollback", "POST /apps/{}/secrets/{}/refresh"]),
+        ]),
+
+        [SecretsManage] = new("Delete", [
+            new("an app's secrets", ["DELETE /apps/{}/secrets/{}"]),
         ]),
 
         [LogsRead] = new("Read", [

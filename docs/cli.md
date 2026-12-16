@@ -109,6 +109,22 @@ entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
 - **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
   command.
 
+An app's vault has no command of its own either. A token needs `secrets:read` to list an
+app's secrets as metadata, `secrets:write` to store, rotate, re-scope, roll back and point them
+at a cluster, and `secrets:manage` to delete them. **No operation returns a value**: revealing
+one is done on the app's Vault tab, by a person.
+
+```bash
+entkube api ListAppSecrets --app-id 9c1... --environment-id 7a4... --json
+entkube api SetAppSecret --app-id 9c1... --body '{"name":"DB_PASSWORD","value":"...","environmentId":"7a4..."}'
+entkube api ConfigureAppSecretSync --app-id 9c1... --secret-id 52e... \
+    --body '{"enabled":true,"clusterId":"0d8...","secretName":"shop-db"}'
+entkube api SyncAppSecrets --app-id 9c1...
+```
+
+A value passed in `--body` is on the command line, and so in the shell's history and the process
+list; read it from a file with `--body @secret.json` instead.
+
 `list` and `--help` work without a URL or token; they then describe the operations
 this binary was built with. SCIM is not reachable here: it is a directory connector's
 surface, with a scope of its own.

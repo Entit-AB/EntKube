@@ -128,6 +128,184 @@ public static class PublicApiEndpoints
             .WithDescription("With chart versions and install status. Find the cluster's id with `ListClusters`.")
             .RequireApiScope("ListClusterComponents", ApiScopes.FleetRead);
 
+        // ── An app's vault ──
+        //
+        // The app's Vault tab: plain secrets, certificates and OAuth clients, the environment each
+        // belongs to, the cluster each is written to, and their history. Reading is secrets:read
+        // (Secrets: View), changing secrets:write (Edit), deleting secrets:manage (Manage), as on
+        // the page. ⚠️ No route answers with a value: a token can write a secret and never read it.
+        // A secret is only reached through its own app: another app's, a cluster's kubeconfig or a
+        // component's credentials are not found here.
+        //
+        // Offered to agents, writes included, by decision (unlike the ticket routes): an agent
+        // storing a password has it in its context, and that was accepted. What keeps a value from
+        // flowing the other way is that no route here answers with one.
+
+        api.MapGet("/apps/{appId:guid}/secrets",
+            async Task<Results<Ok<AppSecretListResponse>, NotFound>> (
+            Guid appId, Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await vault.ListAsync(tenantId, appId, environmentId, ct) is { } list
+                ? TypedResults.Ok(AppSecretListResponse.From(list))
+                : TypedResults.NotFound();
+        }).WithSummary("List an app's secrets as metadata: name, kind, environment, sync target, certificate and OAuth details. Never a value.")
+            .WithDescription("With `environmentId`, only what that environment sees: its own secrets and the shared ones. `vaultInitialized` false means nothing can be stored until the tenant's vault is initialized.")
+            .RequireApiScope("ListAppSecrets", ApiScopes.SecretsRead);
+
+        api.MapGet("/apps/{appId:guid}/secrets/{secretId:guid}/versions",
+            async Task<Results<Ok<AppSecretVersionListResponse>, NotFound>> (
+            Guid appId, Guid secretId, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await vault.ListVersionsAsync(tenantId, appId, secretId, ct) is { } versions
+                ? TypedResults.Ok(new AppSecretVersionListResponse(
+                    [.. versions.Select(v => new AppSecretVersionResponse(v.Id, v.VersionNumber, v.CreatedAt, v.CreatedBy))]))
+                : TypedResults.NotFound();
+        }).WithSummary("List a secret's earlier values, newest first, without the values.")
+            .WithDescription("A version's id is what `RollbackAppSecret` takes.")
+            .RequireApiScope("ListAppSecretVersions", ApiScopes.SecretsRead);
+
+        api.MapPut("/apps/{appId:guid}/secrets",
+            async Task<Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, AppSecretInput input, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            EntKube.Contracts.Secrets.AppSecretChange change = await vault.SetSecretAsync(principal.TenantId, appId,
+                new EntKube.Contracts.Secrets.AppSecretValue(input.Name, input.Value, input.EnvironmentId),
+                $"api-token:{principal.TokenName}", ct);
+
+            return VaultChangeAnswer(change);
+        }).WithSummary("Store a value in an app's vault, or replace the one of that name. The old value is kept as a version.")
+            .WithDescription("Without `environmentId` every environment shares it; with one, only that environment's deployments see it. A name already used by a certificate or OAuth client in that scope is refused. It reaches a cluster on `SyncAppSecrets`.")
+            .RequireApiScope("SetAppSecret", ApiScopes.SecretsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/apps/{appId:guid}/certificates",
+            async Task<Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, AppCertificateInput input, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            EntKube.Contracts.Secrets.AppSecretChange change = await vault.SetCertificateAsync(principal.TenantId, appId,
+                new EntKube.Contracts.Secrets.AppCertificateValue(input.Name, input.EnvironmentId,
+                    input.Certificate, input.PrivateKey, input.CaCertificate, input.Chain),
+                $"api-token:{principal.TokenName}", ct);
+
+            return VaultChangeAnswer(change);
+        }).WithSummary("Store a TLS certificate in an app's vault, or replace the one of that name.")
+            .WithDescription("PEM. A private key must belong to the certificate. It is written into a cluster as a kubernetes.io/tls Secret.")
+            .RequireApiScope("SetAppCertificate", ApiScopes.SecretsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/apps/{appId:guid}/oauth-clients",
+            async Task<Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, AppOAuthClientInput input, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            EntKube.Contracts.Secrets.AppSecretChange change = await vault.SetOAuthClientAsync(principal.TenantId, appId,
+                new EntKube.Contracts.Secrets.AppOAuthClientValue(input.Name, input.EnvironmentId, input.Provider,
+                    input.ClientId, input.ClientSecret, input.DirectoryTenantId, input.Issuer, input.Region,
+                    input.UserPoolId, input.Scopes, input.ExpiresAt),
+                $"api-token:{principal.TokenName}", ct);
+
+            return VaultChangeAnswer(change);
+        }).WithSummary("Store an OAuth/OIDC client registration in an app's vault, or replace the one of that name.")
+            .WithDescription("`provider` is `GenericOidc`, `Entra` (needs `directoryTenantId`), `Google` or `AwsCognito` (needs `issuer`, or `region` and `userPoolId`). `clientSecret` is always required.")
+            .RequireApiScope("SetAppOAuthClient", ApiScopes.SecretsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/apps/{appId:guid}/secrets/{secretId:guid}/scope",
+            async Task<Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, Guid secretId, AppSecretScopeInput input, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return VaultChangeAnswer(await vault.ChangeScopeAsync(tenantId, appId, secretId, input.EnvironmentId, ct));
+        }).WithSummary("Bind an app's secret to one environment, or share it with every environment (`environmentId` null).")
+            .WithDescription("Refused when it is already there, or another secret of that name is. A cluster target the new environment's clusters could not take is dropped; check `sync` in the answer.")
+            .RequireApiScope("ChangeAppSecretScope", ApiScopes.SecretsWrite, StatusCodes.Status409Conflict);
+
+        api.MapPut("/apps/{appId:guid}/secrets/{secretId:guid}/sync",
+            async Task<Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, Guid secretId, AppSecretSyncInput input, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            // Turning it on names a target. Without a cluster there is nothing to aim at, and
+            // that is the caller's mistake rather than "turn it off".
+            if (input.Enabled && input.ClusterId is null)
+            {
+                return TypedResults.Problem("Name the cluster to write it to.", statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            EntKube.Contracts.Secrets.AppSecretSyncTarget? target = input.Enabled
+                ? new EntKube.Contracts.Secrets.AppSecretSyncTarget(input.ClusterId!.Value, input.SecretName ?? "", input.Namespace)
+                : null;
+
+            return VaultChangeAnswer(await vault.ConfigureSyncAsync(tenantId, appId, secretId, target, ct));
+        }).WithSummary("Choose the cluster, namespace and Kubernetes Secret an app's secret is written to, or stop writing it.")
+            .WithDescription("The cluster must be in one of the app's environments, and in the secret's own environment when it has one. Leave `namespace` out to use the environment's locked namespace, or else where the app is deployed on that cluster. Nothing is written until `SyncAppSecrets`; turning it off leaves what is already in the cluster there.")
+            .RequireApiScope("ConfigureAppSecretSync", ApiScopes.SecretsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/apps/{appId:guid}/secrets/{secretId:guid}/rollback",
+            async Task<Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, Guid secretId, AppSecretRollbackInput input, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return VaultChangeAnswer(await vault.RollbackAsync(
+                principal.TenantId, appId, secretId, input.VersionId, $"api-token:{principal.TokenName}", ct));
+        }).WithSummary("Put back an earlier value of an app's secret. The current value is kept as a version.")
+            .WithDescription("Find the version with `ListAppSecretVersions`. It reaches a cluster on `SyncAppSecrets`.")
+            .RequireApiScope("RollbackAppSecret", ApiScopes.SecretsWrite);
+
+        api.MapPost("/apps/{appId:guid}/secrets/{secretId:guid}/refresh",
+            async Task<Results<Ok<AppSecretRefreshResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, Guid secretId, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            EntKube.Contracts.Secrets.AppSecretRefresh refresh = await vault.RefreshFromClusterAsync(tenantId, appId, secretId, ct);
+
+            return (refresh.Outcome, refresh.Result) switch
+            {
+                (EntKube.Contracts.Secrets.VaultOutcome.NotFound, _) => TypedResults.NotFound(),
+                (_, EntKube.Contracts.Secrets.AppSecretRefreshResult.NoTarget) => TypedResults.Problem(
+                    "It has no cluster target, or its cluster cannot be reached.", statusCode: StatusCodes.Status409Conflict),
+                (_, EntKube.Contracts.Secrets.AppSecretRefreshResult.MissingInCluster) => TypedResults.Problem(
+                    $"The Kubernetes Secret '{refresh.Secret!.Sync.SecretName}' is not in its cluster.",
+                    statusCode: StatusCodes.Status422UnprocessableEntity),
+                _ => TypedResults.Ok(new AppSecretRefreshResponse(refresh.Result!.Value.ToString(), AppSecretResponse.From(refresh.Secret!))),
+            };
+        }).WithSummary("Read an app's secret back from the cluster it is written to, into the vault.")
+            .WithDescription("For a secret the cluster owns — one whose value something else, such as Argo CD, sets. A changed value is stored as a new version.")
+            .RequireApiScope("RefreshAppSecretFromCluster", ApiScopes.SecretsWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/apps/{appId:guid}/secrets/{secretId:guid}",
+            async Task<Results<NoContent, NotFound>> (
+            Guid appId, Guid secretId, HttpContext ctx,
+            EntKube.Contracts.Secrets.IAppVaultOperations vault, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await vault.DeleteAsync(tenantId, appId, secretId, ct) == EntKube.Contracts.Secrets.VaultOutcome.Done
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound();
+        }).WithSummary("Delete one of an app's secrets and its history.")
+            .WithDescription("It cannot be undone. A copy already written into a cluster stays there.")
+            .RequireApiScope("DeleteAppSecret", ApiScopes.SecretsManage);
+
         // ── Virtual machines ──
 
         api.MapGet("/clusters/{clusterId:guid}/virtual-machines",
@@ -1343,4 +1521,58 @@ public static class PublicApiEndpoints
     /// the portal is a deliberate choice, never a default.
     /// </summary>
     public sealed record TicketNoteInput(string Text, bool? CustomerVisible = null);
+
+    /// <summary>A value to store. Without <c>EnvironmentId</c> every environment shares it.</summary>
+    public sealed record AppSecretInput(string Name, string Value, Guid? EnvironmentId = null);
+
+    /// <summary>A certificate to store, in PEM. Only <c>Certificate</c> is required.</summary>
+    public sealed record AppCertificateInput(
+        string Name,
+        string Certificate,
+        string? PrivateKey = null,
+        string? CaCertificate = null,
+        string? Chain = null,
+        Guid? EnvironmentId = null);
+
+    /// <summary>
+    /// An OAuth/OIDC client to store. <c>DirectoryTenantId</c> is Entra's tenant id, named so it is
+    /// not mistaken for EntKube's.
+    /// </summary>
+    public sealed record AppOAuthClientInput(
+        string Name,
+        string Provider,
+        string? ClientId = null,
+        string? ClientSecret = null,
+        string? DirectoryTenantId = null,
+        string? Issuer = null,
+        string? Region = null,
+        string? UserPoolId = null,
+        string? Scopes = null,
+        DateTime? ExpiresAt = null,
+        Guid? EnvironmentId = null);
+
+    /// <summary>The environment a secret belongs to, or null to share it with every environment.</summary>
+    public sealed record AppSecretScopeInput(Guid? EnvironmentId);
+
+    /// <summary>
+    /// Where to write a secret. With <c>Enabled</c> false the rest is ignored and the target is
+    /// forgotten.
+    /// </summary>
+    public sealed record AppSecretSyncInput(bool Enabled, Guid? ClusterId = null, string? SecretName = null, string? Namespace = null);
+
+    /// <summary>The version to put back, from <c>ListAppSecretVersions</c>.</summary>
+    public sealed record AppSecretRollbackInput(Guid VersionId);
+
+    /// <summary>
+    /// A change to an app's vault as an answer. Refused is a conflict with what is there; Invalid
+    /// is something that cannot be stored.
+    /// </summary>
+    private static Results<Ok<AppSecretResponse>, NotFound, ProblemHttpResult> VaultChangeAnswer(
+        EntKube.Contracts.Secrets.AppSecretChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.Secrets.VaultOutcome.Done => TypedResults.Ok(AppSecretResponse.From(change.Secret!)),
+        EntKube.Contracts.Secrets.VaultOutcome.NotFound => TypedResults.NotFound(),
+        EntKube.Contracts.Secrets.VaultOutcome.Refused => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status409Conflict),
+        _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+    };
 }

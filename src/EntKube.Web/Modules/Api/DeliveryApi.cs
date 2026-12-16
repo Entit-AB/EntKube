@@ -51,6 +51,20 @@ public sealed class DeliveryApi(IDbContextFactory<DeliveryDbContext> dbFactory) 
             .Select(ToDeployment).ToList();
     }
 
+    public async Task<IReadOnlyList<AppEnvironmentLink>> GetAppEnvironmentsAsync(
+        Guid tenantId, Guid appId, CancellationToken ct = default)
+    {
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // A blank column is no lock. (The page would copy a blank into its namespace field; there is
+        // no namespace called "", so this reads it as the absence it is.)
+        return await db.AppEnvironments.AsNoTracking()
+            .Where(e => e.AppId == appId && e.App.Customer.TenantId == tenantId)
+            .Select(e => new AppEnvironmentLink(
+                e.EnvironmentId, string.IsNullOrWhiteSpace(e.Namespace) ? null : e.Namespace))
+            .ToListAsync(ct);
+    }
+
     public async Task<IReadOnlyList<DeploymentSummary>> GetDeploymentsForAppEnvironmentAsync(
         Guid tenantId, Guid appId, Guid environmentId, CancellationToken ct = default)
     {
