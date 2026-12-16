@@ -9,6 +9,7 @@
     <Project Path="src/EntKube.SelfHeal/EntKube.SelfHeal.csproj" />
     <Project Path="src/EntKube.Web/EntKube.Web.csproj" />
     <Project Path="src/EntKube.ApiClient/EntKube.ApiClient.csproj" />
+    <Project Path="src/EntKube.Mcp.Core/EntKube.Mcp.Core.csproj" />
     <Project Path="src/EntKube.Mcp/EntKube.Mcp.csproj" />
     <Project Path="src/EntKube.Cli/EntKube.Cli.csproj" />
     <Project Path="src/EntKube.Installer.Core/EntKube.Installer.Core.csproj" />

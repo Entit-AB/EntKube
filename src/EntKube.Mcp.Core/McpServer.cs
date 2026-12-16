@@ -11,8 +11,19 @@ namespace EntKube.Mcp;
 /// <param name="api">The client every tool call goes through, carrying the operator's token.</param>
 /// <param name="tools">Every tool the API's document describes, at every tier.</param>
 /// <param name="ceiling">The most this server is trusted with. Tools above it are not shown.</param>
-public sealed class McpServer(EntKubeApiClient api, IReadOnlyList<McpTool> tools, AgentTier ceiling)
+/// <param name="howToReach">
+/// What to tell a model that calls a tool above the ceiling: how the operator offers that tier.
+/// The server cannot know — the binary is restarted with a flag, the hosted endpoint is reached at
+/// another address — so whoever hosts it says. Defaults to the binary's flags.
+/// </param>
+public sealed class McpServer(
+    EntKubeApiClient api, IReadOnlyList<McpTool> tools, AgentTier ceiling, Func<AgentTier, string>? howToReach = null)
 {
+    /// <summary>How the stdio binary offers a higher tier: it is restarted with a flag.</summary>
+    public static string RestartWithFlag(AgentTier tier) => tier == AgentTier.Destructive
+        ? "Restart it with --allow-destructive to enable it."
+        : "Restart it with --allow-write to enable it.";
+
     /// <summary>
     /// The tools this server shows. Tools above the ceiling are left out of the list entirely
     /// rather than listed and refused, so a model never plans around a capability it lacks.
@@ -42,7 +53,7 @@ public sealed class McpServer(EntKubeApiClient api, IReadOnlyList<McpTool> tools
             case "initialize":
                 return McpProtocol.Result(id, new JsonObject
                 {
-                    ["protocolVersion"] = McpProtocol.ProtocolVersion,
+                    ["protocolVersion"] = AgreedVersion(request["params"]?["protocolVersion"]),
                     ["capabilities"] = new JsonObject
                     {
                         // Tools only: this server exposes no resources or prompts, and
@@ -83,6 +94,16 @@ public sealed class McpServer(EntKubeApiClient api, IReadOnlyList<McpTool> tools
                     : McpProtocol.Error(id, McpProtocol.MethodNotFound, $"Unknown method '{method}'.");
         }
     }
+
+    /// <summary>
+    /// The revision to speak: the one the client asked for when this server knows it, otherwise
+    /// this server's newest, and the client decides whether it can live with that.
+    /// </summary>
+    private static string AgreedVersion(JsonNode? asked) =>
+        asked is JsonValue value && value.TryGetValue(out string? version)
+            && McpProtocol.SupportedProtocolVersions.Contains(version)
+            ? version
+            : McpProtocol.ProtocolVersion;
 
     /// <summary>What the model is told about this server before it calls anything.</summary>
     private string Instructions()
@@ -147,14 +168,16 @@ public sealed class McpServer(EntKubeApiClient api, IReadOnlyList<McpTool> tools
             // configuration the user can change, and saying which flag saves a round trip.
             McpTool? hidden = tools.FirstOrDefault(t => t.Name == name);
 
+            Func<AgentTier, string> reach = howToReach ?? RestartWithFlag;
+
             string message = hidden?.Tier switch
             {
                 AgentTier.Write =>
-                    $"The tool '{name}' changes state and this EntKube MCP server is running "
-                    + "read-only. Restart it with --allow-write to enable it.",
+                    $"The tool '{name}' changes state and this EntKube MCP server is "
+                    + $"read-only. {reach(AgentTier.Write)}",
                 AgentTier.Destructive =>
                     $"The tool '{name}' deletes data or changes invoices, and this EntKube MCP server "
-                    + "was not started with --allow-destructive. Restart it with that flag to enable it.",
+                    + $"does not offer such tools. {reach(AgentTier.Destructive)}",
                 _ => $"Unknown tool '{name}'.",
             };
 

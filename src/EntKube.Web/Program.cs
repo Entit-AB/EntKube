@@ -1292,6 +1292,10 @@ public class Program
         app.MapVirtualMachineConsole();
         EntKube.Web.Services.PublicApi.PublicApiEndpoints.MapPublicApi(app);
 
+        // The MCP server, hosted: an agent connects with a URL and an API token. Its tool calls come
+        // back through the API above as the caller, so the token's scopes stay the authority.
+        EntKube.Web.Services.Mcp.HostedMcpEndpoints.MapHostedMcp(app);
+
         // ⚠️ THE DOCUMENT IS BEHIND THE SAME TOKEN AS THE API IT DESCRIBES. It is not a
         // secret — it lists routes, not data — but an unauthenticated endpoint on a
         // management plane is a thing to justify rather than a thing to default to, and no

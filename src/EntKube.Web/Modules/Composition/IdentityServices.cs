@@ -46,6 +46,10 @@ internal static class IdentityServices
         services.AddScoped<EntKube.Web.Services.Jit.JitProxyService>();
         services.AddSingleton<EntKube.Web.Services.Jit.JitUpstreamClientPool>();
         services.AddScoped<EntKube.Web.Services.PublicApi.ApiTokenService>();
+        // How the MCP server hosted at /mcp reaches this application's own API: one shared
+        // connection pool to the address Kestrel listens on.
+        services.AddSingleton(sp => new EntKube.Web.Services.Mcp.McpLoopback(
+            sp.GetRequiredService<Microsoft.AspNetCore.Hosting.Server.IServer>()));
         services.AddScoped<EntKube.Web.Services.Scim.ScimUserService>();
         services.AddScoped<KeycloakService>();
         services.AddScoped<AuditService>();
