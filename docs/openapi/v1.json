@@ -152,6 +152,681 @@
           { }
         ],
         "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Add a component from the catalog to a cluster and install it.",
+        "description": "THIS CHANGES A LIVE CLUSTER. Omitted `values` install the entry's starting values (see `GetCatalogEntry`). Refused (409) for a component the cluster page has to set up, one whose dependencies are not on the cluster, and one already installed. For one added before whose install failed, this installs it again — send corrected values. A failed install answers 422 with the new component's `componentId` and Helm's output.\n\nRequires the `components:manage` scope.",
+        "operationId": "InstallComponent",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComponentInstallInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/catalog": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the components the catalog offers, and whether each can be added through the API.",
+        "description": "Each entry's key is what `InstallComponent` takes. `addableByApi` is false for components the cluster page's form sets up after adding them (passwords in the vault, a database, a bucket); `addOnlyOnTheClusterPageBecause` says why. `GetCatalogEntry` gives the values an install starts from.\n\nRequires the `fleet:read` scope.",
+        "operationId": "ListCatalog",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CatalogEntryResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/catalog/{key}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Read one catalog entry: the Helm values an install starts from, and its form's fields.",
+        "description": "`startingValues` is what `InstallComponent` installs when it is sent no values. Each field says where in the values it lands (`yamlPath`) and its default, so values can be written by changing those paths.\n\nRequires the `fleet:read` scope.",
+        "operationId": "GetCatalogEntry",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogEntryDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/clusters/{clusterId}/components/{componentId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Read one component on a cluster: its chart version, Helm values, status and last error.",
+        "description": "`catalogChartVersion` is what the catalog offers now. Change the values with `SetComponentValues` and deploy them with `ApplyComponent`.\n\nRequires the `fleet:read` scope.",
+        "operationId": "GetClusterComponent",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "componentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/clusters/{clusterId}/components/{componentId}/values": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Change a component's Helm values and/or chart version. Stored only: `ApplyComponent` deploys them.",
+        "description": "`values` replaces the whole Helm values YAML; omit it to keep the values and change only `chartVersion`. Answers with the previous values, so sending them back undoes the change. A version across a major is refused: that is `ApplyBreakingComponentChange`'s.\n\nRequires the `components:write` scope.",
+        "operationId": "SetComponentValues",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "componentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComponentValuesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentValuesChangeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/clusters/{clusterId}/components/{componentId}/apply": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Apply a component to its cluster: its stored values, or with `chartVersion` an upgrade within its major version.",
+        "description": "THIS CHANGES A LIVE CLUSTER: a `helm upgrade` of the component's release, with its hooks. Refused (409) when the component has never been installed (use `InstallComponent`), when `chartVersion` crosses a major version, or when a workload holds a volume a second pod cannot mount so the upgrade needs downtime — the last two are `ApplyBreakingComponentChange`'s. A run that fails answers 422 with Helm's output.\n\nRequires the `components:write` scope.",
+        "operationId": "ApplyComponent",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "componentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ComponentApplyInput"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Apply a component change that cannot be walked back: across a major chart version, or taking workloads offline.",
+        "description": "THIS CHANGES A LIVE CLUSTER AND IS NOT UNDONE BY APPLYING AGAIN. A major chart version expects breaking changes and migrates data forward only. With `allowDowntime`, a Deployment holding a volume a second pod cannot mount is scaled to zero for the upgrade and back up afterwards. Read the chart's upgrade notes first.\n\nRequires the `components:manage` scope.",
+        "operationId": "ApplyBreakingComponentChange",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "componentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ComponentBreakingApplyInput"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "a major chart upgrade migrates data forward only and downtime takes a running workload offline; neither is undone by applying again"
+      }
+    },
+    "/api/v1/clusters/{clusterId}/components/{componentId}/uninstall": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Uninstall a component from its cluster, keeping its configuration so it can be installed again.",
+        "description": "THIS CHANGES A LIVE CLUSTER: the component's release and subcharts are removed, with whatever they were running. Persistent volumes are left to the chart's own policy. Refused (409) when the component is not installed or is busy.\n\nRequires the `components:manage` scope.",
+        "operationId": "UninstallComponent",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "componentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "uninstalling takes the component off the cluster with whatever it runs, and anything depending on it stops working"
       }
     },
     "/api/v1/clusters/{clusterId}/virtual-machines": {
@@ -3729,6 +4404,210 @@
           }
         }
       },
+      "CatalogEntryDetailResponse": {
+        "required": [
+          "key",
+          "displayName",
+          "description",
+          "category",
+          "componentType",
+          "chartName",
+          "chartVersion",
+          "defaultNamespace",
+          "dependencies",
+          "requiresOneOf",
+          "addableByApi",
+          "addOnlyOnTheClusterPageBecause",
+          "startingValues",
+          "fields"
+        ],
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "componentType": {
+            "type": "string"
+          },
+          "chartName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "defaultNamespace": {
+            "type": "string"
+          },
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requiresOneOf": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "addableByApi": {
+            "type": "boolean"
+          },
+          "addOnlyOnTheClusterPageBecause": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "startingValues": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogFieldResponse"
+            }
+          }
+        }
+      },
+      "CatalogEntryResponse": {
+        "required": [
+          "key",
+          "displayName",
+          "description",
+          "category",
+          "componentType",
+          "chartName",
+          "chartVersion",
+          "defaultNamespace",
+          "dependencies",
+          "requiresOneOf",
+          "addableByApi",
+          "addOnlyOnTheClusterPageBecause"
+        ],
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "componentType": {
+            "type": "string"
+          },
+          "chartName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "defaultNamespace": {
+            "type": "string"
+          },
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requiresOneOf": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "addableByApi": {
+            "type": "boolean"
+          },
+          "addOnlyOnTheClusterPageBecause": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "CatalogFieldResponse": {
+        "required": [
+          "key",
+          "label",
+          "yamlPath",
+          "type",
+          "defaultValue",
+          "options",
+          "helpText"
+        ],
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "yamlPath": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "defaultValue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "options": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "helpText": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "ClusterRateResponse": {
         "required": [
           "clusterId",
@@ -3856,6 +4735,177 @@
           }
         }
       },
+      "ComponentApplyInput": {
+        "required": [
+          "chartVersion"
+        ],
+        "type": "object",
+        "properties": {
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ComponentBreakingApplyInput": {
+        "required": [
+          "chartVersion",
+          "allowDowntime"
+        ],
+        "type": "object",
+        "properties": {
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "allowDowntime": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ComponentDetailResponse": {
+        "required": [
+          "id",
+          "name",
+          "catalogKey",
+          "clusterId",
+          "cluster",
+          "type",
+          "status",
+          "namespace",
+          "releaseName",
+          "chartName",
+          "chartVersion",
+          "catalogChartVersion",
+          "values",
+          "lastError",
+          "installedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "catalogKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "clusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "releaseName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "catalogChartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "values": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "installedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "ComponentInstallInput": {
+        "required": [
+          "catalogKey",
+          "values",
+          "namespace",
+          "releaseName",
+          "chartVersion"
+        ],
+        "type": "object",
+        "properties": {
+          "catalogKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "values": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "releaseName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "ComponentResponse": {
         "required": [
           "id",
@@ -3909,6 +4959,32 @@
           }
         }
       },
+      "ComponentRunResponse": {
+        "required": [
+          "componentId",
+          "chartVersion",
+          "output"
+        ],
+        "type": "object",
+        "properties": {
+          "componentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "output": {
+            "type": "string"
+          }
+        }
+      },
       "ComponentUpgradeResponse": {
         "required": [
           "cluster",
@@ -3959,6 +5035,63 @@
               "string"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "ComponentValuesChangeResponse": {
+        "required": [
+          "previous",
+          "current"
+        ],
+        "type": "object",
+        "properties": {
+          "previous": {
+            "$ref": "#/components/schemas/ComponentValuesResponse"
+          },
+          "current": {
+            "$ref": "#/components/schemas/ComponentValuesResponse"
+          }
+        }
+      },
+      "ComponentValuesInput": {
+        "required": [
+          "values",
+          "chartVersion"
+        ],
+        "type": "object",
+        "properties": {
+          "values": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ComponentValuesResponse": {
+        "required": [
+          "chartVersion",
+          "values"
+        ],
+        "type": "object",
+        "properties": {
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "values": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

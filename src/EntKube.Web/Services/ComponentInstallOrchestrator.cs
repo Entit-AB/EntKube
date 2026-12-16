@@ -261,6 +261,61 @@ public class ComponentInstallOrchestrator(
         return result;
     }
 
+    /// <summary>
+    /// Takes a component off its cluster: its subcharts first, then the release itself, and the
+    /// outcome recorded on the component — NotInstalled when it went, Failed with the transcript when
+    /// it did not. The registration stays, so it can be installed again with its configuration.
+    ///
+    /// <para>Lifted out of the cluster page so the page and the API run one sequence. The page had it
+    /// inline, which is how wg-easy's gateway clean-up came to exist in exactly one caller.</para>
+    ///
+    /// <para>Throws <see cref="InvalidOperationException"/> when the component cannot be uninstalled
+    /// now — not installed, or busy — as <see cref="ComponentLifecycleService.PrepareUninstallAsync"/>
+    /// decides; nothing has been changed when it does.</para>
+    /// </summary>
+    public async Task<HelmExecutionResult> UninstallAsync(
+        Guid tenantId, Guid componentId, CancellationToken ct = default)
+    {
+        // First the gatekeeping: only an installed (or failed) component that is not mid-operation
+        // goes on, and from here it is marked Uninstalling.
+        await lifecycleService.PrepareUninstallAsync(tenantId, componentId, ct);
+
+        // wg-easy opens a UDP port on an Istio gateway. Which gateway is read now, while its secret
+        // still exists, so the port can be closed once wg-easy is gone.
+        Guid? wireGuardGatewayId = await IsComponentNamedAsync(componentId, "wg-easy", ct)
+            ? await lifecycleService.ResolveWireGuardGatewayIdAsync(tenantId, componentId, ct)
+            : null;
+
+        // Subcharts (the Barman Cloud plugin, for one) go before their parent, which they depend on.
+        HelmExecutionResult subcharts = await lifecycleService.UninstallSubchartsAsync(tenantId, componentId, ct);
+
+        HelmCommand command = await lifecycleService.GetUninstallCommandAsync(tenantId, componentId, ct);
+        HelmExecutionResult release = await lifecycleService.ExecuteHelmAsync(tenantId, componentId, command, ct);
+
+        string output = string.IsNullOrWhiteSpace(subcharts.Output)
+            ? release.Output
+            : subcharts.Output + "\n" + release.Output;
+
+        bool success = release.Success && subcharts.Success;
+
+        // The outcome is written onto the component either way: an uninstall that did not finish is
+        // Failed with what Helm said, never left Uninstalling for every later attempt to be refused.
+        await lifecycleService.MarkUninstallResultAsync(tenantId, componentId, success, success ? null : output, ct);
+
+        // With wg-easy gone, its gateway is re-applied without the UDP port it no longer needs.
+        if (success && wireGuardGatewayId is not null)
+        {
+            HelmExecutionResult? gateway = await lifecycleService.ReapplyGatewayAsync(tenantId, wireGuardGatewayId.Value, ct);
+
+            if (gateway is not null && !string.IsNullOrWhiteSpace(gateway.Output))
+            {
+                output += "\n\n--- Gateway UDP Port (removed) ---\n" + gateway.Output;
+            }
+        }
+
+        return new HelmExecutionResult { Success = success, Output = output };
+    }
+
     private async Task<bool> IsComponentNamedAsync(Guid componentId, string name, CancellationToken ct)
     {
         using CatalogDbContext db = dbFactory.CreateDbContext();

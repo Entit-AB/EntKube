@@ -347,6 +347,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/deployments/{deploymentId}/restart"] = ["400", "422"],
             ["POST /api/v1/deployments/{deploymentId}/sync"] = ["422"],
             ["POST /api/v1/apps/{appId}/secrets/sync"] = ["207"],
+            // Refused before anything runs (409), or Helm ran and failed (422) — RunAnswer.
+            ["PUT /api/v1/clusters/{clusterId}/components/{componentId}/values"] = ["400", "409"],
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/components"] = ["400", "409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

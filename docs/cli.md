@@ -70,6 +70,8 @@ These commands change something; everything else is read-only:
 | Commands | Scope |
 |---|---|
 | `deployments sync`, `deployments restart`, `secrets sync` | `apps:write` |
+| `api SetComponentValues`, `api ApplyComponent` | `components:write` |
+| `api InstallComponent`, `api UninstallComponent`, `api ApplyBreakingComponentChange` | `components:manage` |
 | `vms start`, `stop`, `restart`, `pause`, `unpause`, `migrate` | `vms:write` |
 | `advisor ack` | `ops:write` |
 | `cost rates clear` | `config:write` |
@@ -108,6 +110,23 @@ entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
   is being deleted. Without it nothing is sent and the command exits 2.
 - **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
   command.
+
+Keeping a cluster's components current, the way the cluster page does it:
+
+```bash
+entkube api GetClusterComponent --cluster-id 3f2... --component-id 7a1...   # values, version, what the catalog offers
+entkube api SetComponentValues --cluster-id 3f2... --component-id 7a1... \
+    --body '{"chartVersion":"1.33.1"}'                                       # stored; answers with the old values
+entkube api ApplyComponent --cluster-id 3f2... --component-id 7a1...        # helm upgrade, with the component's hooks
+entkube api InstallComponent --cluster-id 3f2... --body '{"catalogKey":"keda"}'
+```
+
+`ApplyComponent` stays within a major chart version and never takes a workload
+offline; it refuses either and names `ApplyBreakingComponentChange`, which needs
+`components:manage` and `--confirm`. `InstallComponent` adds only components whose
+catalog form is plain Helm values (`ListCatalog` says which); Harbor, Keycloak, Loki
+and the others the cluster page sets up are added there, and configured and applied
+here afterwards.
 
 `list` and `--help` work without a URL or token; they then describe the operations
 this binary was built with. SCIM is not reachable here: it is a directory connector's

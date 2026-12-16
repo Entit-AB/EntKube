@@ -117,6 +117,7 @@ public static partial class ModuleMap
 
         // ---- Catalog ---------------------------------------------------------------
         [typeof(Api.CatalogApi)] = Module.Catalog,
+        [typeof(Api.ComponentOperationsApi)] = Module.Catalog,
         [typeof(CatalogComponentRegistrar)] = Module.Catalog,
         [typeof(CertificateDistributionReconcileService)] = Module.Catalog,
         [typeof(CertificateDistributionService)] = Module.Catalog,

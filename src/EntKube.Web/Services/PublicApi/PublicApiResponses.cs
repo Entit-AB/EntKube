@@ -1887,3 +1887,188 @@ public sealed record TicketTagsResponse(int Number, IEnumerable<string> Tags);
 /// <param name="RecordedAsResponse">The duplicate had no response; the merge became its first.</param>
 /// <param name="ResponseWasLate">That response, or an earlier one, missed its deadline. A merge never erases that.</param>
 public sealed record TicketMergeResponse(int Duplicate, int Original, bool RecordedAsResponse, bool ResponseWasLate);
+
+/// <summary>
+/// A component the catalog offers, and whether the API can add it.
+///
+/// <para><see cref="AddableByApi"/> is false for the components the cluster page's form sets up after
+/// adding them — vaulted passwords, a database, a bucket, rendered manifests — and
+/// <see cref="AddOnlyOnTheClusterPageBecause"/> says which part needs the form. Once added there, any
+/// of them can be configured and applied through the API.</para>
+/// </summary>
+/// <param name="RequiresOneOf">Groups of components of which at least one must be on the cluster.</param>
+public sealed record CatalogEntryResponse(
+    string Key,
+    string DisplayName,
+    string Description,
+    string Category,
+    string ComponentType,
+    string? ChartName,
+    string? ChartVersion,
+    string DefaultNamespace,
+    IReadOnlyList<string> Dependencies,
+    IReadOnlyList<IReadOnlyList<string>> RequiresOneOf,
+    bool AddableByApi,
+    string? AddOnlyOnTheClusterPageBecause)
+{
+    public static CatalogEntryResponse From(CatalogEntry entry)
+    {
+        string? pageOnly = entry.WhyOnlyThePageCanAdd();
+
+        return new(
+            Key: entry.Key,
+            DisplayName: entry.DisplayName,
+            Description: entry.Description,
+            Category: entry.Category,
+            ComponentType: entry.ComponentType,
+            ChartName: entry.HelmChartName,
+            ChartVersion: entry.HelmChartVersion,
+            DefaultNamespace: entry.DefaultNamespace,
+            Dependencies: entry.Dependencies,
+            RequiresOneOf: [.. entry.RequiresOneOf.Select(r => (IReadOnlyList<string>)[.. r.Options])],
+            AddableByApi: pageOnly is null,
+            AddOnlyOnTheClusterPageBecause: pageOnly);
+    }
+}
+
+/// <summary>One field of a catalog entry's add form: where in the values it lands, and its default.</summary>
+/// <param name="YamlPath">
+/// The dot-separated path in the Helm values this field sets. A path with a colon (<c>cnpg:</c>,
+/// <c>subchart:</c>) is not in the values at all: the page acts on it, which is why such an entry is
+/// not addable through the API.
+/// </param>
+public sealed record CatalogFieldResponse(
+    string Key, string Label, string YamlPath, string Type, string? DefaultValue,
+    IReadOnlyList<string>? Options, string? HelpText);
+
+/// <summary>
+/// A catalog entry in full: what <see cref="CatalogEntryResponse"/> says, plus the values an install
+/// starts from and the form's fields — enough to write the values for <c>InstallComponent</c>.
+/// </summary>
+/// <param name="StartingValues">
+/// The Helm values an install without values gets: the catalog's YAML with every field's default
+/// merged in, which is what the page's form opens with.
+/// </param>
+public sealed record CatalogEntryDetailResponse(
+    string Key,
+    string DisplayName,
+    string Description,
+    string Category,
+    string ComponentType,
+    string? ChartName,
+    string? ChartVersion,
+    string DefaultNamespace,
+    IReadOnlyList<string> Dependencies,
+    IReadOnlyList<IReadOnlyList<string>> RequiresOneOf,
+    bool AddableByApi,
+    string? AddOnlyOnTheClusterPageBecause,
+    string StartingValues,
+    IReadOnlyList<CatalogFieldResponse> Fields)
+{
+    public static CatalogEntryDetailResponse From(CatalogEntry entry)
+    {
+        CatalogEntryResponse summary = CatalogEntryResponse.From(entry);
+
+        return new(
+            Key: summary.Key,
+            DisplayName: summary.DisplayName,
+            Description: summary.Description,
+            Category: summary.Category,
+            ComponentType: summary.ComponentType,
+            ChartName: summary.ChartName,
+            ChartVersion: summary.ChartVersion,
+            DefaultNamespace: summary.DefaultNamespace,
+            Dependencies: summary.Dependencies,
+            RequiresOneOf: summary.RequiresOneOf,
+            AddableByApi: summary.AddableByApi,
+            AddOnlyOnTheClusterPageBecause: summary.AddOnlyOnTheClusterPageBecause,
+            StartingValues: entry.StartingValues(),
+            Fields: [.. entry.FormFields.Select(f => new CatalogFieldResponse(
+                Key: f.Key,
+                Label: f.Label,
+                YamlPath: f.YamlPath,
+                Type: f.Type.ToString(),
+                DefaultValue: f.DefaultValue,
+                Options: f.Options,
+                HelpText: f.HelpText))]);
+    }
+}
+
+/// <summary>
+/// One component on a cluster, in full: what <see cref="ComponentResponse"/> lists, plus its Helm
+/// values, its last error, and the version the catalog currently offers.
+/// </summary>
+/// <param name="CatalogKey">The catalog entry it was added from, when it is one the catalog knows.</param>
+/// <param name="CatalogChartVersion">
+/// The chart version the catalog offers now. Different from <see cref="ChartVersion"/> means an upgrade
+/// is available; across a major version it is <c>ApplyBreakingComponentChange</c>'s to make.
+/// </param>
+/// <param name="Values">The Helm values the next apply deploys.</param>
+/// <param name="LastError">Why the last install, apply or uninstall failed, if it did.</param>
+public sealed record ComponentDetailResponse(
+    Guid Id,
+    string Name,
+    string? CatalogKey,
+    Guid ClusterId,
+    string Cluster,
+    string Type,
+    string Status,
+    string? Namespace,
+    string? ReleaseName,
+    string? ChartName,
+    string? ChartVersion,
+    string? CatalogChartVersion,
+    string? Values,
+    string? LastError,
+    DateTime? InstalledAt)
+{
+    /// <summary>Named arguments for the reason <see cref="ComponentResponse.From"/> gives.</summary>
+    public static ComponentDetailResponse From(EntKube.Contracts.Catalog.InstalledComponent component)
+    {
+        CatalogEntry? entry = ComponentCatalog.ResolveForComponent(component.Name, component.HelmChartName);
+
+        return new(
+            Id: component.Id,
+            Name: component.Name,
+            CatalogKey: entry?.Key,
+            ClusterId: component.ClusterId,
+            Cluster: component.ClusterName,
+            Type: component.ComponentType,
+            Status: component.Status.ToString(),
+            Namespace: component.Namespace,
+            ReleaseName: component.ReleaseName,
+            ChartName: component.HelmChartName,
+            ChartVersion: component.HelmChartVersion,
+            CatalogChartVersion: entry?.HelmChartVersion,
+            Values: component.HelmValues,
+            LastError: component.LastError,
+            InstalledAt: component.InstalledAt);
+    }
+}
+
+/// <summary>A component's chart version and Helm values at one moment.</summary>
+public sealed record ComponentValuesResponse(string? ChartVersion, string? Values)
+{
+    public static ComponentValuesResponse From(EntKube.Contracts.Catalog.ComponentValues values) =>
+        new(ChartVersion: values.ChartVersion, Values: values.HelmValues);
+}
+
+/// <summary>
+/// A change to a component's stored values: what it was and what it is now. Sending
+/// <see cref="Previous"/> back undoes it.
+/// </summary>
+public sealed record ComponentValuesChangeResponse(ComponentValuesResponse Previous, ComponentValuesResponse Current);
+
+/// <summary>
+/// A run against a cluster that succeeded — an install, an apply, an uninstall — with Helm's transcript.
+///
+/// <para>A run that ran and failed answers 422 instead, as a problem whose extensions carry the same
+/// <c>componentId</c> and <c>output</c>: a failed install has still registered the component, and the
+/// caller needs its id to retry.</para>
+/// </summary>
+/// <param name="ChartVersion">The chart version the component is pinned to afterwards.</param>
+public sealed record ComponentRunResponse(Guid? ComponentId, string? ChartVersion, string Output)
+{
+    public static ComponentRunResponse From(EntKube.Contracts.Catalog.ComponentRun run) =>
+        new(ComponentId: run.ComponentId, ChartVersion: run.ChartVersion, Output: run.Output);
+}

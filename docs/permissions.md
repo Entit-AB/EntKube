@@ -61,7 +61,9 @@ portal, which renders an app's page for the customer's own people, the portal's 
 Beyond the page:
 
 - **API tokens** carry no more than their minter holds. Each scope needs the permission that does
-  the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs), `apps:read` Apps: View, `apps:write`
+  the same on the page: `fleet:read` Clusters: View and Virtual machines: View (it lists VMs), `components:write` Clusters: Edit,
+  `components:manage` Clusters: Manage (installing, uninstalling, and an apply across a major chart version
+  or with downtime — the page's top level), `apps:read` Apps: View, `apps:write`
   Deployments: Edit, `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.

@@ -71,6 +71,12 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     private const string VmActionReach =
         "The cluster is resolved through FleetApi.Scoped (tenant ANDed with id) before the action, and the VM service asks the seam with the same tenant, which refuses a cluster that is not the tenant's.";
 
+    /// <summary>The one reason the component write routes share: they all find the component the same way.</summary>
+    private const string ComponentWriteReach =
+        "ComponentOperationsApi.FindAsync: Id == componentId && ClusterId == clusterId && "
+        + "Cluster.TenantId == tenantId, before anything is stored or run; another tenant's component, "
+        + "or this tenant's under another cluster, is NotFound (ClusterComponentApiTests).";
+
     private static readonly Dictionary<string, (TenantReach Reach, string Why)> Reaches =
         new(StringComparer.Ordinal)
         {
@@ -84,6 +90,30 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                  "The tenant clause is ANDed with the id clause in one query, and the component "
                  + "read carries its own predicate through Cluster.TenantId, so deleting the 404 "
                  + "guard would yield an empty list rather than another tenant's components."),
+            ["GET /api/v1/catalog"] =
+                (TenantReach.NoTenantData,
+                 "ComponentCatalog.Entries is a static list compiled into EntKube, the same for every "
+                 + "tenant; the handler takes no principal and reads no table."),
+            ["GET /api/v1/catalog/{key}"] =
+                (TenantReach.NoTenantData,
+                 "ComponentCatalog.GetByKey over the same static list; no principal, no table."),
+            ["GET /api/v1/clusters/{clusterId}/components/{componentId}"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "ICatalogApi.GetComponentAsync is tenant-first (c.Cluster.TenantId == tenantId); the "
+                 + "route then requires the component's cluster to be the one in the path."),
+            ["PUT /api/v1/clusters/{clusterId}/components/{componentId}/values"] =
+                (TenantReach.ConfinedToTheTokenTenant, ComponentWriteReach),
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply"] =
+                (TenantReach.ConfinedToTheTokenTenant, ComponentWriteReach),
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking"] =
+                (TenantReach.ConfinedToTheTokenTenant, ComponentWriteReach),
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall"] =
+                (TenantReach.ConfinedToTheTokenTenant, ComponentWriteReach),
+            ["POST /api/v1/clusters/{clusterId}/components"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "ComponentOperationsApi.InstallAsync lists the cluster's components only after "
+                 + "KubernetesClusters.Any(Id == clusterId && TenantId == tenantId); a stranger's "
+                 + "cluster is NotFound before anything is registered (ClusterComponentApiTests)."),
 
             ["GET /api/v1/clusters/{clusterId}/virtual-machines"] =
                 (TenantReach.ConfinedToTheTokenTenant,
@@ -274,7 +304,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// shared <c>Actor(ctx)</c> helper that names the token on the ticket's history. The helper
     /// reads only the token's name, never a tenant.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 48;
+    private const int ApiV1PrincipalReads = 54;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -337,13 +367,15 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         ];
 
         noTenantData.Should().BeEquivalentTo([
+            "GET /api/v1/catalog",
+            "GET /api/v1/catalog/{key}",
             "GET /api/v1/whoami",
             "GET /scim/v2/ServiceProviderConfig",
         ], "relabelling a confined operation as touching no tenant data would otherwise hide it "
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(46, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(52, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 
