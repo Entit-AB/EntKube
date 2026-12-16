@@ -92,6 +92,117 @@ public sealed record AppSecretSyncResponse
     public string? FatalError { get; init; }
 }
 
+/// <summary>The <c>CatalogEntryDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record CatalogEntryDetailResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("displayName")]
+    public string? DisplayName { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
+    [JsonPropertyName("componentType")]
+    public string? ComponentType { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("defaultNamespace")]
+    public string? DefaultNamespace { get; init; }
+
+    [JsonPropertyName("dependencies")]
+    public IReadOnlyList<string?>? Dependencies { get; init; }
+
+    [JsonPropertyName("requiresOneOf")]
+    public IReadOnlyList<IReadOnlyList<string?>?>? RequiresOneOf { get; init; }
+
+    [JsonPropertyName("addableByApi")]
+    public bool AddableByApi { get; init; }
+
+    [JsonPropertyName("addOnlyOnTheClusterPageBecause")]
+    public string? AddOnlyOnTheClusterPageBecause { get; init; }
+
+    [JsonPropertyName("startingValues")]
+    public string? StartingValues { get; init; }
+
+    [JsonPropertyName("fields")]
+    public IReadOnlyList<CatalogFieldResponse?>? Fields { get; init; }
+}
+
+/// <summary>The <c>CatalogEntryResponse</c> schema, as the document defines it.</summary>
+public sealed record CatalogEntryResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("displayName")]
+    public string? DisplayName { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
+    [JsonPropertyName("componentType")]
+    public string? ComponentType { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("defaultNamespace")]
+    public string? DefaultNamespace { get; init; }
+
+    [JsonPropertyName("dependencies")]
+    public IReadOnlyList<string?>? Dependencies { get; init; }
+
+    [JsonPropertyName("requiresOneOf")]
+    public IReadOnlyList<IReadOnlyList<string?>?>? RequiresOneOf { get; init; }
+
+    [JsonPropertyName("addableByApi")]
+    public bool AddableByApi { get; init; }
+
+    [JsonPropertyName("addOnlyOnTheClusterPageBecause")]
+    public string? AddOnlyOnTheClusterPageBecause { get; init; }
+}
+
+/// <summary>The <c>CatalogFieldResponse</c> schema, as the document defines it.</summary>
+public sealed record CatalogFieldResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("label")]
+    public string? Label { get; init; }
+
+    [JsonPropertyName("yamlPath")]
+    public string? YamlPath { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("defaultValue")]
+    public string? DefaultValue { get; init; }
+
+    [JsonPropertyName("options")]
+    public IReadOnlyList<string?>? Options { get; init; }
+
+    [JsonPropertyName("helpText")]
+    public string? HelpText { get; init; }
+}
+
 /// <summary>The <c>ChartInput</c> schema, as the document defines it.</summary>
 public sealed record ChartInput
 {

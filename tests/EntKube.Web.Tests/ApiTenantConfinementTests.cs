@@ -71,6 +71,12 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     private const string VmActionReach =
         "The cluster is resolved through FleetApi.Scoped (tenant ANDed with id) before the action, and the VM service asks the seam with the same tenant, which refuses a cluster that is not the tenant's.";
 
+    /// <summary>The one reason the component write routes share: they all find the component the same way.</summary>
+    private const string ComponentWriteReach =
+        "ComponentOperationsApi.FindAsync: Id == componentId && ClusterId == clusterId && "
+        + "Cluster.TenantId == tenantId, before anything is stored or run; another tenant's component, "
+        + "or this tenant's under another cluster, is NotFound (ClusterComponentApiTests).";
+
     /// <summary>The three deployment source edits share one loader, so they share one reason.</summary>
     private const string DeploymentSourceEditReach =
         "DeliveryApi loads the deployment to change with its id ANDed with App.Customer.TenantId == tenant, and answers NotFound otherwise; DeploymentSourceApiTests checks a stranger's row is unchanged.";
@@ -324,8 +330,11 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     ///
     /// <para>48 → 54 with the six deployment-source routes (read, resources, chart, values, Git,
     /// manifest): one tenant read each.</para>
+    ///
+    /// <para>54 → 60: the cluster-component routes. Their merge with the deployment-source routes
+    /// took one side's number instead of counting the combined file; measured here.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 54;
+    private const int ApiV1PrincipalReads = 60;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -396,7 +405,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(52, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(58, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 
