@@ -68,6 +68,24 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// groups do not behave alike.</para>
     /// </summary>
     /// <summary>The six VM action routes share one handler, so they share one reason.</summary>
+    /// <summary>
+    /// Every blueprint route goes through BlueprintOperationsApi, which finds what it was named before
+    /// it calls the blueprint service — and the service carries its own tenant predicate besides.
+    /// </summary>
+    private const string BlueprintReach =
+        "BlueprintOperationsApi resolves the blueprint by id AND TenantId (a step or variable also by its "
+        + "BlueprintId, so one named through another blueprint is a 404) before ClusterBlueprintService, "
+        + "whose queries carry the tenant again.";
+
+    private const string BootstrapRunReach =
+        "The cluster is resolved by id AND TenantId first; a run is read through Cluster.TenantId and must "
+        + "also carry the cluster id in the path, so a run named under another cluster is a 404.";
+
+    private const string RolloutReach =
+        "The blueprint by id AND TenantId, then the rollout through Blueprint.TenantId with a check that it "
+        + "is this blueprint's; a rollout's clusters must have been bootstrapped from it, which is read "
+        + "through Cluster.TenantId.";
+
     private const string VmActionReach =
         "The cluster is resolved through FleetApi.Scoped (tenant ANDed with id) before the action, and the VM service asks the seam with the same tenant, which refuses a cluster that is not the tenant's.";
 
@@ -101,6 +119,43 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                 (TenantReach.ConfinedToTheTokenTenant, VmActionReach),
             ["POST /api/v1/clusters/{clusterId}/virtual-machines/{ns}/{name}/migrate"] =
                 (TenantReach.ConfinedToTheTokenTenant, VmActionReach),
+
+            ["GET /api/v1/blueprints"] =
+                (TenantReach.ConfinedToTheTokenTenant, "ClusterBlueprintService.GetBlueprintsAsync: Where(b => b.TenantId == tenantId)."),
+            ["POST /api/v1/blueprints"] =
+                (TenantReach.ConfinedToTheTokenTenant, "Created with the principal's tenant; the taken-name check is per tenant."),
+            ["GET /api/v1/blueprints/{blueprintId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["PUT /api/v1/blueprints/{blueprintId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["DELETE /api/v1/blueprints/{blueprintId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["GET /api/v1/blueprints/{blueprintId}/preview/{clusterId}"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "Both the blueprint and the cluster are resolved by id AND TenantId before the preview, which "
+                 + "reads the cluster's environment through the same predicate."),
+            ["POST /api/v1/blueprints/{blueprintId}/steps"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["PUT /api/v1/blueprints/{blueprintId}/steps/{stepId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["POST /api/v1/blueprints/{blueprintId}/steps/{stepId}/move"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["DELETE /api/v1/blueprints/{blueprintId}/steps/{stepId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["POST /api/v1/blueprints/{blueprintId}/variables"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["PUT /api/v1/blueprints/{blueprintId}/variables/{variableId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["DELETE /api/v1/blueprints/{blueprintId}/variables/{variableId}"] = (TenantReach.ConfinedToTheTokenTenant, BlueprintReach),
+            ["PUT /api/v1/blueprints/{blueprintId}/variables/{variableId}/environments/{environmentId}"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 BlueprintReach + " The environment is resolved by id AND TenantId too, so a value cannot be written against another tenant's."),
+            ["GET /api/v1/blueprints/{blueprintId}/rollouts"] = (TenantReach.ConfinedToTheTokenTenant, RolloutReach),
+            ["POST /api/v1/blueprints/{blueprintId}/rollouts"] = (TenantReach.ConfinedToTheTokenTenant, RolloutReach),
+            ["POST /api/v1/blueprints/{blueprintId}/rollouts/{rolloutId}/promote"] = (TenantReach.ConfinedToTheTokenTenant, RolloutReach),
+            ["POST /api/v1/blueprints/{blueprintId}/rollouts/{rolloutId}/cancel"] = (TenantReach.ConfinedToTheTokenTenant, RolloutReach),
+            ["POST /api/v1/clusters/{clusterId}/blueprint"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The cluster by id AND TenantId first; BlueprintFromClusterService.GenerateAsync loads it with "
+                 + "the same predicate and reads its services through tenant-scoped service queries."),
+            ["GET /api/v1/clusters/{clusterId}/bootstrap-runs"] = (TenantReach.ConfinedToTheTokenTenant, BootstrapRunReach),
+            ["POST /api/v1/clusters/{clusterId}/bootstrap-runs"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 BootstrapRunReach + " The blueprint is resolved by id AND TenantId, and each override must name one of its steps."),
+            ["GET /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}"] = (TenantReach.ConfinedToTheTokenTenant, BootstrapRunReach),
+            ["POST /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}/resume"] = (TenantReach.ConfinedToTheTokenTenant, BootstrapRunReach),
+            ["POST /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}/cancel"] = (TenantReach.ConfinedToTheTokenTenant, BootstrapRunReach),
 
             ["GET /api/v1/apps"] =
                 (TenantReach.ConfinedToTheTokenTenant, "Tenant predicate in the delivery service."),
@@ -273,8 +328,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>36 → 47 with the ten ticket routes: one read each for the tenant, and one in the
     /// shared <c>Actor(ctx)</c> helper that names the token on the ticket's history. The helper
     /// reads only the token's name, never a tenant.</para>
+    ///
+    /// <para>48 → 72 with the 24 blueprint routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 48;
+    private const int ApiV1PrincipalReads = 72;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -343,7 +400,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(46, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(70, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 
