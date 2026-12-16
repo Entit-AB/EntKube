@@ -128,6 +128,161 @@ public static class PublicApiEndpoints
             .WithDescription("With chart versions and install status. Find the cluster's id with `ListClusters`.")
             .RequireApiScope("ListClusterComponents", ApiScopes.FleetRead);
 
+        // ── Cluster components: the catalog, and configuring, applying, adding and removing ──
+        //
+        // The cluster page's component actions, at the page's two levels. Configuring and applying
+        // is components:write; adding from the catalog, uninstalling, and an apply that cannot be
+        // walked back is components:manage. Every route that runs Helm goes through
+        // IComponentOperations, which goes through the same orchestrator and upgrade runner as the
+        // page — so a component's own hooks (Keycloak's database, Harbor's checks, Kyverno's policy
+        // guard) run exactly as they do there.
+
+        api.MapGet("/catalog", Ok<IEnumerable<CatalogEntryResponse>> () =>
+        {
+            // The same for every tenant: the catalog is EntKube's, not the tenant's. Retired entries
+            // stay resolvable for the installs that still have them, but are not offered.
+            List<CatalogEntryResponse> entries =
+                [.. ComponentCatalog.Entries.Where(e => !e.Retired).Select(CatalogEntryResponse.From)];
+
+            return TypedResults.Ok<IEnumerable<CatalogEntryResponse>>(entries);
+        }).WithSummary("List the components the catalog offers, and whether each can be added through the API.")
+            .WithDescription("Each entry's key is what `InstallComponent` takes. `addableByApi` is false for components the cluster page's form sets up after adding them (passwords in the vault, a database, a bucket); `addOnlyOnTheClusterPageBecause` says why. `GetCatalogEntry` gives the values an install starts from.")
+            .RequireApiScope("ListCatalog", ApiScopes.FleetRead);
+
+        api.MapGet("/catalog/{key}", Results<Ok<CatalogEntryDetailResponse>, NotFound> (string key) =>
+        {
+            CatalogEntry? entry = ComponentCatalog.GetByKey(key);
+
+            // A retired entry is as good as absent to someone about to install: nothing installs it.
+            return entry is null || entry.Retired
+                ? TypedResults.NotFound()
+                : TypedResults.Ok(CatalogEntryDetailResponse.From(entry));
+        }).WithSummary("Read one catalog entry: the Helm values an install starts from, and its form's fields.")
+            .WithDescription("`startingValues` is what `InstallComponent` installs when it is sent no values. Each field says where in the values it lands (`yamlPath`) and its default, so values can be written by changing those paths.")
+            .RequireApiScope("GetCatalogEntry", ApiScopes.FleetRead);
+
+        api.MapGet("/clusters/{clusterId:guid}/components/{componentId:guid}",
+            async Task<Results<Ok<ComponentDetailResponse>, NotFound>> (
+            Guid clusterId, Guid componentId, HttpContext ctx,
+            EntKube.Contracts.Catalog.ICatalogApi catalog, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            // Tenant-first in the contract, and the cluster checked here: the cluster in the path is
+            // part of the address, so the same id under another cluster is not found.
+            EntKube.Contracts.Catalog.InstalledComponent? component =
+                await catalog.GetComponentAsync(tenantId, componentId, ct);
+
+            return component is null || component.ClusterId != clusterId
+                ? TypedResults.NotFound()
+                : TypedResults.Ok(ComponentDetailResponse.From(component));
+        }).WithSummary("Read one component on a cluster: its chart version, Helm values, status and last error.")
+            .WithDescription("`catalogChartVersion` is what the catalog offers now. Change the values with `SetComponentValues` and deploy them with `ApplyComponent`.")
+            .RequireApiScope("GetClusterComponent", ApiScopes.FleetRead);
+
+        api.MapPut("/clusters/{clusterId:guid}/components/{componentId:guid}/values",
+            async Task<Results<Ok<ComponentValuesChangeResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid componentId, ComponentValuesInput input, HttpContext ctx,
+            EntKube.Contracts.Catalog.IComponentOperations components, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            EntKube.Contracts.Catalog.ComponentValuesEdit edit = await components.SetValuesAsync(
+                tenantId, clusterId, componentId, input.Values, input.ChartVersion, ct);
+
+            return edit.Outcome switch
+            {
+                EntKube.Contracts.Catalog.ComponentOutcome.Done => TypedResults.Ok(new ComponentValuesChangeResponse(
+                    ComponentValuesResponse.From(edit.Previous!), ComponentValuesResponse.From(edit.Current!))),
+                EntKube.Contracts.Catalog.ComponentOutcome.NotFound => TypedResults.NotFound(),
+                EntKube.Contracts.Catalog.ComponentOutcome.Refused =>
+                    TypedResults.Problem(edit.Refusal, statusCode: StatusCodes.Status409Conflict),
+                _ => TypedResults.Problem(edit.Refusal, statusCode: StatusCodes.Status400BadRequest),
+            };
+        }).WithSummary("Change a component's Helm values and/or chart version. Stored only: `ApplyComponent` deploys them.")
+            .WithDescription("`values` replaces the whole Helm values YAML; omit it to keep the values and change only `chartVersion`. Answers with the previous values, so sending them back undoes the change. A version across a major is refused: that is `ApplyBreakingComponentChange`'s.")
+            .RequireApiScope("SetComponentValues", ApiScopes.ComponentsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPost("/clusters/{clusterId:guid}/components/{componentId:guid}/apply",
+            async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid componentId, ComponentApplyInput? input, HttpContext ctx,
+            EntKube.Contracts.Catalog.IComponentOperations components,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            // Nobody is there to acknowledge the change; the token that asked for it is named instead.
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            EntKube.Contracts.Catalog.ComponentRun run = await components.ApplyAsync(
+                principal.TenantId, clusterId, componentId, input?.ChartVersion,
+                EntKube.Contracts.Catalog.ApplyLatitude.Everyday, ct);
+
+            return RunAnswer(run);
+        }).WithSummary("Apply a component to its cluster: its stored values, or with `chartVersion` an upgrade within its major version.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER: a `helm upgrade` of the component's release, with its hooks. Refused (409) when the component has never been installed (use `InstallComponent`), when `chartVersion` crosses a major version, or when a workload holds a volume a second pod cannot mount so the upgrade needs downtime — the last two are `ApplyBreakingComponentChange`'s. A run that fails answers 422 with Helm's output.")
+            .RequireApiScope("ApplyComponent", ApiScopes.ComponentsWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/clusters/{clusterId:guid}/components/{componentId:guid}/apply-breaking",
+            async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid componentId, ComponentBreakingApplyInput? input, HttpContext ctx,
+            EntKube.Contracts.Catalog.IComponentOperations components,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            // Across a major version is what this route is for, so it is always allowed; downtime only
+            // when the caller says so, because it takes a running workload offline.
+            EntKube.Contracts.Catalog.ComponentRun run = await components.ApplyAsync(
+                principal.TenantId, clusterId, componentId, input?.ChartVersion,
+                new EntKube.Contracts.Catalog.ApplyLatitude(AcrossMajorVersion: true, Downtime: input?.AllowDowntime ?? false), ct);
+
+            return RunAnswer(run);
+        }).WithSummary("Apply a component change that cannot be walked back: across a major chart version, or taking workloads offline.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER AND IS NOT UNDONE BY APPLYING AGAIN. A major chart version expects breaking changes and migrates data forward only. With `allowDowntime`, a Deployment holding a volume a second pod cannot mount is scaled to zero for the upgrade and back up afterwards. Read the chart's upgrade notes first.")
+            .ForAgents(AgentExposure.Destructive, "a major chart upgrade migrates data forward only and downtime takes a running workload offline; neither is undone by applying again")
+            .RequireApiScope("ApplyBreakingComponentChange", ApiScopes.ComponentsManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/clusters/{clusterId:guid}/components",
+            async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, ComponentInstallInput input, HttpContext ctx,
+            EntKube.Contracts.Catalog.IComponentOperations components,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            EntKube.Contracts.Catalog.ComponentRun run = await components.InstallAsync(
+                principal.TenantId, clusterId,
+                new EntKube.Contracts.Catalog.ComponentInstallRequest(
+                    input.CatalogKey ?? "", input.Values, input.Namespace, input.ReleaseName, input.ChartVersion), ct);
+
+            return RunAnswer(run);
+        }).WithSummary("Add a component from the catalog to a cluster and install it.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER. Omitted `values` install the entry's starting values (see `GetCatalogEntry`). Refused (409) for a component the cluster page has to set up, one whose dependencies are not on the cluster, and one already installed. For one added before whose install failed, this installs it again — send corrected values. A failed install answers 422 with the new component's `componentId` and Helm's output.")
+            .RequireApiScope("InstallComponent", ApiScopes.ComponentsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/clusters/{clusterId:guid}/components/{componentId:guid}/uninstall",
+            async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid componentId, HttpContext ctx,
+            EntKube.Contracts.Catalog.IComponentOperations components,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RunAnswer(await components.UninstallAsync(principal.TenantId, clusterId, componentId, ct));
+        }).WithSummary("Uninstall a component from its cluster, keeping its configuration so it can be installed again.")
+            .WithDescription("THIS CHANGES A LIVE CLUSTER: the component's release and subcharts are removed, with whatever they were running. Persistent volumes are left to the chart's own policy. Refused (409) when the component is not installed or is busy.")
+            .ForAgents(AgentExposure.Destructive, "uninstalling takes the component off the cluster with whatever it runs, and anything depending on it stops working")
+            .RequireApiScope("UninstallComponent", ApiScopes.ComponentsManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
         // ── Virtual machines ──
 
         api.MapGet("/clusters/{clusterId:guid}/virtual-machines",
@@ -1525,4 +1680,49 @@ public static class PublicApiEndpoints
     /// the portal is a deliberate choice, never a default.
     /// </summary>
     public sealed record TicketNoteInput(string Text, bool? CustomerVisible = null);
+
+    /// <summary>
+    /// How a run against a cluster is answered. A refusal changed nothing (409, or 400 for a request
+    /// that could never work); a run that ran and failed is 422 and carries the component's id and
+    /// Helm's output as problem extensions — a failed install has still registered the component, and
+    /// the caller needs its id and the transcript to fix and retry.
+    /// </summary>
+    private static Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult> RunAnswer(
+        EntKube.Contracts.Catalog.ComponentRun run) => run.Outcome switch
+        {
+            EntKube.Contracts.Catalog.ComponentOutcome.Done => TypedResults.Ok(ComponentRunResponse.From(run)),
+
+            EntKube.Contracts.Catalog.ComponentOutcome.NotFound => TypedResults.NotFound(),
+
+            EntKube.Contracts.Catalog.ComponentOutcome.Invalid =>
+                TypedResults.Problem(run.Refusal, statusCode: StatusCodes.Status400BadRequest),
+
+            EntKube.Contracts.Catalog.ComponentOutcome.Refused => TypedResults.Problem(
+                run.Refusal, statusCode: StatusCodes.Status409Conflict,
+                extensions: new Dictionary<string, object?> { ["componentId"] = run.ComponentId }),
+
+            _ => TypedResults.Problem(
+                run.Refusal, statusCode: StatusCodes.Status422UnprocessableEntity,
+                extensions: new Dictionary<string, object?>
+                {
+                    ["componentId"] = run.ComponentId,
+                    ["output"] = run.Output,
+                }),
+        };
+
+    /// <summary>A component's new Helm values (the whole YAML) and/or chart version; an omitted one is kept.</summary>
+    public sealed record ComponentValuesInput(string? Values, string? ChartVersion);
+
+    /// <summary>An everyday apply: the stored values, or an upgrade to a chart version within the same major.</summary>
+    public sealed record ComponentApplyInput(string? ChartVersion);
+
+    /// <summary>
+    /// A breaking apply: any chart version, and with <see cref="AllowDowntime"/> permission to scale a
+    /// workload that cannot roll in place to zero for the upgrade.
+    /// </summary>
+    public sealed record ComponentBreakingApplyInput(string? ChartVersion, bool AllowDowntime);
+
+    /// <summary>A catalog component to add; omitted fields take the catalog's defaults.</summary>
+    public sealed record ComponentInstallInput(
+        string? CatalogKey, string? Values, string? Namespace, string? ReleaseName, string? ChartVersion);
 }

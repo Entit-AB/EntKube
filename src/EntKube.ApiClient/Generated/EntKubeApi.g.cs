@@ -167,6 +167,91 @@ public sealed record ClusterResponse
     public int ComponentCount { get; init; }
 }
 
+/// <summary>The <c>ComponentApplyInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentApplyInput
+{
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+}
+
+/// <summary>The <c>ComponentBreakingApplyInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentBreakingApplyInput
+{
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("allowDowntime")]
+    public bool AllowDowntime { get; init; }
+}
+
+/// <summary>The <c>ComponentDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentDetailResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("catalogKey")]
+    public string? CatalogKey { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid ClusterId { get; init; }
+
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("releaseName")]
+    public string? ReleaseName { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("catalogChartVersion")]
+    public string? CatalogChartVersion { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("installedAt")]
+    public DateTime? InstalledAt { get; init; }
+}
+
+/// <summary>The <c>ComponentInstallInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentInstallInput
+{
+    [JsonPropertyName("catalogKey")]
+    public string? CatalogKey { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("releaseName")]
+    public string? ReleaseName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+}
+
 /// <summary>The <c>ComponentResponse</c> schema, as the document defines it.</summary>
 public sealed record ComponentResponse
 {
@@ -195,6 +280,19 @@ public sealed record ComponentResponse
     public DateTime? InstalledAt { get; init; }
 }
 
+/// <summary>The <c>ComponentRunResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentRunResponse
+{
+    [JsonPropertyName("componentId")]
+    public Guid? ComponentId { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("output")]
+    public string? Output { get; init; }
+}
+
 /// <summary>The <c>ComponentUpgradeResponse</c> schema, as the document defines it.</summary>
 public sealed record ComponentUpgradeResponse
 {
@@ -221,6 +319,36 @@ public sealed record ComponentUpgradeResponse
 
     [JsonPropertyName("versionsBehind")]
     public int VersionsBehind { get; init; }
+}
+
+/// <summary>The <c>ComponentValuesChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentValuesChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public ComponentValuesResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public ComponentValuesResponse? Current { get; init; }
+}
+
+/// <summary>The <c>ComponentValuesInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentValuesInput
+{
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+}
+
+/// <summary>The <c>ComponentValuesResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentValuesResponse
+{
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
 }
 
 /// <summary>The <c>CostAppResponse</c> schema, as the document defines it.</summary>
@@ -1882,6 +2010,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<TicketTagsResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> ApplyBreakingComponentChangeAsync(
+        Guid clusterId, Guid componentId, object body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/apply-breaking";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/apply</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> ApplyComponentAsync(
+        Guid clusterId, Guid componentId, object body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/apply";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse> ClearTicketReminderAsync(
         int number, CancellationToken ct = default)
@@ -1900,6 +2048,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/catalog/{key}</c></summary>
+    public async Task<ApiResponse<CatalogEntryDetailResponse>> GetCatalogEntryAsync(
+        string key, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/catalog/{Uri.EscapeDataString(key)}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<CatalogEntryDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/clusters/{clusterId}/components/{componentId}</c></summary>
+    public async Task<ApiResponse<ComponentDetailResponse>> GetClusterComponentAsync(
+        Guid clusterId, Guid componentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<ComponentDetailResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/cost/history</c></summary>
@@ -1978,6 +2146,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<WhoAmIResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> InstallComponentAsync(
+        Guid clusterId, ComponentInstallInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/links</c></summary>
     public async Task<ApiResponse<TicketLinkResponse>> LinkTicketAsync(
         int number, TicketLinkInput body, CancellationToken ct = default)
@@ -2006,6 +2184,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<AppResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/catalog</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<CatalogEntryResponse?>>> ListCatalogAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/catalog";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<CatalogEntryResponse?>>.From(result);
     }
 
     /// <summary><c>GET /api/v1/clusters/{clusterId}/components</c></summary>
@@ -2352,6 +2540,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<TicketSearchResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/clusters/{clusterId}/components/{componentId}/values</c></summary>
+    public async Task<ApiResponse<ComponentValuesChangeResponse>> SetComponentValuesAsync(
+        Guid clusterId, Guid componentId, ComponentValuesInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/values";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<ComponentValuesChangeResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/cost-rates/{clusterId}</c></summary>
     public async Task<ApiResponse<ClusterRateResponse>> SetCostRateAsync(
         Guid clusterId, CostRateInput body, CancellationToken ct = default)
@@ -2451,6 +2649,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<DeploymentSyncResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> UninstallComponentAsync(
+        Guid clusterId, Guid componentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/uninstall";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/tickets/{number}/links/{linkId}</c></summary>

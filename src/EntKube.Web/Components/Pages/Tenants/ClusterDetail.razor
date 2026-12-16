@@ -3300,42 +3300,11 @@ else if (section == "components")
 
         try
         {
-            await LifecycleService.PrepareUninstallAsync(TenantId, componentId);
+            // The shared sequence — subcharts, the release, the outcome recorded, wg-easy's gateway
+            // port closed — so an uninstall from here and one through the API cannot drift apart.
+            HelmExecutionResult result = await InstallOrchestrator.UninstallAsync(TenantId, componentId);
 
-            // wg-easy: capture its target Istio gateway BEFORE uninstalling (while the
-            // WG_GATEWAY_NAME secret still exists) so we can re-apply it afterwards to
-            // strip the WireGuard UDP port from the gateway's LoadBalancer.
-            Guid? wgGatewayId = components?.FirstOrDefault(c => c.Id == componentId)?.Name == "wg-easy"
-                ? await LifecycleService.ResolveWireGuardGatewayIdAsync(TenantId, componentId)
-                : null;
-
-            // Uninstall any subcharts (e.g. Barman Cloud Plugin) before the parent.
-
-            HelmExecutionResult subResult = await LifecycleService.UninstallSubchartsAsync(TenantId, componentId);
-
-            HelmCommand command = await LifecycleService.GetUninstallCommandAsync(TenantId, componentId);
-            HelmExecutionResult result = await LifecycleService.ExecuteHelmAsync(TenantId, componentId, command);
-
-            string combinedOutput = string.IsNullOrWhiteSpace(subResult.Output)
-                ? result.Output
-                : subResult.Output + "\n" + result.Output;
-
-            bool success = result.Success && subResult.Success;
-
-            await LifecycleService.MarkUninstallResultAsync(TenantId, componentId, success, success ? null : combinedOutput);
-
-            // Now that wg-easy is NotInstalled, re-apply its gateway so the UDP port is
-            // removed (GetInstallCommandAsync no longer injects it).
-            if (success && wgGatewayId is not null)
-            {
-                HelmExecutionResult? gwResult = await LifecycleService.ReapplyGatewayAsync(TenantId, wgGatewayId.Value);
-                if (gwResult is not null && !string.IsNullOrWhiteSpace(gwResult.Output))
-                {
-                    combinedOutput += "\n\n--- Gateway UDP Port (removed) ---\n" + gwResult.Output;
-                }
-            }
-
-            operationOutput = combinedOutput;
+            operationOutput = result.Output;
             operationComponentId = componentId;
         }
         catch (InvalidOperationException ex)

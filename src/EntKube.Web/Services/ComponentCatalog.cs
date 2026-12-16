@@ -191,6 +191,86 @@ public class CatalogEntry
     /// single-backend behaviour every other component uses.</para>
     /// </summary>
     public IReadOnlyList<RouteBackend> RouteBackends { get; init; } = [];
+
+    /// <summary>
+    /// Why this component can only be added on the cluster page, or null when a caller who sends its
+    /// Helm values has said everything the page's form would.
+    ///
+    /// <para>The cluster page's add form does more than fill in values for some components. After it
+    /// registers one it writes its passwords into the vault, ties Keycloak or Harbor to a database,
+    /// points Loki, Mimir, Tempo and Velero at a bucket, renders the mail stack's manifests and builds
+    /// Let's Encrypt's solvers. Each of those keys on a kind of field — a vaulted secret, a password,
+    /// a picker, or a pseudo-path such as <c>cnpg:</c> or <c>subchart:</c> that is not a place in the
+    /// values at all. An entry whose fields are all plain values has none of that work to skip.</para>
+    ///
+    /// <para>⚠️ Read off the fields rather than a list of names, so a new entry with a vaulted
+    /// password is refused the day it is added, without anybody having to remember to list it.</para>
+    /// </summary>
+    public string? WhyOnlyThePageCanAdd()
+    {
+        // A retired component is not offered anywhere: the entry stays only so installs that still
+        // exist can be upgraded and removed.
+        if (Retired)
+        {
+            return $"'{Key}' is retired from the catalog and is no longer installed anywhere.";
+        }
+
+        // Any field that is not a plain value means the page does setup of its own after
+        // registering. The first one found is named, so the caller knows which part needs the form.
+        ComponentFormField? setUpByThePage = FormFields.FirstOrDefault(field => !IsPlainValue(field));
+
+        if (setUpByThePage is null)
+        {
+            return null;
+        }
+
+        return $"'{Key}' is set up by the cluster page's form after it is added (its '{setUpByThePage.Label}' "
+            + "field is more than a Helm value), so add it on the cluster page. Once it is there, its values "
+            + "can be changed and applied through the API.";
+    }
+
+    /// <summary>
+    /// The Helm values a new install starts from: the catalog's YAML with every field's default
+    /// merged in, which is what the page's add form holds before anybody touches it.
+    ///
+    /// <para>Not the bare <see cref="DefaultValues"/>: a field whose path the YAML leaves out — Traefik's
+    /// Gateway API toggle, for one — would then be missing from an install made without the form.</para>
+    /// </summary>
+    public string StartingValues()
+    {
+        // Each field with a default contributes its value at its path. Fields the page keeps out of
+        // the YAML (secrets, pseudo-paths, fields with no path) contribute nothing, as on the page.
+        // Two fields may share a path (a choice and the field shown for one of its answers); the later
+        // one wins, as it does in the page's merge.
+        Dictionary<string, string> fieldDefaults = [];
+
+        foreach (ComponentFormField field in FormFields)
+        {
+            if (!string.IsNullOrEmpty(field.DefaultValue)
+                && !string.IsNullOrEmpty(field.YamlPath)
+                && !field.StoreAsSecret
+                && !field.IsPseudoPath)
+            {
+                fieldDefaults[field.YamlPath] = field.DefaultValue;
+            }
+        }
+
+        string yaml = DefaultValues ?? "";
+
+        // With nothing to merge the YAML is returned as written, comments and all — the same
+        // short-cut the page's merge takes.
+        return fieldDefaults.Count == 0 ? yaml : YamlFormMerger.MergeFormValues(yaml, fieldDefaults);
+    }
+
+    /// <summary>
+    /// A field that only fills in a Helm value: typed text, a number, a toggle or a choice from a
+    /// fixed list, kept in the values YAML at a real path.
+    /// </summary>
+    private static bool IsPlainValue(ComponentFormField field) =>
+        !field.StoreAsSecret
+        && !field.IsPseudoPath
+        && !string.IsNullOrEmpty(field.YamlPath)
+        && field.Type is FormFieldType.Text or FormFieldType.Number or FormFieldType.Toggle or FormFieldType.Select;
 }
 
 /// <summary>

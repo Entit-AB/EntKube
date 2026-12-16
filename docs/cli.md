@@ -70,6 +70,8 @@ These commands change something; everything else is read-only:
 | Commands | Scope |
 |---|---|
 | `deployments sync`, `deployments restart`, `secrets sync` | `apps:write` |
+| `api SetComponentValues`, `api ApplyComponent` | `components:write` |
+| `api InstallComponent`, `api UninstallComponent`, `api ApplyBreakingComponentChange` | `components:manage` |
 | `vms start`, `stop`, `restart`, `pause`, `unpause`, `migrate` | `vms:write` |
 | `advisor ack` | `ops:write` |
 | `cost rates clear` | `config:write` |
