@@ -352,6 +352,284 @@ public sealed class DeliveryApi(IDbContextFactory<DeliveryDbContext> dbFactory) 
         ];
     }
 
+    // ── What a deployment is made of ──
+
+    public async Task<DeploymentSource?> GetDeploymentSourceAsync(
+        Guid tenantId, Guid deploymentId, CancellationToken ct = default)
+    {
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // The deployment is found through its app's customer, or not at all: the summary the list
+        // routes give, and the row its source is read from.
+        Row? row = await ScopedDeployments(db, tenantId)
+            .Where(d => d.Id == deploymentId).Select(ToRow).FirstOrDefaultAsync(ct);
+
+        Data.AppDeployment? deployment = row is null
+            ? null
+            : await ScopedDeployments(db, tenantId).FirstOrDefaultAsync(d => d.Id == deploymentId, ct);
+
+        if (row is null || deployment is null)
+        {
+            return null;
+        }
+
+        // The manifests are read through the same tenant path rather than by deployment id alone,
+        // so this read stands on its own even if the check above is ever moved.
+        List<ManifestSource> manifests = await db.DeploymentManifests.AsNoTracking()
+            .Where(m => m.DeploymentId == deploymentId && m.Deployment.App.Customer.TenantId == tenantId)
+            .OrderBy(m => m.SortOrder).ThenBy(m => m.Name)
+            .Select(m => new ManifestSource(m.Id, m.Kind, m.Name, m.SortOrder, m.YamlContent))
+            .ToListAsync(ct);
+
+        return new DeploymentSource(
+            ToDeployment(row),
+            IsChart(deployment.Type) ? HelmOf(deployment) : null,
+            IsGit(deployment.Type) ? GitOf(deployment) : null,
+            manifests);
+    }
+
+    public async Task<IReadOnlyList<DeploymentResourceSummary>?> GetDeploymentResourcesAsync(
+        Guid tenantId, Guid deploymentId, CancellationToken ct = default)
+    {
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // "Not this tenant's" is a 404, not an empty list — an empty list would say the deployment
+        // exists and runs nothing.
+        if (!await ScopedDeployments(db, tenantId).AnyAsync(d => d.Id == deploymentId, ct))
+        {
+            return null;
+        }
+
+        // The entity enums come out of the database and are mapped in memory — see Row for why a
+        // cast inside the query is a Postgres error and a silent zero on SQLite.
+        List<ResourceRow> rows = await db.DeploymentResources.AsNoTracking()
+            .Where(r => r.DeploymentId == deploymentId && r.Deployment.App.Customer.TenantId == tenantId)
+            .Select(r => new ResourceRow(
+                r.Id, r.Group, r.Version, r.Kind, r.Name, r.Namespace,
+                r.SyncStatus, r.HealthStatus, r.StatusMessage, r.ParentResourceId))
+            .ToListAsync(ct);
+
+        return
+        [
+            .. rows
+                .OrderBy(r => r.Kind, StringComparer.Ordinal)
+                .ThenBy(r => r.Name, StringComparer.Ordinal)
+                .Select(r => new DeploymentResourceSummary(
+                    r.Id, r.Group, r.Version, r.Kind, r.Name, r.Namespace,
+                    (ContractSyncStatus)(int)r.SyncStatus, (ContractHealthStatus)(int)r.HealthStatus,
+                    r.StatusMessage, r.ParentResourceId)),
+        ];
+    }
+
+    public async Task<SourceEdit<HelmSource>> SetHelmChartAsync(
+        Guid tenantId, Guid deploymentId, string? repoUrl, string? chartName, string version,
+        CancellationToken ct = default)
+    {
+        // A chart is released at a version; a blank one would be stored and then fail at the next
+        // sync, far from the edit that caused it.
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            return SourceEdit<HelmSource>.Invalid("A chart version is required.");
+        }
+
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        Data.AppDeployment? deployment = await TrackedDeploymentAsync(db, tenantId, deploymentId, ct);
+
+        if (deployment is null)
+        {
+            return SourceEdit<HelmSource>.NotFound;
+        }
+
+        // Only a chart pulled from a repository has a version of its own. A chart kept in Git is
+        // versioned by the Git revision, so a version set here would be stored and never used.
+        if (deployment.Type != Data.DeploymentType.HelmChart)
+        {
+            return SourceEdit<HelmSource>.WrongKind(
+                $"This is a {deployment.Type} deployment; only a HelmChart deployment has a chart version to set. "
+                + (deployment.Type == Data.DeploymentType.GitHelm
+                    ? "A GitHelm chart is versioned by its Git revision: change that with SetDeploymentGitSource."
+                    : "It deploys no chart."));
+        }
+
+        HelmSource previous = HelmOf(deployment);
+
+        deployment.HelmChartVersion = version.Trim();
+
+        if (!string.IsNullOrWhiteSpace(repoUrl))
+        {
+            deployment.HelmRepoUrl = repoUrl.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(chartName))
+        {
+            deployment.HelmChartName = chartName.Trim();
+        }
+
+        await db.SaveChangesAsync(ct);
+        return SourceEdit<HelmSource>.Changed(previous, HelmOf(deployment));
+    }
+
+    public async Task<SourceEdit<HelmSource>> SetHelmValuesAsync(
+        Guid tenantId, Guid deploymentId, string values, CancellationToken ct = default)
+    {
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        Data.AppDeployment? deployment = await TrackedDeploymentAsync(db, tenantId, deploymentId, ct);
+
+        if (deployment is null)
+        {
+            return SourceEdit<HelmSource>.NotFound;
+        }
+
+        // A Git chart's values are read from the repository at every Git sync, so an edit here
+        // would be overwritten without anyone being told.
+        if (deployment.Type != Data.DeploymentType.HelmChart)
+        {
+            return SourceEdit<HelmSource>.WrongKind(
+                $"This is a {deployment.Type} deployment; only a HelmChart deployment's values are kept here. "
+                + (deployment.Type == Data.DeploymentType.GitHelm
+                    ? "A GitHelm chart's values come from Git and the next Git sync would overwrite them: change them in the repository."
+                    : "It deploys no chart."));
+        }
+
+        HelmSource previous = HelmOf(deployment);
+
+        deployment.HelmValues = values;
+
+        await db.SaveChangesAsync(ct);
+        return SourceEdit<HelmSource>.Changed(previous, HelmOf(deployment));
+    }
+
+    public async Task<SourceEdit<GitSource>> SetGitSourceAsync(
+        Guid tenantId, Guid deploymentId, string? url, string? path, string? revision, bool? autoSync,
+        CancellationToken ct = default)
+    {
+        // A repository is required for a Git deployment to sync at all. Path and revision may be
+        // blank: the repository's root and its default branch.
+        if (url is not null && string.IsNullOrWhiteSpace(url))
+        {
+            return SourceEdit<GitSource>.Invalid("A Git deployment needs a repository URL; leave url out to keep the current one.");
+        }
+
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        Data.AppDeployment? deployment = await TrackedDeploymentAsync(db, tenantId, deploymentId, ct);
+
+        if (deployment is null)
+        {
+            return SourceEdit<GitSource>.NotFound;
+        }
+
+        if (!IsGit(deployment.Type))
+        {
+            return SourceEdit<GitSource>.WrongKind(
+                $"This is a {deployment.Type} deployment, which is not synced from Git.");
+        }
+
+        GitSource previous = GitOf(deployment);
+
+        if (url is not null)
+        {
+            deployment.GitUrl = url.Trim();
+        }
+
+        if (path is not null)
+        {
+            deployment.GitPath = string.IsNullOrWhiteSpace(path) ? null : path.Trim();
+        }
+
+        if (revision is not null)
+        {
+            deployment.GitRevision = string.IsNullOrWhiteSpace(revision) ? null : revision.Trim();
+        }
+
+        if (autoSync is bool sync)
+        {
+            deployment.GitAutoSync = sync;
+        }
+
+        // What was last synced described the old source. Forgetting it makes the next Git sync
+        // fetch and apply rather than decide it is already current — the deployment page does the same.
+        deployment.GitLastSyncedCommit = null;
+        deployment.GitLastSyncedAt = null;
+
+        await db.SaveChangesAsync(ct);
+        return SourceEdit<GitSource>.Changed(previous, GitOf(deployment));
+    }
+
+    public async Task<SourceEdit<ManifestSource>> SetManifestAsync(
+        Guid tenantId, Guid deploymentId, Guid manifestId, string yaml, CancellationToken ct = default)
+    {
+        await using DeliveryDbContext db = await dbFactory.CreateDbContextAsync(ct);
+
+        // Found only under the deployment named AND through that deployment's tenant. Without the
+        // first clause the deployment in the path would be decoration, and the tenant check would
+        // be checking some other deployment than the one whose manifest changes.
+        Data.DeploymentManifest? manifest = await db.DeploymentManifests
+            .Include(m => m.Deployment)
+            .FirstOrDefaultAsync(m => m.Id == manifestId
+                && m.DeploymentId == deploymentId
+                && m.Deployment.App.Customer.TenantId == tenantId, ct);
+
+        if (manifest is null)
+        {
+            return SourceEdit<ManifestSource>.NotFound;
+        }
+
+        // A Git deployment's manifests are rewritten from the repository at every Git sync.
+        if (manifest.Deployment.Type is not (Data.DeploymentType.Yaml or Data.DeploymentType.Manual))
+        {
+            return SourceEdit<ManifestSource>.WrongKind(
+                $"This is a {manifest.Deployment.Type} deployment; only a Yaml or Manual deployment's manifests are kept here. "
+                + (IsGit(manifest.Deployment.Type)
+                    ? "Its manifests come from Git and the next Git sync would overwrite them: change them in the repository."
+                    : "It has no manifests of its own."));
+        }
+
+        ManifestSource previous = ManifestOf(manifest);
+
+        manifest.YamlContent = yaml;
+        manifest.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+        return SourceEdit<ManifestSource>.Changed(previous, ManifestOf(manifest));
+    }
+
+    /// <summary>A resource as the database hands it over, carrying the entity enums.</summary>
+    private sealed record ResourceRow(
+        Guid Id,
+        string Group,
+        string Version,
+        string Kind,
+        string Name,
+        string? Namespace,
+        Data.SyncStatus SyncStatus,
+        Data.HealthStatus HealthStatus,
+        string? StatusMessage,
+        Guid? ParentResourceId);
+
+    /// <summary>A deployment to change, found tenant-first and tracked so the change can be saved.</summary>
+    private static Task<Data.AppDeployment?> TrackedDeploymentAsync(
+        DeliveryDbContext db, Guid tenantId, Guid deploymentId, CancellationToken ct) =>
+        db.AppDeployments.FirstOrDefaultAsync(
+            d => d.Id == deploymentId && d.App.Customer.TenantId == tenantId, ct);
+
+    private static bool IsChart(Data.DeploymentType type) =>
+        type is Data.DeploymentType.HelmChart or Data.DeploymentType.GitHelm;
+
+    private static bool IsGit(Data.DeploymentType type) =>
+        type is Data.DeploymentType.GitYaml or Data.DeploymentType.GitHelm or Data.DeploymentType.GitAppOfApps;
+
+    private static HelmSource HelmOf(Data.AppDeployment d) =>
+        new(d.HelmRepoUrl, d.HelmChartName, d.HelmChartVersion, d.HelmValues);
+
+    private static GitSource GitOf(Data.AppDeployment d) =>
+        new(d.GitUrl, d.GitPath, d.GitRevision, d.GitAutoSync, d.GitLastSyncedCommit, d.GitLastSyncedAt);
+
+    private static ManifestSource ManifestOf(Data.DeploymentManifest m) =>
+        new(m.Id, m.Kind, m.Name, m.SortOrder, m.YamlContent);
+
     private sealed record DeploymentPlace(Guid AppId, Guid EnvironmentId, string EnvironmentName, string? Namespace);
 
     private sealed record LockedNamespace(Guid AppId, Guid EnvironmentId, string? Namespace);

@@ -454,7 +454,7 @@ public sealed class AppVaultApiTests : IDisposable
     {
         (HttpStatusCode status, JsonElement body, string raw) = await CallAsync("PUT", $"/api/v1/apps/{shopId}/oauth-clients",
             ApiScopes.SecretsWrite,
-            """{"name":"entra","provider":"Entra","clientId":"abc","clientSecret":"entra-secret","directoryTenantId":"contoso"}""");
+            """{"name":"entra","provider":"Entra","clientId":"abc","clientSecret":"entra-secret","directoryId":"contoso"}""");
         (HttpStatusCode unknown, _, _) = await CallAsync("PUT", $"/api/v1/apps/{shopId}/oauth-clients",
             ApiScopes.SecretsWrite, """{"name":"other","provider":"Myspace","clientId":"abc","clientSecret":"x"}""");
         (HttpStatusCode noSecret, _, _) = await CallAsync("PUT", $"/api/v1/apps/{shopId}/oauth-clients",
@@ -463,7 +463,7 @@ public sealed class AppVaultApiTests : IDisposable
         status.Should().Be(HttpStatusCode.OK, raw);
         body.GetProperty("kind").GetString().Should().Be("OAuthClient");
         body.GetProperty("oauthClient").GetProperty("provider").GetString().Should().Be("Entra");
-        body.GetProperty("oauthClient").GetProperty("directoryTenantId").GetString().Should().Be("contoso");
+        body.GetProperty("oauthClient").GetProperty("directoryId").GetString().Should().Be("contoso");
         raw.Should().NotContain("entra-secret");
         unknown.Should().Be(HttpStatusCode.BadRequest);
         noSecret.Should().Be(HttpStatusCode.BadRequest);

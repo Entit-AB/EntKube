@@ -59,6 +59,10 @@ internal static class CatalogServices
         // The module's contract — what everyone else is allowed to know about it.
         services.AddScoped<EntKube.Contracts.Catalog.ICatalogApi, EntKube.Web.Modules.Api.CatalogApi>();
 
+        // And what others may DO to its components: configure, apply, install, uninstall. Its own
+        // contract because it runs Helm, through services that themselves ask ICatalogApi.
+        services.AddScoped<EntKube.Contracts.Catalog.IComponentOperations, EntKube.Web.Modules.Api.ComponentOperationsApi>();
+
         return services;
     }
 }

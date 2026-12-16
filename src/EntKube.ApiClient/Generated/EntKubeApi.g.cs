@@ -57,6 +57,65 @@ public sealed record AdvisorFindingResponse
     public string? Customer { get; init; }
 }
 
+/// <summary>The <c>AppCertificateInput</c> schema, as the document defines it.</summary>
+public sealed record AppCertificateInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("certificate")]
+    public string? Certificate { get; init; }
+
+    [JsonPropertyName("privateKey")]
+    public string? PrivateKey { get; init; }
+
+    [JsonPropertyName("caCertificate")]
+    public string? CaCertificate { get; init; }
+
+    [JsonPropertyName("chain")]
+    public string? Chain { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
+/// <summary>The <c>AppOAuthClientInput</c> schema, as the document defines it.</summary>
+public sealed record AppOAuthClientInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("clientId")]
+    public string? ClientId { get; init; }
+
+    [JsonPropertyName("clientSecret")]
+    public string? ClientSecret { get; init; }
+
+    [JsonPropertyName("directoryId")]
+    public string? DirectoryId { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("region")]
+    public string? Region { get; init; }
+
+    [JsonPropertyName("userPoolId")]
+    public string? UserPoolId { get; init; }
+
+    [JsonPropertyName("scopes")]
+    public string? Scopes { get; init; }
+
+    [JsonPropertyName("expiresAt")]
+    public DateTime? ExpiresAt { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
 /// <summary>The <c>AppResponse</c> schema, as the document defines it.</summary>
 public sealed record AppResponse
 {
@@ -71,6 +130,156 @@ public sealed record AppResponse
 
     [JsonPropertyName("deploymentCount")]
     public int DeploymentCount { get; init; }
+}
+
+/// <summary>The <c>AppSecretCertificateResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretCertificateResponse
+{
+    [JsonPropertyName("subject")]
+    public string? Subject { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("notBefore")]
+    public DateTime NotBefore { get; init; }
+
+    [JsonPropertyName("notAfter")]
+    public DateTime NotAfter { get; init; }
+
+    [JsonPropertyName("subjectAlternativeNames")]
+    public IReadOnlyList<string?>? SubjectAlternativeNames { get; init; }
+
+    [JsonPropertyName("selfSigned")]
+    public bool SelfSigned { get; init; }
+
+    [JsonPropertyName("expired")]
+    public bool Expired { get; init; }
+
+    [JsonPropertyName("expiringSoon")]
+    public bool ExpiringSoon { get; init; }
+}
+
+/// <summary>The <c>AppSecretInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
+/// <summary>The <c>AppSecretListResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretListResponse
+{
+    [JsonPropertyName("vaultInitialized")]
+    public bool VaultInitialized { get; init; }
+
+    [JsonPropertyName("secrets")]
+    public IReadOnlyList<AppSecretResponse?>? Secrets { get; init; }
+}
+
+/// <summary>The <c>AppSecretOAuthClientResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretOAuthClientResponse
+{
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("clientId")]
+    public string? ClientId { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("directoryId")]
+    public string? DirectoryId { get; init; }
+
+    [JsonPropertyName("scopes")]
+    public string? Scopes { get; init; }
+
+    [JsonPropertyName("expiresAt")]
+    public DateTime? ExpiresAt { get; init; }
+}
+
+/// <summary>The <c>AppSecretRefreshResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretRefreshResponse
+{
+    [JsonPropertyName("result")]
+    public string? Result { get; init; }
+
+    [JsonPropertyName("secret")]
+    public AppSecretResponse? Secret { get; init; }
+}
+
+/// <summary>The <c>AppSecretResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
+
+    [JsonPropertyName("updatedBy")]
+    public string? UpdatedBy { get; init; }
+
+    [JsonPropertyName("lastRefreshedFromClusterAt")]
+    public DateTime? LastRefreshedFromClusterAt { get; init; }
+
+    [JsonPropertyName("sync")]
+    public AppSecretSyncTargetResponse? Sync { get; init; }
+
+    [JsonPropertyName("certificate")]
+    public object? Certificate { get; init; }
+
+    [JsonPropertyName("oauthClient")]
+    public object? OauthClient { get; init; }
+}
+
+/// <summary>The <c>AppSecretRollbackInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretRollbackInput
+{
+    [JsonPropertyName("versionId")]
+    public Guid VersionId { get; init; }
+}
+
+/// <summary>The <c>AppSecretScopeInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretScopeInput
+{
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
+/// <summary>The <c>AppSecretSyncInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretSyncInput
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
 }
 
 /// <summary>The <c>AppSecretSyncResponse</c> schema, as the document defines it.</summary>
@@ -90,6 +299,525 @@ public sealed record AppSecretSyncResponse
 
     [JsonPropertyName("fatalError")]
     public string? FatalError { get; init; }
+}
+
+/// <summary>The <c>AppSecretSyncTargetResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretSyncTargetResponse
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>AppSecretVersionListResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretVersionListResponse
+{
+    [JsonPropertyName("versions")]
+    public IReadOnlyList<AppSecretVersionResponse?>? Versions { get; init; }
+}
+
+/// <summary>The <c>AppSecretVersionResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretVersionResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("versionNumber")]
+    public int VersionNumber { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("createdBy")]
+    public string? CreatedBy { get; init; }
+}
+
+/// <summary>The <c>BlueprintCaptureResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintCaptureResponse
+{
+    [JsonPropertyName("blueprint")]
+    public BlueprintResponse? Blueprint { get; init; }
+
+    [JsonPropertyName("componentSteps")]
+    public int ComponentSteps { get; init; }
+
+    [JsonPropertyName("serviceSteps")]
+    public int ServiceSteps { get; init; }
+
+    [JsonPropertyName("variablesCreated")]
+    public int VariablesCreated { get; init; }
+
+    [JsonPropertyName("skipped")]
+    public IReadOnlyList<string?>? Skipped { get; init; }
+}
+
+/// <summary>The <c>BlueprintInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+}
+
+/// <summary>The <c>BlueprintPreviewResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintPreviewResponse
+{
+    [JsonPropertyName("variables")]
+    public IReadOnlyList<BlueprintPreviewVariableResponse?>? Variables { get; init; }
+
+    [JsonPropertyName("unresolvedReferences")]
+    public IReadOnlyList<string?>? UnresolvedReferences { get; init; }
+}
+
+/// <summary>The <c>BlueprintPreviewVariableResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintPreviewVariableResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+
+    [JsonPropertyName("resolved")]
+    public bool Resolved { get; init; }
+}
+
+/// <summary>The <c>BlueprintResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("provisionsItsCluster")]
+    public bool ProvisionsItsCluster { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("steps")]
+    public IReadOnlyList<BlueprintStepResponse?>? Steps { get; init; }
+
+    [JsonPropertyName("variables")]
+    public IReadOnlyList<BlueprintVariableResponse?>? Variables { get; init; }
+}
+
+/// <summary>The <c>BlueprintRolloutInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintRolloutInput
+{
+    [JsonPropertyName("clusterIds")]
+    public IReadOnlyList<Guid>? ClusterIds { get; init; }
+
+    [JsonPropertyName("autoAdvance")]
+    public bool? AutoAdvance { get; init; }
+}
+
+/// <summary>The <c>BlueprintRolloutResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintRolloutResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("blueprintId")]
+    public Guid BlueprintId { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("autoAdvance")]
+    public bool AutoAdvance { get; init; }
+
+    [JsonPropertyName("triggeredBy")]
+    public string? TriggeredBy { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("finishedAt")]
+    public DateTime? FinishedAt { get; init; }
+
+    [JsonPropertyName("targets")]
+    public IReadOnlyList<BlueprintRolloutTargetResponse?>? Targets { get; init; }
+}
+
+/// <summary>The <c>BlueprintRolloutTargetResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintRolloutTargetResponse
+{
+    [JsonPropertyName("clusterId")]
+    public Guid ClusterId { get; init; }
+
+    [JsonPropertyName("clusterName")]
+    public string? ClusterName { get; init; }
+
+    [JsonPropertyName("order")]
+    public int Order { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("runId")]
+    public Guid? RunId { get; init; }
+
+    [JsonPropertyName("startedAt")]
+    public DateTime? StartedAt { get; init; }
+
+    [JsonPropertyName("finishedAt")]
+    public DateTime? FinishedAt { get; init; }
+}
+
+/// <summary>The <c>BlueprintStepChangeInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintStepChangeInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("parameters")]
+    public object? Parameters { get; init; }
+}
+
+/// <summary>The <c>BlueprintStepInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintStepInput
+{
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("parameters")]
+    public object? Parameters { get; init; }
+}
+
+/// <summary>The <c>BlueprintStepMoveInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintStepMoveInput
+{
+    [JsonPropertyName("direction")]
+    public string? Direction { get; init; }
+}
+
+/// <summary>The <c>BlueprintStepResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintStepResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("order")]
+    public int Order { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("parameters")]
+    public object? Parameters { get; init; }
+
+    [JsonPropertyName("withheldParameters")]
+    public IReadOnlyList<string?>? WithheldParameters { get; init; }
+}
+
+/// <summary>The <c>BlueprintSummaryResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintSummaryResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("provisionsItsCluster")]
+    public bool ProvisionsItsCluster { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>BlueprintVariableInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintVariableInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("defaultValue")]
+    public string? DefaultValue { get; init; }
+}
+
+/// <summary>The <c>BlueprintVariableResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintVariableResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("defaultValue")]
+    public string? DefaultValue { get; init; }
+
+    [JsonPropertyName("values")]
+    public IReadOnlyList<BlueprintVariableValueResponse?>? Values { get; init; }
+}
+
+/// <summary>The <c>BlueprintVariableValueInput</c> schema, as the document defines it.</summary>
+public sealed record BlueprintVariableValueInput
+{
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+}
+
+/// <summary>The <c>BlueprintVariableValueResponse</c> schema, as the document defines it.</summary>
+public sealed record BlueprintVariableValueResponse
+{
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+}
+
+/// <summary>The <c>BootstrapInput</c> schema, as the document defines it.</summary>
+public sealed record BootstrapInput
+{
+    [JsonPropertyName("blueprintId")]
+    public Guid BlueprintId { get; init; }
+
+    [JsonPropertyName("overrides")]
+    public object? Overrides { get; init; }
+}
+
+/// <summary>The <c>BootstrapRunResponse</c> schema, as the document defines it.</summary>
+public sealed record BootstrapRunResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid ClusterId { get; init; }
+
+    [JsonPropertyName("blueprintId")]
+    public Guid BlueprintId { get; init; }
+
+    [JsonPropertyName("blueprintName")]
+    public string? BlueprintName { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("mode")]
+    public string? Mode { get; init; }
+
+    [JsonPropertyName("triggeredBy")]
+    public string? TriggeredBy { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("startedAt")]
+    public DateTime? StartedAt { get; init; }
+
+    [JsonPropertyName("finishedAt")]
+    public DateTime? FinishedAt { get; init; }
+
+    [JsonPropertyName("steps")]
+    public IReadOnlyList<BootstrapStepRunResponse?>? Steps { get; init; }
+}
+
+/// <summary>The <c>BootstrapStepRunResponse</c> schema, as the document defines it.</summary>
+public sealed record BootstrapStepRunResponse
+{
+    [JsonPropertyName("order")]
+    public int Order { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("output")]
+    public string? Output { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+
+    [JsonPropertyName("startedAt")]
+    public DateTime? StartedAt { get; init; }
+
+    [JsonPropertyName("finishedAt")]
+    public DateTime? FinishedAt { get; init; }
+}
+
+/// <summary>The <c>CatalogEntryDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record CatalogEntryDetailResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("displayName")]
+    public string? DisplayName { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
+    [JsonPropertyName("componentType")]
+    public string? ComponentType { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("defaultNamespace")]
+    public string? DefaultNamespace { get; init; }
+
+    [JsonPropertyName("dependencies")]
+    public IReadOnlyList<string?>? Dependencies { get; init; }
+
+    [JsonPropertyName("requiresOneOf")]
+    public IReadOnlyList<IReadOnlyList<string?>?>? RequiresOneOf { get; init; }
+
+    [JsonPropertyName("addableByApi")]
+    public bool AddableByApi { get; init; }
+
+    [JsonPropertyName("addOnlyOnTheClusterPageBecause")]
+    public string? AddOnlyOnTheClusterPageBecause { get; init; }
+
+    [JsonPropertyName("startingValues")]
+    public string? StartingValues { get; init; }
+
+    [JsonPropertyName("fields")]
+    public IReadOnlyList<CatalogFieldResponse?>? Fields { get; init; }
+}
+
+/// <summary>The <c>CatalogEntryResponse</c> schema, as the document defines it.</summary>
+public sealed record CatalogEntryResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("displayName")]
+    public string? DisplayName { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("category")]
+    public string? Category { get; init; }
+
+    [JsonPropertyName("componentType")]
+    public string? ComponentType { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("defaultNamespace")]
+    public string? DefaultNamespace { get; init; }
+
+    [JsonPropertyName("dependencies")]
+    public IReadOnlyList<string?>? Dependencies { get; init; }
+
+    [JsonPropertyName("requiresOneOf")]
+    public IReadOnlyList<IReadOnlyList<string?>?>? RequiresOneOf { get; init; }
+
+    [JsonPropertyName("addableByApi")]
+    public bool AddableByApi { get; init; }
+
+    [JsonPropertyName("addOnlyOnTheClusterPageBecause")]
+    public string? AddOnlyOnTheClusterPageBecause { get; init; }
+}
+
+/// <summary>The <c>CatalogFieldResponse</c> schema, as the document defines it.</summary>
+public sealed record CatalogFieldResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("label")]
+    public string? Label { get; init; }
+
+    [JsonPropertyName("yamlPath")]
+    public string? YamlPath { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("defaultValue")]
+    public string? DefaultValue { get; init; }
+
+    [JsonPropertyName("options")]
+    public IReadOnlyList<string?>? Options { get; init; }
+
+    [JsonPropertyName("helpText")]
+    public string? HelpText { get; init; }
+}
+
+/// <summary>The <c>ChartInput</c> schema, as the document defines it.</summary>
+public sealed record ChartInput
+{
+    [JsonPropertyName("repoUrl")]
+    public string? RepoUrl { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
 }
 
 /// <summary>The <c>ClusterRateResponse</c> schema, as the document defines it.</summary>
@@ -154,6 +882,91 @@ public sealed record ClusterResponse
     public int ComponentCount { get; init; }
 }
 
+/// <summary>The <c>ComponentApplyInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentApplyInput
+{
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+}
+
+/// <summary>The <c>ComponentBreakingApplyInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentBreakingApplyInput
+{
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("allowDowntime")]
+    public bool AllowDowntime { get; init; }
+}
+
+/// <summary>The <c>ComponentDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentDetailResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("catalogKey")]
+    public string? CatalogKey { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid ClusterId { get; init; }
+
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("releaseName")]
+    public string? ReleaseName { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("catalogChartVersion")]
+    public string? CatalogChartVersion { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("installedAt")]
+    public DateTime? InstalledAt { get; init; }
+}
+
+/// <summary>The <c>ComponentInstallInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentInstallInput
+{
+    [JsonPropertyName("catalogKey")]
+    public string? CatalogKey { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("releaseName")]
+    public string? ReleaseName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+}
+
 /// <summary>The <c>ComponentResponse</c> schema, as the document defines it.</summary>
 public sealed record ComponentResponse
 {
@@ -182,6 +995,19 @@ public sealed record ComponentResponse
     public DateTime? InstalledAt { get; init; }
 }
 
+/// <summary>The <c>ComponentRunResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentRunResponse
+{
+    [JsonPropertyName("componentId")]
+    public Guid? ComponentId { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("output")]
+    public string? Output { get; init; }
+}
+
 /// <summary>The <c>ComponentUpgradeResponse</c> schema, as the document defines it.</summary>
 public sealed record ComponentUpgradeResponse
 {
@@ -208,6 +1034,36 @@ public sealed record ComponentUpgradeResponse
 
     [JsonPropertyName("versionsBehind")]
     public int VersionsBehind { get; init; }
+}
+
+/// <summary>The <c>ComponentValuesChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentValuesChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public ComponentValuesResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public ComponentValuesResponse? Current { get; init; }
+}
+
+/// <summary>The <c>ComponentValuesInput</c> schema, as the document defines it.</summary>
+public sealed record ComponentValuesInput
+{
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+}
+
+/// <summary>The <c>ComponentValuesResponse</c> schema, as the document defines it.</summary>
+public sealed record ComponentValuesResponse
+{
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
 }
 
 /// <summary>The <c>CostAppResponse</c> schema, as the document defines it.</summary>
@@ -621,6 +1477,89 @@ public sealed record CostRunRateResponse
     public IReadOnlyList<CostNamespaceResponse?>? Namespaces { get; init; }
 }
 
+/// <summary>The <c>DeploymentDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record DeploymentDetailResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("app")]
+    public string? App { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("environment")]
+    public string? Environment { get; init; }
+
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("ns")]
+    public string? Ns { get; init; }
+
+    [JsonPropertyName("syncStatus")]
+    public string? SyncStatus { get; init; }
+
+    [JsonPropertyName("healthStatus")]
+    public string? HealthStatus { get; init; }
+
+    [JsonPropertyName("statusMessage")]
+    public string? StatusMessage { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("isManaged")]
+    public bool IsManaged { get; init; }
+
+    [JsonPropertyName("helm")]
+    public object? Helm { get; init; }
+
+    [JsonPropertyName("git")]
+    public object? Git { get; init; }
+
+    [JsonPropertyName("manifests")]
+    public IReadOnlyList<ManifestResponse?>? Manifests { get; init; }
+}
+
+/// <summary>The <c>DeploymentResourceResponse</c> schema, as the document defines it.</summary>
+public sealed record DeploymentResourceResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("group")]
+    public string? Group { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("ns")]
+    public string? Ns { get; init; }
+
+    [JsonPropertyName("syncStatus")]
+    public string? SyncStatus { get; init; }
+
+    [JsonPropertyName("healthStatus")]
+    public string? HealthStatus { get; init; }
+
+    [JsonPropertyName("statusMessage")]
+    public string? StatusMessage { get; init; }
+
+    [JsonPropertyName("parentId")]
+    public Guid? ParentId { get; init; }
+}
+
 /// <summary>The <c>DeploymentResponse</c> schema, as the document defines it.</summary>
 public sealed record DeploymentResponse
 {
@@ -910,6 +1849,87 @@ public sealed record FeedbackResponse
     public DateTime CreatedAt { get; init; }
 }
 
+/// <summary>The <c>GitSourceChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record GitSourceChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public GitSourceResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public GitSourceResponse? Current { get; init; }
+}
+
+/// <summary>The <c>GitSourceInput</c> schema, as the document defines it.</summary>
+public sealed record GitSourceInput
+{
+    [JsonPropertyName("url")]
+    public string? Url { get; init; }
+
+    [JsonPropertyName("path")]
+    public string? Path { get; init; }
+
+    [JsonPropertyName("revision")]
+    public string? Revision { get; init; }
+
+    [JsonPropertyName("autoSync")]
+    public bool? AutoSync { get; init; }
+}
+
+/// <summary>The <c>GitSourceResponse</c> schema, as the document defines it.</summary>
+public sealed record GitSourceResponse
+{
+    [JsonPropertyName("url")]
+    public string? Url { get; init; }
+
+    [JsonPropertyName("path")]
+    public string? Path { get; init; }
+
+    [JsonPropertyName("revision")]
+    public string? Revision { get; init; }
+
+    [JsonPropertyName("autoSync")]
+    public bool AutoSync { get; init; }
+
+    [JsonPropertyName("lastSyncedCommit")]
+    public string? LastSyncedCommit { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+}
+
+/// <summary>The <c>HelmSourceChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record HelmSourceChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public HelmSourceResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public HelmSourceResponse? Current { get; init; }
+}
+
+/// <summary>The <c>HelmSourceResponse</c> schema, as the document defines it.</summary>
+public sealed record HelmSourceResponse
+{
+    [JsonPropertyName("repoUrl")]
+    public string? RepoUrl { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+}
+
+/// <summary>The <c>HelmValuesInput</c> schema, as the document defines it.</summary>
+public sealed record HelmValuesInput
+{
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+}
+
 /// <summary>The <c>IncidentResponse</c> schema, as the document defines it.</summary>
 public sealed record IncidentResponse
 {
@@ -958,6 +1978,42 @@ public sealed record LogQueryResponse
 
     [JsonPropertyName("partial")]
     public bool Partial { get; init; }
+}
+
+/// <summary>The <c>ManifestChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record ManifestChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public ManifestResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public ManifestResponse? Current { get; init; }
+}
+
+/// <summary>The <c>ManifestInput</c> schema, as the document defines it.</summary>
+public sealed record ManifestInput
+{
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
+}
+
+/// <summary>The <c>ManifestResponse</c> schema, as the document defines it.</summary>
+public sealed record ManifestResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("sortOrder")]
+    public int SortOrder { get; init; }
+
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
 }
 
 /// <summary>The <c>OkResponse</c> schema, as the document defines it.</summary>
@@ -1649,6 +2705,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<OkResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/blueprints/{blueprintId}/steps</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> AddBlueprintStepAsync(
+        Guid blueprintId, BlueprintStepInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/steps";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/blueprints/{blueprintId}/variables</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> AddBlueprintVariableAsync(
+        Guid blueprintId, BlueprintVariableInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/variables";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/notes</c></summary>
     public async Task<ApiResponse<OkResponse>> AddTicketNoteAsync(
         int number, TicketNoteInput body, CancellationToken ct = default)
@@ -1669,11 +2745,121 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<TicketTagsResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> ApplyBreakingComponentChangeAsync(
+        Guid clusterId, Guid componentId, object body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/apply-breaking";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/apply</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> ApplyComponentAsync(
+        Guid clusterId, Guid componentId, object body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/apply";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/bootstrap-runs</c></summary>
+    public async Task<ApiResponse<BootstrapRunResponse>> BootstrapClusterAsync(
+        Guid clusterId, BootstrapInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/bootstrap-runs";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BootstrapRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/blueprints/{blueprintId}/rollouts/{rolloutId}/cancel</c></summary>
+    public async Task<ApiResponse<BlueprintRolloutResponse>> CancelBlueprintRolloutAsync(
+        Guid blueprintId, Guid rolloutId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/rollouts/{Uri.EscapeDataString(rolloutId.ToString())}/cancel";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<BlueprintRolloutResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}/cancel</c></summary>
+    public async Task<ApiResponse<BootstrapRunResponse>> CancelBootstrapRunAsync(
+        Guid clusterId, Guid runId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/bootstrap-runs/{Uri.EscapeDataString(runId.ToString())}/cancel";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<BootstrapRunResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/secrets/{secretId}/scope</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> ChangeAppSecretScopeAsync(
+        Guid appId, Guid secretId, AppSecretScopeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/scope";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse> ClearTicketReminderAsync(
         int number, CancellationToken ct = default)
     {
         string path = $"/api/v1/tickets/{Uri.EscapeDataString(number.ToString())}/reminder";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/secrets/{secretId}/sync</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> ConfigureAppSecretSyncAsync(
+        Guid appId, Guid secretId, AppSecretSyncInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/sync";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/blueprints</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> CreateBlueprintAsync(
+        BlueprintInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/blueprint</c></summary>
+    public async Task<ApiResponse<BlueprintCaptureResponse>> CreateBlueprintFromClusterAsync(
+        Guid clusterId, BlueprintInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/blueprint";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BlueprintCaptureResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/apps/{appId}/secrets/{secretId}</c></summary>
+    public async Task<ApiResponse> DeleteAppSecretAsync(
+        Guid appId, Guid secretId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/blueprints/{blueprintId}</c></summary>
+    public async Task<ApiResponse> DeleteBlueprintAsync(
+        Guid blueprintId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -1687,6 +2873,46 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/blueprints/{blueprintId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> GetBlueprintAsync(
+        Guid blueprintId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}</c></summary>
+    public async Task<ApiResponse<BootstrapRunResponse>> GetBootstrapRunAsync(
+        Guid clusterId, Guid runId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/bootstrap-runs/{Uri.EscapeDataString(runId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<BootstrapRunResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/catalog/{key}</c></summary>
+    public async Task<ApiResponse<CatalogEntryDetailResponse>> GetCatalogEntryAsync(
+        string key, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/catalog/{Uri.EscapeDataString(key)}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<CatalogEntryDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/clusters/{clusterId}/components/{componentId}</c></summary>
+    public async Task<ApiResponse<ComponentDetailResponse>> GetClusterComponentAsync(
+        Guid clusterId, Guid componentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<ComponentDetailResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/cost/history</c></summary>
@@ -1725,6 +2951,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<CostRunRateResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}</c></summary>
+    public async Task<ApiResponse<DeploymentDetailResponse>> GetDeploymentAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<DeploymentDetailResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/disaster-recovery</c></summary>
     public async Task<ApiResponse<IReadOnlyList<DrStatusResponse?>>> GetDisasterRecoveryPostureAsync(
         CancellationToken ct = default)
@@ -1755,6 +2991,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<WhoAmIResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> InstallComponentAsync(
+        Guid clusterId, ComponentInstallInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/links</c></summary>
     public async Task<ApiResponse<TicketLinkResponse>> LinkTicketAsync(
         int number, TicketLinkInput body, CancellationToken ct = default)
@@ -1775,6 +3021,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<IReadOnlyList<AdvisorFindingResponse?>>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/apps/{appId}/secrets/{secretId}/versions</c></summary>
+    public async Task<ApiResponse<AppSecretVersionListResponse>> ListAppSecretVersionsAsync(
+        Guid appId, Guid secretId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/versions";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<AppSecretVersionListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/apps/{appId}/secrets</c></summary>
+    public async Task<ApiResponse<AppSecretListResponse>> ListAppSecretsAsync(
+        Guid appId, Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<AppSecretListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/apps</c></summary>
     public async Task<ApiResponse<IReadOnlyList<AppResponse?>>> ListAppsAsync(
         CancellationToken ct = default)
@@ -1783,6 +3050,46 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<AppResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/blueprints/{blueprintId}/rollouts</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<BlueprintRolloutResponse?>>> ListBlueprintRolloutsAsync(
+        Guid blueprintId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/rollouts";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<BlueprintRolloutResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/blueprints</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<BlueprintSummaryResponse?>>> ListBlueprintsAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<BlueprintSummaryResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/clusters/{clusterId}/bootstrap-runs</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<BootstrapRunResponse?>>> ListBootstrapRunsAsync(
+        Guid clusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/bootstrap-runs";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<BootstrapRunResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/catalog</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<CatalogEntryResponse?>>> ListCatalogAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/catalog";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<CatalogEntryResponse?>>.From(result);
     }
 
     /// <summary><c>GET /api/v1/clusters/{clusterId}/components</c></summary>
@@ -1824,6 +3131,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<ClusterRateResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/resources</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<DeploymentResourceResponse?>>> ListDeploymentResourcesAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/resources";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<DeploymentResourceResponse?>>.From(result);
     }
 
     /// <summary><c>GET /api/v1/deployments</c></summary>
@@ -1981,6 +3298,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<VirtualMachineActionResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/blueprints/{blueprintId}/steps/{stepId}/move</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> MoveBlueprintStepAsync(
+        Guid blueprintId, Guid stepId, BlueprintStepMoveInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/steps/{Uri.EscapeDataString(stepId.ToString())}/move";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/clusters/{clusterId}/virtual-machines/{ns}/{name}/pause</c></summary>
     public async Task<ApiResponse<VirtualMachineActionResponse>> PauseVirtualMachineAsync(
         Guid clusterId, string ns, string name, CancellationToken ct = default)
@@ -1989,6 +3316,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<VirtualMachineActionResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/blueprints/{blueprintId}/preview/{clusterId}</c></summary>
+    public async Task<ApiResponse<BlueprintPreviewResponse>> PreviewBlueprintVariablesAsync(
+        Guid blueprintId, Guid clusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/preview/{Uri.EscapeDataString(clusterId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<BlueprintPreviewResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/blueprints/{blueprintId}/rollouts/{rolloutId}/promote</c></summary>
+    public async Task<ApiResponse<BlueprintRolloutResponse>> PromoteBlueprintRolloutAsync(
+        Guid blueprintId, Guid rolloutId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/rollouts/{Uri.EscapeDataString(rolloutId.ToString())}/promote";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<BlueprintRolloutResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/logs/query</c></summary>
@@ -2002,6 +3349,36 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<LogQueryResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/apps/{appId}/secrets/{secretId}/refresh</c></summary>
+    public async Task<ApiResponse<AppSecretRefreshResponse>> RefreshAppSecretFromClusterAsync(
+        Guid appId, Guid secretId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/refresh";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<AppSecretRefreshResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/blueprints/{blueprintId}/steps/{stepId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> RemoveBlueprintStepAsync(
+        Guid blueprintId, Guid stepId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/steps/{Uri.EscapeDataString(stepId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/blueprints/{blueprintId}/variables/{variableId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> RemoveBlueprintVariableAsync(
+        Guid blueprintId, Guid variableId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/variables/{Uri.EscapeDataString(variableId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/tickets/{number}/tags/{tag}</c></summary>
@@ -2033,6 +3410,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<VirtualMachineActionResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}/resume</c></summary>
+    public async Task<ApiResponse<BootstrapRunResponse>> ResumeBootstrapRunAsync(
+        Guid clusterId, Guid runId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/bootstrap-runs/{Uri.EscapeDataString(runId.ToString())}/resume";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<BootstrapRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/apps/{appId}/secrets/{secretId}/rollback</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> RollbackAppSecretAsync(
+        Guid appId, Guid secretId, AppSecretRollbackInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/rollback";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
     }
 
     /// <summary><c>POST /scim/v2/Users</c></summary>
@@ -2119,6 +3516,56 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<TicketSearchResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/apps/{appId}/certificates</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> SetAppCertificateAsync(
+        Guid appId, AppCertificateInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/certificates";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/oauth-clients</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> SetAppOAuthClientAsync(
+        Guid appId, AppOAuthClientInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/oauth-clients";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/secrets</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> SetAppSecretAsync(
+        Guid appId, AppSecretInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/blueprints/{blueprintId}/variables/{variableId}/environments/{environmentId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> SetBlueprintVariableValueAsync(
+        Guid blueprintId, Guid variableId, Guid environmentId, BlueprintVariableValueInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/variables/{Uri.EscapeDataString(variableId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/clusters/{clusterId}/components/{componentId}/values</c></summary>
+    public async Task<ApiResponse<ComponentValuesChangeResponse>> SetComponentValuesAsync(
+        Guid clusterId, Guid componentId, ComponentValuesInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/values";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<ComponentValuesChangeResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/cost-rates/{clusterId}</c></summary>
     public async Task<ApiResponse<ClusterRateResponse>> SetCostRateAsync(
         Guid clusterId, CostRateInput body, CancellationToken ct = default)
@@ -2129,6 +3576,46 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<ClusterRateResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/chart</c></summary>
+    public async Task<ApiResponse<HelmSourceChangeResponse>> SetDeploymentChartAsync(
+        Guid deploymentId, ChartInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/chart";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<HelmSourceChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/git</c></summary>
+    public async Task<ApiResponse<GitSourceChangeResponse>> SetDeploymentGitSourceAsync(
+        Guid deploymentId, GitSourceInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/git";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<GitSourceChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/helm-values</c></summary>
+    public async Task<ApiResponse<HelmSourceChangeResponse>> SetDeploymentHelmValuesAsync(
+        Guid deploymentId, HelmValuesInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/helm-values";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<HelmSourceChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/manifests/{manifestId}</c></summary>
+    public async Task<ApiResponse<ManifestChangeResponse>> SetDeploymentManifestAsync(
+        Guid deploymentId, Guid manifestId, ManifestInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/manifests/{Uri.EscapeDataString(manifestId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<ManifestChangeResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse<OkResponse>> SetTicketReminderAsync(
         int number, TicketReminderInput body, CancellationToken ct = default)
@@ -2137,6 +3624,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<OkResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/blueprints/{blueprintId}/rollouts</c></summary>
+    public async Task<ApiResponse<BlueprintRolloutResponse>> StartBlueprintRolloutAsync(
+        Guid blueprintId, BlueprintRolloutInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/rollouts";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<BlueprintRolloutResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/clusters/{clusterId}/virtual-machines/{ns}/{name}/start</c></summary>
@@ -2180,6 +3677,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<DeploymentSyncResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall</c></summary>
+    public async Task<ApiResponse<ComponentRunResponse>> UninstallComponentAsync(
+        Guid clusterId, Guid componentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/components/{Uri.EscapeDataString(componentId.ToString())}/uninstall";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/links/{linkId}</c></summary>
     public async Task<ApiResponse> UnlinkTicketAsync(
         int number, Guid linkId, CancellationToken ct = default)
@@ -2198,5 +3705,35 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<VirtualMachineActionResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/blueprints/{blueprintId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> UpdateBlueprintAsync(
+        Guid blueprintId, BlueprintInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/blueprints/{blueprintId}/steps/{stepId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> UpdateBlueprintStepAsync(
+        Guid blueprintId, Guid stepId, BlueprintStepChangeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/steps/{Uri.EscapeDataString(stepId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/blueprints/{blueprintId}/variables/{variableId}</c></summary>
+    public async Task<ApiResponse<BlueprintResponse>> UpdateBlueprintVariableAsync(
+        Guid blueprintId, Guid variableId, BlueprintVariableInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}/variables/{Uri.EscapeDataString(variableId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<BlueprintResponse>.From(result);
     }
 }

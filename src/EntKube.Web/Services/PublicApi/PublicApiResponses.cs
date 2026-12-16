@@ -751,6 +751,118 @@ public sealed record DeploymentResponse(
             IsManaged: deployment.IsManaged);
 }
 
+/// <summary>
+/// One deployment and everything it deploys from. The first fields are the list's; the rest are
+/// what the deployment page shows of its source.
+/// </summary>
+/// <param name="Helm">Its chart and values, for a HelmChart or GitHelm deployment; otherwise null.</param>
+/// <param name="Git">Where it is synced from, for a Git deployment; otherwise null.</param>
+/// <param name="Manifests">The YAML it applies, in apply order; empty for a chart.</param>
+public sealed record DeploymentDetailResponse(
+    Guid Id,
+    string Name,
+    string App,
+    string Type,
+    string Environment,
+    string Cluster,
+    string? Ns,
+    string SyncStatus,
+    string HealthStatus,
+    string? StatusMessage,
+    DateTime? LastSyncedAt,
+    bool IsManaged,
+    HelmSourceResponse? Helm,
+    GitSourceResponse? Git,
+    IEnumerable<ManifestResponse> Manifests)
+{
+    public static DeploymentDetailResponse From(EntKube.Contracts.Delivery.DeploymentSource source)
+    {
+        EntKube.Contracts.Delivery.DeploymentSummary d = source.Deployment;
+
+        return new(
+            Id: d.Id,
+            Name: d.Name,
+            App: d.AppName,
+            Type: d.Type.ToString(),
+            Environment: d.EnvironmentName,
+            Cluster: d.ClusterName,
+            Ns: d.Namespace,
+            SyncStatus: d.SyncStatus.ToString(),
+            HealthStatus: d.HealthStatus.ToString(),
+            StatusMessage: d.StatusMessage,
+            LastSyncedAt: d.LastSyncedAt,
+            IsManaged: d.IsManaged,
+            Helm: source.Helm is null ? null : HelmSourceResponse.From(source.Helm),
+            Git: source.Git is null ? null : GitSourceResponse.From(source.Git),
+            Manifests: [.. source.Manifests.Select(ManifestResponse.From)]);
+    }
+}
+
+/// <summary>Which chart a deployment releases, at which version, with which values.</summary>
+public sealed record HelmSourceResponse(string? RepoUrl, string? ChartName, string? ChartVersion, string? Values)
+{
+    public static HelmSourceResponse From(EntKube.Contracts.Delivery.HelmSource helm) =>
+        new(helm.RepoUrl, helm.ChartName, helm.ChartVersion, helm.Values);
+}
+
+/// <summary>Where a deployment is synced from, and the last commit it took.</summary>
+public sealed record GitSourceResponse(
+    string? Url, string? Path, string? Revision, bool AutoSync, string? LastSyncedCommit, DateTime? LastSyncedAt)
+{
+    public static GitSourceResponse From(EntKube.Contracts.Delivery.GitSource git) =>
+        new(git.Url, git.Path, git.Revision, git.AutoSync, git.LastSyncedCommit, git.LastSyncedAt);
+}
+
+/// <summary>One manifest, as it will be applied.</summary>
+public sealed record ManifestResponse(Guid Id, string Kind, string Name, int SortOrder, string Yaml)
+{
+    public static ManifestResponse From(EntKube.Contracts.Delivery.ManifestSource manifest) =>
+        new(manifest.Id, manifest.Kind, manifest.Name, manifest.SortOrder, manifest.Yaml);
+}
+
+/// <summary>One Kubernetes resource of a deployment, as the cluster watcher last saw it.</summary>
+/// <param name="ParentId">The resource this one hangs under, or null at the top of the tree.</param>
+public sealed record DeploymentResourceResponse(
+    Guid Id,
+    string Group,
+    string Version,
+    string Kind,
+    string Name,
+    string? Ns,
+    string SyncStatus,
+    string HealthStatus,
+    string? StatusMessage,
+    Guid? ParentId)
+{
+    public static DeploymentResourceResponse From(EntKube.Contracts.Delivery.DeploymentResourceSummary r) =>
+        new(r.Id, r.Group, r.Version, r.Kind, r.Name, r.Namespace,
+            r.SyncStatus.ToString(), r.HealthStatus.ToString(), r.StatusMessage, r.ParentId);
+}
+
+/// <summary>A deployment's chart before and after a change — the before is what undoes it.</summary>
+public sealed record HelmSourceChangeResponse(HelmSourceResponse Previous, HelmSourceResponse Current)
+{
+    public static HelmSourceChangeResponse From(
+        EntKube.Contracts.Delivery.HelmSource previous, EntKube.Contracts.Delivery.HelmSource current) =>
+        new(HelmSourceResponse.From(previous), HelmSourceResponse.From(current));
+}
+
+/// <summary>A deployment's Git source before and after a change — the before is what undoes it.</summary>
+public sealed record GitSourceChangeResponse(GitSourceResponse Previous, GitSourceResponse Current)
+{
+    public static GitSourceChangeResponse From(
+        EntKube.Contracts.Delivery.GitSource previous, EntKube.Contracts.Delivery.GitSource current) =>
+        new(GitSourceResponse.From(previous), GitSourceResponse.From(current));
+}
+
+/// <summary>A manifest before and after a change — the before is what undoes it.</summary>
+public sealed record ManifestChangeResponse(ManifestResponse Previous, ManifestResponse Current)
+{
+    public static ManifestChangeResponse From(
+        EntKube.Contracts.Delivery.ManifestSource previous, EntKube.Contracts.Delivery.ManifestSource current) =>
+        new(ManifestResponse.From(previous), ManifestResponse.From(current));
+}
+
 /// <summary>One submission from the in-app feedback widget.</summary>
 /// <param name="Id">The item's id.</param>
 /// <param name="Kind">Bug, Idea, Question or Praise.</param>
@@ -1888,6 +2000,295 @@ public sealed record TicketTagsResponse(int Number, IEnumerable<string> Tags);
 /// <param name="ResponseWasLate">That response, or an earlier one, missed its deadline. A merge never erases that.</param>
 public sealed record TicketMergeResponse(int Duplicate, int Original, bool RecordedAsResponse, bool ResponseWasLate);
 
+// ── Cluster blueprints ──
+
+/// <summary>A blueprint as it appears in a list.</summary>
+/// <param name="ProvisionsItsCluster">It creates its own cloud cluster first; those are run from the Blueprints page.</param>
+public sealed record BlueprintSummaryResponse(
+    Guid Id, string Name, string? Description, bool ProvisionsItsCluster, DateTime CreatedAt)
+{
+    public static BlueprintSummaryResponse From(EntKube.Contracts.Fleet.BlueprintSummary b) =>
+        new(b.Id, b.Name, b.Description, b.ProvisionsItsCluster, b.CreatedAt);
+}
+
+/// <summary>A blueprint: its steps in the order they run, and its variables.</summary>
+public sealed record BlueprintResponse(
+    Guid Id, string Name, string? Description, bool ProvisionsItsCluster, DateTime CreatedAt,
+    IEnumerable<BlueprintStepResponse> Steps, IEnumerable<BlueprintVariableResponse> Variables)
+{
+    public static BlueprintResponse From(EntKube.Contracts.Fleet.BlueprintView b) =>
+        new(b.Id, b.Name, b.Description, b.ProvisionsItsCluster, b.CreatedAt,
+            [.. b.Steps.Select(BlueprintStepResponse.From)], [.. b.Variables.Select(BlueprintVariableResponse.From)]);
+}
+
+/// <summary>One step of a blueprint.</summary>
+/// <param name="Type">Component, Service or ProvisionCluster.</param>
+/// <param name="Parameters">The step's parameters, without the withheld ones.</param>
+/// <param name="WithheldParameters">Passwords and vaulted fields the step holds but does not show. A change that leaves them out keeps them.</param>
+public sealed record BlueprintStepResponse(
+    Guid Id, int Order, string Type, string Key, string Name, string? Namespace,
+    IDictionary<string, string> Parameters, IEnumerable<string> WithheldParameters)
+{
+    public static BlueprintStepResponse From(EntKube.Contracts.Fleet.BlueprintStepView s) =>
+        new(s.Id, s.Order, s.Type, s.Key, s.Name, s.Namespace,
+            new Dictionary<string, string>(s.Parameters), [.. s.WithheldParameters]);
+}
+
+/// <summary>A <c>${name}</c> a step can use, with its default and its value in each environment that has one.</summary>
+public sealed record BlueprintVariableResponse(
+    Guid Id, string Name, string? Description, string? DefaultValue, IEnumerable<BlueprintVariableValueResponse> Values)
+{
+    public static BlueprintVariableResponse From(EntKube.Contracts.Fleet.BlueprintVariableView v) =>
+        new(v.Id, v.Name, v.Description, v.DefaultValue,
+            [.. v.Values.Select(x => new BlueprintVariableValueResponse(x.EnvironmentId, x.Value))]);
+}
+
+public sealed record BlueprintVariableValueResponse(Guid EnvironmentId, string Value);
+
+/// <summary>A blueprint captured from a cluster, and what the capture left out.</summary>
+/// <param name="Skipped">What could not be captured and was left to the catalog's defaults or out, in words.</param>
+public sealed record BlueprintCaptureResponse(
+    BlueprintResponse Blueprint, int ComponentSteps, int ServiceSteps, int VariablesCreated, IEnumerable<string> Skipped)
+{
+    public static BlueprintCaptureResponse From(EntKube.Contracts.Fleet.BlueprintCapture c) =>
+        new(BlueprintResponse.From(c.Blueprint!), c.ComponentSteps, c.ServiceSteps, c.VariablesCreated, [.. c.Skipped]);
+}
+
+/// <summary>A blueprint's variables as they would resolve on one cluster.</summary>
+/// <param name="UnresolvedReferences">Variables a step uses that have neither a value for the cluster's environment nor a default.</param>
+public sealed record BlueprintPreviewResponse(
+    IEnumerable<BlueprintPreviewVariableResponse> Variables, IEnumerable<string> UnresolvedReferences)
+{
+    public static BlueprintPreviewResponse From(EntKube.Contracts.Fleet.BlueprintPreview p) =>
+        new([.. p.Variables.Select(v => new BlueprintPreviewVariableResponse(v.Name, v.Value, v.Resolved))], [.. p.UnresolvedReferences]);
+}
+
+public sealed record BlueprintPreviewVariableResponse(string Name, string? Value, bool Resolved);
+
+/// <summary>A blueprint run on a cluster: a bootstrap, or one cluster's part of a rollout.</summary>
+/// <param name="Status">Queued, Running, Succeeded, Failed or Cancelled.</param>
+/// <param name="Mode">Bootstrap, or Update for a rollout's run.</param>
+/// <param name="Steps">Empty in a list; each step's status, output and error when one run is read.</param>
+public sealed record BootstrapRunResponse(
+    Guid Id, Guid ClusterId, Guid BlueprintId, string BlueprintName, string Status, string Mode, string? TriggeredBy,
+    DateTime CreatedAt, DateTime? StartedAt, DateTime? FinishedAt, IEnumerable<BootstrapStepRunResponse> Steps)
+{
+    public static BootstrapRunResponse From(EntKube.Contracts.Fleet.BootstrapRunView r) =>
+        new(r.Id, r.ClusterId, r.BlueprintId, r.BlueprintName, r.Status, r.Mode, r.TriggeredBy,
+            r.CreatedAt, r.StartedAt, r.FinishedAt,
+            [.. r.Steps.Select(s => new BootstrapStepRunResponse(
+                s.Order, s.Type, s.Key, s.Name, s.Namespace, s.Status, s.Output, s.Error, s.StartedAt, s.FinishedAt))]);
+}
+
+/// <summary>One step of a run. Its resolved parameters are not shown: they hold the recipe's passwords.</summary>
+/// <param name="Status">Pending, Running, Succeeded, Failed or Skipped.</param>
+public sealed record BootstrapStepRunResponse(
+    int Order, string Type, string Key, string Name, string? Namespace, string Status,
+    string? Output, string? Error, DateTime? StartedAt, DateTime? FinishedAt);
+
+/// <summary>A changed blueprint pushed to the clusters built from it, one cluster at a time.</summary>
+/// <param name="Status">InProgress, Completed, Failed or Cancelled.</param>
+/// <param name="AutoAdvance">The next cluster starts by itself when one succeeds; otherwise it is promoted.</param>
+public sealed record BlueprintRolloutResponse(
+    Guid Id, Guid BlueprintId, string Status, bool AutoAdvance, string? TriggeredBy,
+    DateTime CreatedAt, DateTime? FinishedAt, IEnumerable<BlueprintRolloutTargetResponse> Targets)
+{
+    public static BlueprintRolloutResponse From(EntKube.Contracts.Fleet.BlueprintRolloutView r) =>
+        new(r.Id, r.BlueprintId, r.Status, r.AutoAdvance, r.TriggeredBy, r.CreatedAt, r.FinishedAt,
+            [.. r.Targets.Select(t => new BlueprintRolloutTargetResponse(
+                t.ClusterId, t.ClusterName, t.Order, t.Status, t.RunId, t.StartedAt, t.FinishedAt))]);
+}
+
+/// <param name="Status">Pending, Running, Succeeded, Failed or Skipped.</param>
+/// <param name="RunId">This cluster's run, once it has started.</param>
+public sealed record BlueprintRolloutTargetResponse(
+    Guid ClusterId, string ClusterName, int Order, string Status, Guid? RunId, DateTime? StartedAt, DateTime? FinishedAt);
+
+/// <summary>
+/// A component the catalog offers, and whether the API can add it.
+///
+/// <para><see cref="AddableByApi"/> is false for the components the cluster page's form sets up after
+/// adding them — vaulted passwords, a database, a bucket, rendered manifests — and
+/// <see cref="AddOnlyOnTheClusterPageBecause"/> says which part needs the form. Once added there, any
+/// of them can be configured and applied through the API.</para>
+/// </summary>
+/// <param name="RequiresOneOf">Groups of components of which at least one must be on the cluster.</param>
+public sealed record CatalogEntryResponse(
+    string Key,
+    string DisplayName,
+    string Description,
+    string Category,
+    string ComponentType,
+    string? ChartName,
+    string? ChartVersion,
+    string DefaultNamespace,
+    IReadOnlyList<string> Dependencies,
+    IReadOnlyList<IReadOnlyList<string>> RequiresOneOf,
+    bool AddableByApi,
+    string? AddOnlyOnTheClusterPageBecause)
+{
+    public static CatalogEntryResponse From(CatalogEntry entry)
+    {
+        string? pageOnly = entry.WhyOnlyThePageCanAdd();
+
+        return new(
+            Key: entry.Key,
+            DisplayName: entry.DisplayName,
+            Description: entry.Description,
+            Category: entry.Category,
+            ComponentType: entry.ComponentType,
+            ChartName: entry.HelmChartName,
+            ChartVersion: entry.HelmChartVersion,
+            DefaultNamespace: entry.DefaultNamespace,
+            Dependencies: entry.Dependencies,
+            RequiresOneOf: [.. entry.RequiresOneOf.Select(r => (IReadOnlyList<string>)[.. r.Options])],
+            AddableByApi: pageOnly is null,
+            AddOnlyOnTheClusterPageBecause: pageOnly);
+    }
+}
+
+/// <summary>One field of a catalog entry's add form: where in the values it lands, and its default.</summary>
+/// <param name="YamlPath">
+/// The dot-separated path in the Helm values this field sets. A path with a colon (<c>cnpg:</c>,
+/// <c>subchart:</c>) is not in the values at all: the page acts on it, which is why such an entry is
+/// not addable through the API.
+/// </param>
+public sealed record CatalogFieldResponse(
+    string Key, string Label, string YamlPath, string Type, string? DefaultValue,
+    IReadOnlyList<string>? Options, string? HelpText);
+
+/// <summary>
+/// A catalog entry in full: what <see cref="CatalogEntryResponse"/> says, plus the values an install
+/// starts from and the form's fields — enough to write the values for <c>InstallComponent</c>.
+/// </summary>
+/// <param name="StartingValues">
+/// The Helm values an install without values gets: the catalog's YAML with every field's default
+/// merged in, which is what the page's form opens with.
+/// </param>
+public sealed record CatalogEntryDetailResponse(
+    string Key,
+    string DisplayName,
+    string Description,
+    string Category,
+    string ComponentType,
+    string? ChartName,
+    string? ChartVersion,
+    string DefaultNamespace,
+    IReadOnlyList<string> Dependencies,
+    IReadOnlyList<IReadOnlyList<string>> RequiresOneOf,
+    bool AddableByApi,
+    string? AddOnlyOnTheClusterPageBecause,
+    string StartingValues,
+    IReadOnlyList<CatalogFieldResponse> Fields)
+{
+    public static CatalogEntryDetailResponse From(CatalogEntry entry)
+    {
+        CatalogEntryResponse summary = CatalogEntryResponse.From(entry);
+
+        return new(
+            Key: summary.Key,
+            DisplayName: summary.DisplayName,
+            Description: summary.Description,
+            Category: summary.Category,
+            ComponentType: summary.ComponentType,
+            ChartName: summary.ChartName,
+            ChartVersion: summary.ChartVersion,
+            DefaultNamespace: summary.DefaultNamespace,
+            Dependencies: summary.Dependencies,
+            RequiresOneOf: summary.RequiresOneOf,
+            AddableByApi: summary.AddableByApi,
+            AddOnlyOnTheClusterPageBecause: summary.AddOnlyOnTheClusterPageBecause,
+            StartingValues: entry.StartingValues(),
+            Fields: [.. entry.FormFields.Select(f => new CatalogFieldResponse(
+                Key: f.Key,
+                Label: f.Label,
+                YamlPath: f.YamlPath,
+                Type: f.Type.ToString(),
+                DefaultValue: f.DefaultValue,
+                Options: f.Options,
+                HelpText: f.HelpText))]);
+    }
+}
+
+/// <summary>
+/// One component on a cluster, in full: what <see cref="ComponentResponse"/> lists, plus its Helm
+/// values, its last error, and the version the catalog currently offers.
+/// </summary>
+/// <param name="CatalogKey">The catalog entry it was added from, when it is one the catalog knows.</param>
+/// <param name="CatalogChartVersion">
+/// The chart version the catalog offers now. Different from <see cref="ChartVersion"/> means an upgrade
+/// is available; across a major version it is <c>ApplyBreakingComponentChange</c>'s to make.
+/// </param>
+/// <param name="Values">The Helm values the next apply deploys.</param>
+/// <param name="LastError">Why the last install, apply or uninstall failed, if it did.</param>
+public sealed record ComponentDetailResponse(
+    Guid Id,
+    string Name,
+    string? CatalogKey,
+    Guid ClusterId,
+    string Cluster,
+    string Type,
+    string Status,
+    string? Namespace,
+    string? ReleaseName,
+    string? ChartName,
+    string? ChartVersion,
+    string? CatalogChartVersion,
+    string? Values,
+    string? LastError,
+    DateTime? InstalledAt)
+{
+    /// <summary>Named arguments for the reason <see cref="ComponentResponse.From"/> gives.</summary>
+    public static ComponentDetailResponse From(EntKube.Contracts.Catalog.InstalledComponent component)
+    {
+        CatalogEntry? entry = ComponentCatalog.ResolveForComponent(component.Name, component.HelmChartName);
+
+        return new(
+            Id: component.Id,
+            Name: component.Name,
+            CatalogKey: entry?.Key,
+            ClusterId: component.ClusterId,
+            Cluster: component.ClusterName,
+            Type: component.ComponentType,
+            Status: component.Status.ToString(),
+            Namespace: component.Namespace,
+            ReleaseName: component.ReleaseName,
+            ChartName: component.HelmChartName,
+            ChartVersion: component.HelmChartVersion,
+            CatalogChartVersion: entry?.HelmChartVersion,
+            Values: component.HelmValues,
+            LastError: component.LastError,
+            InstalledAt: component.InstalledAt);
+    }
+}
+
+/// <summary>A component's chart version and Helm values at one moment.</summary>
+public sealed record ComponentValuesResponse(string? ChartVersion, string? Values)
+{
+    public static ComponentValuesResponse From(EntKube.Contracts.Catalog.ComponentValues values) =>
+        new(ChartVersion: values.ChartVersion, Values: values.HelmValues);
+}
+
+/// <summary>
+/// A change to a component's stored values: what it was and what it is now. Sending
+/// <see cref="Previous"/> back undoes it.
+/// </summary>
+public sealed record ComponentValuesChangeResponse(ComponentValuesResponse Previous, ComponentValuesResponse Current);
+
+/// <summary>
+/// A run against a cluster that succeeded — an install, an apply, an uninstall — with Helm's transcript.
+///
+/// <para>A run that ran and failed answers 422 instead, as a problem whose extensions carry the same
+/// <c>componentId</c> and <c>output</c>: a failed install has still registered the component, and the
+/// caller needs its id to retry.</para>
+/// </summary>
+/// <param name="ChartVersion">The chart version the component is pinned to afterwards.</param>
+public sealed record ComponentRunResponse(Guid? ComponentId, string? ChartVersion, string Output)
+{
+    public static ComponentRunResponse From(EntKube.Contracts.Catalog.ComponentRun run) =>
+        new(ComponentId: run.ComponentId, ChartVersion: run.ChartVersion, Output: run.Output);
+}
+
 // ── An app's vault ──
 
 /// <summary>
@@ -1925,7 +2326,7 @@ public sealed record AppSecretResponse(
                     c.SubjectAlternativeNames, c.SelfSigned, c.Expired, c.ExpiringSoon)
                 : null,
             view.OAuthClient is { } o
-                ? new AppSecretOAuthClientResponse(o.Provider, o.ClientId, o.Issuer, o.DirectoryTenantId, o.Scopes, o.ExpiresAt)
+                ? new AppSecretOAuthClientResponse(o.Provider, o.ClientId, o.Issuer, o.DirectoryId, o.Scopes, o.ExpiresAt)
                 : null);
 }
 
@@ -1943,12 +2344,12 @@ public sealed record AppSecretCertificateResponse(
     bool Expired,
     bool ExpiringSoon);
 
-/// <summary>What a stored OAuth client is. <c>directoryTenantId</c> is Entra's tenant, not EntKube's.</summary>
+/// <summary>What a stored OAuth client is. <c>directoryId</c> is Entra's tenant, not EntKube's.</summary>
 public sealed record AppSecretOAuthClientResponse(
     string Provider,
     string? ClientId,
     string? Issuer,
-    string? DirectoryTenantId,
+    string? DirectoryId,
     string? Scopes,
     DateTime? ExpiresAt);
 

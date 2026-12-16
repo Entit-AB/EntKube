@@ -157,7 +157,7 @@ public sealed partial class AppVaultOperationsApi(
             Provider = provider,
             ClientId = value.ClientId,
             ClientSecret = value.ClientSecret,
-            TenantId = value.DirectoryTenantId,
+            TenantId = value.DirectoryId,
             Issuer = value.Issuer,
             Region = value.Region,
             UserPoolId = value.UserPoolId,

@@ -48,12 +48,12 @@ public sealed record AppSecretCertificateView(
     bool ExpiringSoon);
 
 /// <summary>What a stored OAuth client is. Never its secret.</summary>
-/// <param name="DirectoryTenantId">Entra's tenant id, named so it is not read as EntKube's tenant.</param>
+/// <param name="DirectoryId">Entra's tenant id (its "Directory (tenant) ID"), never called a tenant so it is not read as EntKube's.</param>
 public sealed record AppSecretOAuthClientView(
     string Provider,
     string? ClientId,
     string? Issuer,
-    string? DirectoryTenantId,
+    string? DirectoryId,
     string? Scopes,
     DateTime? ExpiresAt);
 
@@ -115,7 +115,7 @@ public sealed record AppOAuthClientValue(
     string Provider,
     string? ClientId,
     string? ClientSecret,
-    string? DirectoryTenantId,
+    string? DirectoryId,
     string? Issuer,
     string? Region,
     string? UserPoolId,
