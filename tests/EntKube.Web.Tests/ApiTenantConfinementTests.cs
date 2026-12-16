@@ -71,6 +71,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     private const string VmActionReach =
         "The cluster is resolved through FleetApi.Scoped (tenant ANDed with id) before the action, and the VM service asks the seam with the same tenant, which refuses a cluster that is not the tenant's.";
 
+    /// <summary>The three deployment source edits share one loader, so they share one reason.</summary>
+    private const string DeploymentSourceEditReach =
+        "DeliveryApi loads the deployment to change with its id ANDed with App.Customer.TenantId == tenant, and answers NotFound otherwise; DeploymentSourceApiTests checks a stranger's row is unchanged.";
+
     private static readonly Dictionary<string, (TenantReach Reach, string Why)> Reaches =
         new(StringComparer.Ordinal)
         {
@@ -113,6 +117,26 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                  "The deployment is resolved through the tenant-scoped delivery query before the "
                  + "restart, and the workload name is passed as an SDK argument rather than "
                  + "interpolated into a command."),
+            ["GET /api/v1/deployments/{deploymentId}"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "DeliveryApi.GetDeploymentSourceAsync reads the deployment through ScopedDeployments "
+                 + "(App.Customer.TenantId == tenant) and its manifests through the same path, so a "
+                 + "stranger's deployment is a 404 — DeploymentSourceApiTests probes it."),
+            ["GET /api/v1/deployments/{deploymentId}/resources"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The deployment is checked through ScopedDeployments first (a 404, not an empty list), "
+                 + "and the resources carry their own Deployment.App.Customer.TenantId predicate."),
+            ["PUT /api/v1/deployments/{deploymentId}/chart"] =
+                (TenantReach.ConfinedToTheTokenTenant, DeploymentSourceEditReach),
+            ["PUT /api/v1/deployments/{deploymentId}/helm-values"] =
+                (TenantReach.ConfinedToTheTokenTenant, DeploymentSourceEditReach),
+            ["PUT /api/v1/deployments/{deploymentId}/git"] =
+                (TenantReach.ConfinedToTheTokenTenant, DeploymentSourceEditReach),
+            ["PUT /api/v1/deployments/{deploymentId}/manifests/{manifestId}"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The manifest is loaded with its id AND the path's deployment id AND "
+                 + "Deployment.App.Customer.TenantId in one predicate, so neither a stranger's manifest "
+                 + "nor one of the tenant's own under another deployment is reached."),
             ["POST /api/v1/apps/{appId}/secrets/sync"] =
                 (TenantReach.ConfinedToTheTokenTenant, "The app is resolved tenant-first before any secret is read or pushed."),
 
@@ -273,8 +297,11 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>36 → 47 with the ten ticket routes: one read each for the tenant, and one in the
     /// shared <c>Actor(ctx)</c> helper that names the token on the ticket's history. The helper
     /// reads only the token's name, never a tenant.</para>
+    ///
+    /// <para>48 → 54 with the six deployment-source routes (read, resources, chart, values, Git,
+    /// manifest): one tenant read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 48;
+    private const int ApiV1PrincipalReads = 54;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -343,7 +370,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(46, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(52, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

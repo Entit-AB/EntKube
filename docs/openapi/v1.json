@@ -853,8 +853,8 @@
         "tags": [
           "EntKube.Web"
         ],
-        "summary": "Apply a deployment's manifests to its cluster.",
-        "description": "THIS CHANGES A LIVE CLUSTER: it overwrites any out-of-band edits to the deployment's resources. Check `ListDrift` first if you are unsure whether someone changed them deliberately.\n\nRequires the `apps:write` scope.",
+        "summary": "Apply a deployment to its cluster: its manifests, or for a Helm chart a `helm upgrade --install`.",
+        "description": "THIS CHANGES A LIVE CLUSTER: it overwrites any out-of-band edits to the deployment's resources. Check `ListDrift` first if you are unsure whether someone changed them deliberately. This is how a change made with `SetDeploymentChart`, `SetDeploymentHelmValues` or `SetDeploymentManifest` reaches the cluster. An app-of-apps deployment applies nothing itself: sync its child deployments.\n\nRequires the `apps:write` scope.",
         "operationId": "SyncDeployment",
         "parameters": [
           {
@@ -991,6 +991,498 @@
           },
           "422": {
             "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show how one deployment is configured: its chart and Helm values, its Git source, its manifests.",
+        "description": "Read this before changing a deployment, and to see what `SyncDeployment` would apply. Helm values and manifests are returned as stored; they should hold no secrets (those belong in the vault) but may.\n\nRequires the `apps:read` scope.",
+        "operationId": "GetDeployment",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/resources": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the Kubernetes resources a deployment runs, with each one's health and sync status.",
+        "description": "As the cluster watcher last saw them; parentId traces a pod to its workload. Use this to find which part of a Degraded deployment is unhealthy.\n\nRequires the `apps:read` scope.",
+        "operationId": "ListDeploymentResources",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeploymentResourceResponse"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/chart": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Point a Helm chart deployment at another chart version.",
+        "description": "Only for a HelmChart deployment. Omit repoUrl or chartName to keep them. Takes effect at the next `SyncDeployment`; the response carries the previous chart, so the change can be undone with the same call.\n\nRequires the `apps:write` scope.",
+        "operationId": "SetDeploymentChart",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChartInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelmSourceChangeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/helm-values": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Replace a Helm chart deployment's values.",
+        "description": "Only for a HelmChart deployment; a GitHelm chart's values live in its repository. Send the whole values YAML: it replaces what is stored. Takes effect at the next `SyncDeployment`; the response carries the previous values.\n\nRequires the `apps:write` scope.",
+        "operationId": "SetDeploymentHelmValues",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelmValuesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelmSourceChangeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/git": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Change where a Git-backed deployment is synced from: repository, path, revision or auto-sync.",
+        "description": "Only for a GitYaml, GitHelm or GitAppOfApps deployment. Omit a field to keep it. With auto-sync on, the Git sync loop fetches and applies the new source within minutes, so this can change a live cluster without a `SyncDeployment`. The response carries the previous source.\n\nRequires the `apps:write` scope.",
+        "operationId": "SetDeploymentGitSource",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitSourceInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitSourceChangeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/manifests/{manifestId}": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Replace the YAML of one manifest in a Yaml or Manual deployment.",
+        "description": "Find the manifest's id with `GetDeployment`. A Git deployment's manifests live in its repository. Takes effect at the next `SyncDeployment`; the response carries the previous YAML.\n\nRequires the `apps:write` scope.",
+        "operationId": "SetDeploymentManifest",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "manifestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManifestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManifestChangeResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3729,6 +4221,34 @@
           }
         }
       },
+      "ChartInput": {
+        "required": [
+          "repoUrl",
+          "chartName",
+          "version"
+        ],
+        "type": "object",
+        "properties": {
+          "repoUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "ClusterRateResponse": {
         "required": [
           "clusterId",
@@ -4944,6 +5464,159 @@
           }
         }
       },
+      "DeploymentDetailResponse": {
+        "required": [
+          "id",
+          "name",
+          "app",
+          "type",
+          "environment",
+          "cluster",
+          "ns",
+          "syncStatus",
+          "healthStatus",
+          "statusMessage",
+          "lastSyncedAt",
+          "isManaged",
+          "helm",
+          "git",
+          "manifests"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "cluster": {
+            "type": "string"
+          },
+          "ns": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "syncStatus": {
+            "type": "string"
+          },
+          "healthStatus": {
+            "type": "string"
+          },
+          "statusMessage": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "isManaged": {
+            "type": "boolean"
+          },
+          "helm": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HelmSourceResponse"
+              }
+            ]
+          },
+          "git": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GitSourceResponse"
+              }
+            ]
+          },
+          "manifests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManifestResponse"
+            }
+          }
+        }
+      },
+      "DeploymentResourceResponse": {
+        "required": [
+          "id",
+          "group",
+          "version",
+          "kind",
+          "name",
+          "ns",
+          "syncStatus",
+          "healthStatus",
+          "statusMessage",
+          "parentId"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "group": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ns": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "syncStatus": {
+            "type": "string"
+          },
+          "healthStatus": {
+            "type": "string"
+          },
+          "statusMessage": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "parentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "DeploymentResponse": {
         "required": [
           "id",
@@ -5508,6 +6181,167 @@
           }
         }
       },
+      "GitSourceChangeResponse": {
+        "required": [
+          "previous",
+          "current"
+        ],
+        "type": "object",
+        "properties": {
+          "previous": {
+            "$ref": "#/components/schemas/GitSourceResponse"
+          },
+          "current": {
+            "$ref": "#/components/schemas/GitSourceResponse"
+          }
+        }
+      },
+      "GitSourceInput": {
+        "required": [
+          "url",
+          "path",
+          "revision",
+          "autoSync"
+        ],
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "revision": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "autoSync": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "GitSourceResponse": {
+        "required": [
+          "url",
+          "path",
+          "revision",
+          "autoSync",
+          "lastSyncedCommit",
+          "lastSyncedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "revision": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "autoSync": {
+            "type": "boolean"
+          },
+          "lastSyncedCommit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "HelmSourceChangeResponse": {
+        "required": [
+          "previous",
+          "current"
+        ],
+        "type": "object",
+        "properties": {
+          "previous": {
+            "$ref": "#/components/schemas/HelmSourceResponse"
+          },
+          "current": {
+            "$ref": "#/components/schemas/HelmSourceResponse"
+          }
+        }
+      },
+      "HelmSourceResponse": {
+        "required": [
+          "repoUrl",
+          "chartName",
+          "chartVersion",
+          "values"
+        ],
+        "type": "object",
+        "properties": {
+          "repoUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "chartVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "values": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "HelmValuesInput": {
+        "required": [
+          "values"
+        ],
+        "type": "object",
+        "properties": {
+          "values": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "IncidentResponse": {
         "required": [
           "id",
@@ -5601,6 +6435,68 @@
           },
           "partial": {
             "type": "boolean"
+          }
+        }
+      },
+      "ManifestChangeResponse": {
+        "required": [
+          "previous",
+          "current"
+        ],
+        "type": "object",
+        "properties": {
+          "previous": {
+            "$ref": "#/components/schemas/ManifestResponse"
+          },
+          "current": {
+            "$ref": "#/components/schemas/ManifestResponse"
+          }
+        }
+      },
+      "ManifestInput": {
+        "required": [
+          "yaml"
+        ],
+        "type": "object",
+        "properties": {
+          "yaml": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ManifestResponse": {
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "sortOrder",
+          "yaml"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "yaml": {
+            "type": "string"
           }
         }
       },

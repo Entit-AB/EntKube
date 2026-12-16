@@ -109,6 +109,19 @@ entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
 - **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
   command.
 
+Rolling out a new chart version, for example, is three calls — look, change, apply:
+
+```bash
+entkube api GetDeployment --deployment-id 7a4... --json | jq .helm
+entkube api SetDeploymentChart --deployment-id 7a4... --body '{"version":"1.3.0"}'
+entkube api SyncDeployment --deployment-id 7a4...
+```
+
+A change to a deployment's chart, Helm values, Git source or manifests is stored, not
+applied: nothing reaches the cluster until `SyncDeployment` (or, for a Git deployment
+with auto-sync, the Git sync loop). Each answers with the value it replaced, so the
+same call with `previous` undoes it.
+
 `list` and `--help` work without a URL or token; they then describe the operations
 this binary was built with. SCIM is not reachable here: it is a directory connector's
 surface, with a scope of its own.

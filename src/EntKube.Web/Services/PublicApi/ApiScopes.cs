@@ -236,13 +236,24 @@ public static class ApiScopes
         [AppsRead] = new("Read", [
             new("apps and the customer each one belongs to", ["GET /apps"]),
             new("deployments and their status", ["GET /deployments"]),
+            // ⚠️ Spelled out because it is more than status: a deployment's Helm values and
+            // manifests are its configuration, and can hold whatever its authors put in them.
+            new("each deployment's chart, Helm values, Git source and manifests", ["GET /deployments/{}"]),
+            new("the Kubernetes resources each deployment runs and their health", ["GET /deployments/{}/resources"]),
         ]),
 
         // ⚠️ The secret delivery is spelled out as its own resource, not folded into
         // "deployments", because it is a different privilege: the route pushes vaulted secret
         // material into a live cluster. An operator minting a token so CI could restart a pod was
         // granting that too, and the sentence did not say so.
-        [AppsWrite] = new("Trigger", [
+        // ⚠️ "Change" leads, not "Trigger": this scope now also rewrites what a deployment
+        // deploys — its chart version, values, Git source and manifests — and an operator minting a
+        // token for CI to press Sync must be told that, as they were not told about secret delivery.
+        [AppsWrite] = new("Change and trigger", [
+            new("a deployment's chart version, Helm values, Git source and manifests", [
+                "PUT /deployments/{}/chart", "PUT /deployments/{}/helm-values",
+                "PUT /deployments/{}/git", "PUT /deployments/{}/manifests/{}",
+            ]),
             new("a deployment sync or a restart",
                 ["POST /deployments/{}/sync", "POST /deployments/{}/restart"]),
             new("delivery of an app's vaulted secrets into its cluster",
