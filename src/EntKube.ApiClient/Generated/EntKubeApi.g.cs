@@ -92,115 +92,17 @@ public sealed record AppSecretSyncResponse
     public string? FatalError { get; init; }
 }
 
-/// <summary>The <c>CatalogEntryDetailResponse</c> schema, as the document defines it.</summary>
-public sealed record CatalogEntryDetailResponse
+/// <summary>The <c>ChartInput</c> schema, as the document defines it.</summary>
+public sealed record ChartInput
 {
-    [JsonPropertyName("key")]
-    public string? Key { get; init; }
-
-    [JsonPropertyName("displayName")]
-    public string? DisplayName { get; init; }
-
-    [JsonPropertyName("description")]
-    public string? Description { get; init; }
-
-    [JsonPropertyName("category")]
-    public string? Category { get; init; }
-
-    [JsonPropertyName("componentType")]
-    public string? ComponentType { get; init; }
+    [JsonPropertyName("repoUrl")]
+    public string? RepoUrl { get; init; }
 
     [JsonPropertyName("chartName")]
     public string? ChartName { get; init; }
 
-    [JsonPropertyName("chartVersion")]
-    public string? ChartVersion { get; init; }
-
-    [JsonPropertyName("defaultNamespace")]
-    public string? DefaultNamespace { get; init; }
-
-    [JsonPropertyName("dependencies")]
-    public IReadOnlyList<string?>? Dependencies { get; init; }
-
-    [JsonPropertyName("requiresOneOf")]
-    public IReadOnlyList<IReadOnlyList<string?>?>? RequiresOneOf { get; init; }
-
-    [JsonPropertyName("addableByApi")]
-    public bool AddableByApi { get; init; }
-
-    [JsonPropertyName("addOnlyOnTheClusterPageBecause")]
-    public string? AddOnlyOnTheClusterPageBecause { get; init; }
-
-    [JsonPropertyName("startingValues")]
-    public string? StartingValues { get; init; }
-
-    [JsonPropertyName("fields")]
-    public IReadOnlyList<CatalogFieldResponse?>? Fields { get; init; }
-}
-
-/// <summary>The <c>CatalogEntryResponse</c> schema, as the document defines it.</summary>
-public sealed record CatalogEntryResponse
-{
-    [JsonPropertyName("key")]
-    public string? Key { get; init; }
-
-    [JsonPropertyName("displayName")]
-    public string? DisplayName { get; init; }
-
-    [JsonPropertyName("description")]
-    public string? Description { get; init; }
-
-    [JsonPropertyName("category")]
-    public string? Category { get; init; }
-
-    [JsonPropertyName("componentType")]
-    public string? ComponentType { get; init; }
-
-    [JsonPropertyName("chartName")]
-    public string? ChartName { get; init; }
-
-    [JsonPropertyName("chartVersion")]
-    public string? ChartVersion { get; init; }
-
-    [JsonPropertyName("defaultNamespace")]
-    public string? DefaultNamespace { get; init; }
-
-    [JsonPropertyName("dependencies")]
-    public IReadOnlyList<string?>? Dependencies { get; init; }
-
-    [JsonPropertyName("requiresOneOf")]
-    public IReadOnlyList<IReadOnlyList<string?>?>? RequiresOneOf { get; init; }
-
-    [JsonPropertyName("addableByApi")]
-    public bool AddableByApi { get; init; }
-
-    [JsonPropertyName("addOnlyOnTheClusterPageBecause")]
-    public string? AddOnlyOnTheClusterPageBecause { get; init; }
-}
-
-/// <summary>The <c>CatalogFieldResponse</c> schema, as the document defines it.</summary>
-public sealed record CatalogFieldResponse
-{
-    [JsonPropertyName("key")]
-    public string? Key { get; init; }
-
-    [JsonPropertyName("label")]
-    public string? Label { get; init; }
-
-    [JsonPropertyName("yamlPath")]
-    public string? YamlPath { get; init; }
-
-    [JsonPropertyName("type")]
-    public string? Type { get; init; }
-
-    [JsonPropertyName("defaultValue")]
-    public string? DefaultValue { get; init; }
-
-    [JsonPropertyName("options")]
-    public IReadOnlyList<string?>? Options { get; init; }
-
-    [JsonPropertyName("helpText")]
-    public string? HelpText { get; init; }
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
 }
 
 /// <summary>The <c>ClusterRateResponse</c> schema, as the document defines it.</summary>
@@ -860,6 +762,89 @@ public sealed record CostRunRateResponse
     public IReadOnlyList<CostNamespaceResponse?>? Namespaces { get; init; }
 }
 
+/// <summary>The <c>DeploymentDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record DeploymentDetailResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("app")]
+    public string? App { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("environment")]
+    public string? Environment { get; init; }
+
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("ns")]
+    public string? Ns { get; init; }
+
+    [JsonPropertyName("syncStatus")]
+    public string? SyncStatus { get; init; }
+
+    [JsonPropertyName("healthStatus")]
+    public string? HealthStatus { get; init; }
+
+    [JsonPropertyName("statusMessage")]
+    public string? StatusMessage { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("isManaged")]
+    public bool IsManaged { get; init; }
+
+    [JsonPropertyName("helm")]
+    public object? Helm { get; init; }
+
+    [JsonPropertyName("git")]
+    public object? Git { get; init; }
+
+    [JsonPropertyName("manifests")]
+    public IReadOnlyList<ManifestResponse?>? Manifests { get; init; }
+}
+
+/// <summary>The <c>DeploymentResourceResponse</c> schema, as the document defines it.</summary>
+public sealed record DeploymentResourceResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("group")]
+    public string? Group { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("ns")]
+    public string? Ns { get; init; }
+
+    [JsonPropertyName("syncStatus")]
+    public string? SyncStatus { get; init; }
+
+    [JsonPropertyName("healthStatus")]
+    public string? HealthStatus { get; init; }
+
+    [JsonPropertyName("statusMessage")]
+    public string? StatusMessage { get; init; }
+
+    [JsonPropertyName("parentId")]
+    public Guid? ParentId { get; init; }
+}
+
 /// <summary>The <c>DeploymentResponse</c> schema, as the document defines it.</summary>
 public sealed record DeploymentResponse
 {
@@ -1149,6 +1134,87 @@ public sealed record FeedbackResponse
     public DateTime CreatedAt { get; init; }
 }
 
+/// <summary>The <c>GitSourceChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record GitSourceChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public GitSourceResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public GitSourceResponse? Current { get; init; }
+}
+
+/// <summary>The <c>GitSourceInput</c> schema, as the document defines it.</summary>
+public sealed record GitSourceInput
+{
+    [JsonPropertyName("url")]
+    public string? Url { get; init; }
+
+    [JsonPropertyName("path")]
+    public string? Path { get; init; }
+
+    [JsonPropertyName("revision")]
+    public string? Revision { get; init; }
+
+    [JsonPropertyName("autoSync")]
+    public bool? AutoSync { get; init; }
+}
+
+/// <summary>The <c>GitSourceResponse</c> schema, as the document defines it.</summary>
+public sealed record GitSourceResponse
+{
+    [JsonPropertyName("url")]
+    public string? Url { get; init; }
+
+    [JsonPropertyName("path")]
+    public string? Path { get; init; }
+
+    [JsonPropertyName("revision")]
+    public string? Revision { get; init; }
+
+    [JsonPropertyName("autoSync")]
+    public bool AutoSync { get; init; }
+
+    [JsonPropertyName("lastSyncedCommit")]
+    public string? LastSyncedCommit { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+}
+
+/// <summary>The <c>HelmSourceChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record HelmSourceChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public HelmSourceResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public HelmSourceResponse? Current { get; init; }
+}
+
+/// <summary>The <c>HelmSourceResponse</c> schema, as the document defines it.</summary>
+public sealed record HelmSourceResponse
+{
+    [JsonPropertyName("repoUrl")]
+    public string? RepoUrl { get; init; }
+
+    [JsonPropertyName("chartName")]
+    public string? ChartName { get; init; }
+
+    [JsonPropertyName("chartVersion")]
+    public string? ChartVersion { get; init; }
+
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+}
+
+/// <summary>The <c>HelmValuesInput</c> schema, as the document defines it.</summary>
+public sealed record HelmValuesInput
+{
+    [JsonPropertyName("values")]
+    public string? Values { get; init; }
+}
+
 /// <summary>The <c>IncidentResponse</c> schema, as the document defines it.</summary>
 public sealed record IncidentResponse
 {
@@ -1197,6 +1263,42 @@ public sealed record LogQueryResponse
 
     [JsonPropertyName("partial")]
     public bool Partial { get; init; }
+}
+
+/// <summary>The <c>ManifestChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record ManifestChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public ManifestResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public ManifestResponse? Current { get; init; }
+}
+
+/// <summary>The <c>ManifestInput</c> schema, as the document defines it.</summary>
+public sealed record ManifestInput
+{
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
+}
+
+/// <summary>The <c>ManifestResponse</c> schema, as the document defines it.</summary>
+public sealed record ManifestResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("sortOrder")]
+    public int SortOrder { get; init; }
+
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
 }
 
 /// <summary>The <c>OkResponse</c> schema, as the document defines it.</summary>
@@ -2004,6 +2106,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<CostRunRateResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}</c></summary>
+    public async Task<ApiResponse<DeploymentDetailResponse>> GetDeploymentAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<DeploymentDetailResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/disaster-recovery</c></summary>
     public async Task<ApiResponse<IReadOnlyList<DrStatusResponse?>>> GetDisasterRecoveryPostureAsync(
         CancellationToken ct = default)
@@ -2123,6 +2235,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<ClusterRateResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/resources</c></summary>
+    public async Task<ApiResponse<IReadOnlyList<DeploymentResourceResponse?>>> ListDeploymentResourcesAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/resources";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IReadOnlyList<DeploymentResourceResponse?>>.From(result);
     }
 
     /// <summary><c>GET /api/v1/deployments</c></summary>
@@ -2436,6 +2558,46 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<ClusterRateResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/chart</c></summary>
+    public async Task<ApiResponse<HelmSourceChangeResponse>> SetDeploymentChartAsync(
+        Guid deploymentId, ChartInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/chart";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<HelmSourceChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/git</c></summary>
+    public async Task<ApiResponse<GitSourceChangeResponse>> SetDeploymentGitSourceAsync(
+        Guid deploymentId, GitSourceInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/git";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<GitSourceChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/helm-values</c></summary>
+    public async Task<ApiResponse<HelmSourceChangeResponse>> SetDeploymentHelmValuesAsync(
+        Guid deploymentId, HelmValuesInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/helm-values";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<HelmSourceChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/manifests/{manifestId}</c></summary>
+    public async Task<ApiResponse<ManifestChangeResponse>> SetDeploymentManifestAsync(
+        Guid deploymentId, Guid manifestId, ManifestInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/manifests/{Uri.EscapeDataString(manifestId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<ManifestChangeResponse>.From(result);
     }
 
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>

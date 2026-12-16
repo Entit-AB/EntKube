@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The MCP server itself: the protocol, the tiers and the tools read out of the API's
+       document. Kept transport-free in a library so two hosts can run the same server — the
+       entkube-mcp binary over stdio, and EntKube.Web at /mcp over HTTP. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>EntKube.Mcp</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../EntKube.ApiClient/EntKube.ApiClient.csproj" />
+  </ItemGroup>
+
+</Project>

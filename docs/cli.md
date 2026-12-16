@@ -111,22 +111,18 @@ entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
 - **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
   command.
 
-Keeping a cluster's components current, the way the cluster page does it:
+Rolling out a new chart version, for example, is three calls — look, change, apply:
 
 ```bash
-entkube api GetClusterComponent --cluster-id 3f2... --component-id 7a1...   # values, version, what the catalog offers
-entkube api SetComponentValues --cluster-id 3f2... --component-id 7a1... \
-    --body '{"chartVersion":"1.33.1"}'                                       # stored; answers with the old values
-entkube api ApplyComponent --cluster-id 3f2... --component-id 7a1...        # helm upgrade, with the component's hooks
-entkube api InstallComponent --cluster-id 3f2... --body '{"catalogKey":"keda"}'
+entkube api GetDeployment --deployment-id 7a4... --json | jq .helm
+entkube api SetDeploymentChart --deployment-id 7a4... --body '{"version":"1.3.0"}'
+entkube api SyncDeployment --deployment-id 7a4...
 ```
 
-`ApplyComponent` stays within a major chart version and never takes a workload
-offline; it refuses either and names `ApplyBreakingComponentChange`, which needs
-`components:manage` and `--confirm`. `InstallComponent` adds only components whose
-catalog form is plain Helm values (`ListCatalog` says which); Harbor, Keycloak, Loki
-and the others the cluster page sets up are added there, and configured and applied
-here afterwards.
+A change to a deployment's chart, Helm values, Git source or manifests is stored, not
+applied: nothing reaches the cluster until `SyncDeployment` (or, for a Git deployment
+with auto-sync, the Git sync loop). Each answers with the value it replaced, so the
+same call with `previous` undoes it.
 
 `list` and `--help` work without a URL or token; they then describe the operations
 this binary was built with. SCIM is not reachable here: it is a directory connector's

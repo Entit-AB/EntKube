@@ -14,11 +14,23 @@ namespace EntKube.Mcp;
 public static class McpProtocol
 {
     /// <summary>
-    /// Protocol revision this server implements. Reported in the initialize response; a
-    /// client asking for a different revision is answered with this one, which the spec
-    /// allows and clients handle by negotiating down.
+    /// The newest protocol revision this server speaks, and the one it answers with when a client
+    /// asks for a revision it does not know — which the spec allows, leaving the client to decide
+    /// whether it can live with it.
     /// </summary>
-    public const string ProtocolVersion = "2024-11-05";
+    public const string ProtocolVersion = "2025-06-18";
+
+    /// <summary>
+    /// Every revision this server can speak, newest first. For a server that offers only tools
+    /// they differ in nothing it uses: the later ones add an HTTP transport, structured tool
+    /// output and elicitation, none of which a client is obliged to receive. So a client asking
+    /// for any of these is answered in the revision it asked for.
+    ///
+    /// <para>⚠️ 2024-11-05 stays: it is what the stdio clients this server was first written for
+    /// still ask for, and answering them with a newer revision makes a strict client hang up.</para>
+    /// </summary>
+    public static IReadOnlyList<string> SupportedProtocolVersions { get; } =
+        ["2025-06-18", "2025-03-26", "2024-11-05"];
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {

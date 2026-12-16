@@ -35,6 +35,46 @@ path into EntKube. Whatever the token cannot do, the model cannot do.
 The token is passed by environment variable rather than as an argument so it does
 not appear in the process list.
 
+### Or connect to the server EntKube hosts
+
+EntKube also runs the same server itself, so a client that speaks MCP over HTTP needs
+no binary at all — only a URL and the token:
+
+```json
+{
+  "mcpServers": {
+    "entkube": {
+      "type": "http",
+      "url": "https://entkube.example.com/mcp",
+      "headers": { "Authorization": "Bearer ekp_..." }
+    }
+  }
+}
+```
+
+With Claude Code: `claude mcp add --transport http entkube https://entkube.example.com/mcp --header "Authorization: Bearer ekp_..."`.
+
+The tier is part of the address, as the flags are for the binary:
+
+| Address | Tier |
+|---|---|
+| `/mcp` | read |
+| `/mcp/write` | write |
+| `/mcp/destructive` | destructive (and write) |
+
+It is the same server — the same tools, tiers and confirmations — reached over the
+MCP Streamable HTTP transport and answered with plain JSON. Every tool call goes back
+through EntKube's own `/api/v1` carrying the caller's token, so the token's scopes,
+the tenant it is bound to and the audit trail work exactly as for any other API
+client. The tools are built from the OpenAPI document this EntKube build serves.
+
+- Authentication is the `Authorization: Bearer` header and nothing else: a signed-in
+  browser session does not open it, and a request whose `Origin` names another site
+  is refused.
+- It keeps no session and pushes nothing, so `GET` and `DELETE` answer 405.
+- Clients that can connect only through OAuth (claude.ai connectors, for one) cannot
+  use it yet: it takes an API token, not an OAuth login.
+
 ## Two independent gates
 
 The token's scopes are the real authority and are enforced server-side by EntKube.
@@ -43,11 +83,11 @@ On top of that, the MCP server shows a model only the tools at or below the tier
 was started with. A tool above that tier is not merely refused — it is absent from
 `tools/list`, so a model never plans around a capability it does not have.
 
-| Tier | Started with | What it covers |
-|---|---|---|
-| read | (default) | Answers questions; changes nothing |
-| write | `--allow-write` | Changes that can be changed back: syncs, restarts, VM power actions, secret delivery, acknowledging findings |
-| destructive | `--allow-destructive` (implies write) | Loses data or changes what a customer is invoiced: deletes, price-sheet changes |
+| Tier | Binary started with | Hosted address | What it covers |
+|---|---|---|---|
+| read | (default) | `/mcp` | Answers questions; changes nothing |
+| write | `--allow-write` | `/mcp/write` | Changes that can be changed back: syncs, restarts, VM power actions, secret delivery, acknowledging findings |
+| destructive | `--allow-destructive` (implies write) | `/mcp/destructive` | Loses data or changes what a customer is invoiced: deletes, price-sheet changes |
 
 A destructive call must also carry a `confirm` argument that repeats its target — the
 value of the route's last path parameter, such as the `clusterId` whose price sheet is
@@ -149,7 +189,10 @@ total a floor rather than the amount.
 
 ## Protocol
 
-MCP revision `2024-11-05` over the stdio transport: newline-delimited JSON-RPC 2.0,
-one message per line. Only the `tools` capability is advertised — the server exposes
+MCP revisions `2025-06-18`, `2025-03-26` and `2024-11-05`; a client asking for one of
+them is answered in it. The binary uses the stdio transport: newline-delimited
+JSON-RPC 2.0, one message per line. The hosted server uses Streamable HTTP: one
+`POST` per message (or batch), answered with `application/json`, a notification with
+`202`. Only the `tools` capability is advertised — the server exposes
 no resources or prompts, and claiming capabilities it does not implement would make
 clients call methods that fail.
