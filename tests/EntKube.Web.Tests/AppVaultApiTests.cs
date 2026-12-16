@@ -469,6 +469,25 @@ public sealed class AppVaultApiTests : IDisposable
         noSecret.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    /// <summary>
+    /// A provider is one of the names the page offers, and nothing that merely resembles one. A
+    /// lenient parse would take a number as whichever provider has that position, or a list as
+    /// the providers combined; a lenient match would take any text that contains a name.
+    /// </summary>
+    [Theory]
+    [InlineData("7")]
+    [InlineData("Entra,Google")]
+    [InlineData("EntraID")]
+    public async Task SetAppOAuthClient_TakesOnlyAProvidersExactName(string provider)
+    {
+        (HttpStatusCode status, JsonElement body, string raw) = await CallAsync("PUT", $"/api/v1/apps/{shopId}/oauth-clients",
+            ApiScopes.SecretsWrite,
+            $$"""{"name":"near-miss","provider":"{{provider}}","clientId":"abc","clientSecret":"x","directoryId":"contoso"}""");
+
+        status.Should().Be(HttpStatusCode.BadRequest, raw);
+        body.GetProperty("detail").GetString().Should().Contain("is not a provider");
+    }
+
     // ── Scope ──
 
     [Fact]
