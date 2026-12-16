@@ -55,6 +55,10 @@ internal static class DeliveryServices
         // The module's contract — what everyone else is allowed to know about it.
         services.AddScoped<EntKube.Contracts.Delivery.IDeliveryApi, EntKube.Web.Modules.Api.DeliveryApi>();
 
+        // The Governance and Autoscaling tabs, for callers without a page: the public API and its agents.
+        services.AddScoped<EntKube.Contracts.Delivery.IKyvernoPolicyOperations, EntKube.Web.Modules.Api.KyvernoPolicyOperationsApi>();
+        services.AddScoped<EntKube.Contracts.Delivery.IAutoscalerOperations, EntKube.Web.Modules.Api.AutoscalerOperationsApi>();
+
         return services;
     }
 }

@@ -71,6 +71,18 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     private const string VmActionReach =
         "The cluster is resolved through FleetApi.Scoped (tenant ANDed with id) before the action, and the VM service asks the seam with the same tenant, which refuses a cluster that is not the tenant's.";
 
+    private const string KyvernoReach =
+        "KyvernoPolicyOperationsApi answers not-found unless the environment's TenantId is the token's, "
+        + "before the service reads or writes anything, and every service call is keyed on that tenant.";
+
+    private const string AutoscalerReach =
+        "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
+        + "environment are both the token's tenant's, before anything is read or written.";
+
+    private const string AutoscalerOwnReach =
+        "As for the app and environment, and the autoscaler must be that app's in that environment: "
+        + "the service alone found it by id and tenant, so one named through another app was reached.";
+
     private static readonly Dictionary<string, (TenantReach Reach, string Why)> Reaches =
         new(StringComparer.Ordinal)
         {
@@ -84,6 +96,24 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                  "The tenant clause is ANDed with the id clause in one query, and the component "
                  + "read carries its own predicate through Cluster.TenantId, so deleting the 404 "
                  + "guard would yield an empty list rather than another tenant's components."),
+
+            ["GET /api/v1/environments/{environmentId}/kyverno-policies"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["GET /api/v1/environments/{environmentId}/kyverno-policies/results"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["PUT /api/v1/environments/{environmentId}/kyverno-policies/{policyType}"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["DELETE /api/v1/environments/{environmentId}/kyverno-policies/{policyType}"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["POST /api/v1/environments/{environmentId}/kyverno-policies/detect"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["POST /api/v1/environments/{environmentId}/kyverno-policies/apply"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["POST /api/v1/environments/{environmentId}/kyverno-policies/custom"] = (TenantReach.ConfinedToTheTokenTenant, KyvernoReach),
+            ["DELETE /api/v1/environments/{environmentId}/kyverno-policies/custom/{policyId}"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The policy must be a custom one of this tenant AND of the environment in the path, so "
+                 + "another environment's — or another tenant's — is not found and is left alone."),
+            ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
+            ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
+            ["POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
+            ["PUT /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerOwnReach),
+            ["DELETE /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerOwnReach),
+            ["POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/apply"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
 
             ["GET /api/v1/clusters/{clusterId}/virtual-machines"] =
                 (TenantReach.ConfinedToTheTokenTenant,
@@ -273,8 +303,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>36 → 47 with the ten ticket routes: one read each for the tenant, and one in the
     /// shared <c>Actor(ctx)</c> helper that names the token on the ticket's history. The helper
     /// reads only the token's name, never a tenant.</para>
+    ///
+    /// <para>48 → 62 with the eight Kyverno policy routes and the six autoscaler routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 48;
+    private const int ApiV1PrincipalReads = 62;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -343,7 +375,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(46, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(60, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

@@ -166,6 +166,8 @@ public static partial class ModuleMap
 
         // ---- Delivery --------------------------------------------------------------
         [typeof(Api.DeliveryApi)] = Module.Delivery,
+        [typeof(Api.KyvernoPolicyOperationsApi)] = Module.Delivery,
+        [typeof(Api.AutoscalerOperationsApi)] = Module.Delivery,
         [typeof(AppGovernanceService)] = Module.Delivery,
         [typeof(AppOfAppsService)] = Module.Delivery,
         [typeof(CustomerGitService)] = Module.Delivery,

@@ -124,6 +124,31 @@ public static class ApiScopes
     /// <summary>Deployment syncs and restarts — and secret delivery.</summary>
     public const string AppsWrite = "apps:write";
 
+    /// <summary>An environment's Kyverno admission policies and what they found.</summary>
+    public const string KyvernoRead = "kyverno:read";
+
+    /// <summary>
+    /// Switch an environment's built-in Kyverno policies on, off or between audit and enforce, and
+    /// apply them — the Governance tab's Edit. Applying writes into every app namespace of the
+    /// environment, so this is its own scope and not apps:write.
+    /// </summary>
+    public const string KyvernoWrite = "kyverno:write";
+
+    /// <summary>
+    /// Add and remove custom Kyverno policies: YAML of the caller's own that every app namespace of
+    /// the environment is held to. The tab keeps that at Governance: Manage.
+    /// </summary>
+    public const string KyvernoManage = "kyverno:manage";
+
+    /// <summary>An app's autoscalers in an environment, and the ones actually live on its clusters.</summary>
+    public const string AutoscalingRead = "autoscaling:read";
+
+    /// <summary>
+    /// Change and apply an app's autoscalers — how many replicas its workloads run. Its own scope:
+    /// a token minted so CI can sync a deployment was not asked to resize it.
+    /// </summary>
+    public const string AutoscalingWrite = "autoscaling:write";
+
     /// <summary>
     /// Power actions on KubeVirt virtual machines. Its own scope: stopping a customer's VM is not what a
     /// token minted to sync a deployment was asked to do, and apps:write is advertised as exactly that.
@@ -180,6 +205,15 @@ public static class ApiScopes
         FleetRead => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.View)],
         AppsRead => [(EntKube.Web.Data.TenantFeature.Apps, EntKube.Web.Data.AccessLevel.View)],
         AppsWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
+
+        // The Governance tab's levels: reading at View, the built-in policies and applying at Edit,
+        // custom YAML at Manage. Autoscaling is reached from an app's deployments and kept at the
+        // same levels the Autoscaling tab asks for.
+        KyvernoRead => [(EntKube.Web.Data.TenantFeature.Governance, EntKube.Web.Data.AccessLevel.View)],
+        KyvernoWrite => [(EntKube.Web.Data.TenantFeature.Governance, EntKube.Web.Data.AccessLevel.Edit)],
+        KyvernoManage => [(EntKube.Web.Data.TenantFeature.Governance, EntKube.Web.Data.AccessLevel.Manage)],
+        AutoscalingRead => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.View)],
+        AutoscalingWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
         VmsWrite => [(EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit)],
         OpsRead or LogsRead => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.View)],
         OpsWrite => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.Edit)],
@@ -198,7 +232,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, AppsRead, AppsWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, AppsRead, AppsWrite, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -247,6 +281,41 @@ public static class ApiScopes
                 ["POST /deployments/{}/sync", "POST /deployments/{}/restart"]),
             new("delivery of an app's vaulted secrets into its cluster",
                 ["POST /apps/{}/secrets/sync"]),
+        ]),
+
+        [KyvernoRead] = new("Read", [
+            new("an environment's Kyverno admission policies, custom policies' YAML among them",
+                ["GET /environments/{}/kyverno-policies"]),
+            new("the policy results Kyverno recorded for the environment's app namespaces, naming each failing resource",
+                ["GET /environments/{}/kyverno-policies/results"]),
+        ]),
+
+        // Detecting reads the clusters and stores what it finds, so it is a change too, and sits here.
+        [KyvernoWrite] = new("Switch on, change, switch off, detect and apply", [
+            new("an environment's built-in Kyverno policies, applied into every app namespace of the environment",
+                [
+                    "PUT /environments/{}/kyverno-policies/{}", "DELETE /environments/{}/kyverno-policies/{}",
+                    "POST /environments/{}/kyverno-policies/detect", "POST /environments/{}/kyverno-policies/apply",
+                ]),
+        ]),
+
+        [KyvernoManage] = new("Add and remove", [
+            new("custom Kyverno validating policies written as YAML, which every app namespace of the environment is held to",
+                ["POST /environments/{}/kyverno-policies/custom", "DELETE /environments/{}/kyverno-policies/custom/{}"]),
+        ]),
+
+        [AutoscalingRead] = new("Read", [
+            new("an app's autoscalers in an environment", ["GET /apps/{}/environments/{}/autoscalers"]),
+            new("the autoscalers live in the app's namespaces, including ones EntKube did not write",
+                ["GET /apps/{}/environments/{}/autoscalers/scan"]),
+        ]),
+
+        [AutoscalingWrite] = new("Create, change, delete and apply", [
+            new("an app's autoscalers, which decide how many replicas its workloads run",
+                [
+                    "POST /apps/{}/environments/{}/autoscalers", "PUT /apps/{}/environments/{}/autoscalers/{}",
+                    "DELETE /apps/{}/environments/{}/autoscalers/{}", "POST /apps/{}/environments/{}/autoscalers/apply",
+                ]),
         ]),
 
         [LogsRead] = new("Read", [

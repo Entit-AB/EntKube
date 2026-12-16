@@ -1887,3 +1887,148 @@ public sealed record TicketTagsResponse(int Number, IEnumerable<string> Tags);
 /// <param name="RecordedAsResponse">The duplicate had no response; the merge became its first.</param>
 /// <param name="ResponseWasLate">That response, or an earlier one, missed its deadline. A merge never erases that.</param>
 public sealed record TicketMergeResponse(int Duplicate, int Original, bool RecordedAsResponse, bool ResponseWasLate);
+
+// ── Kyverno policies and autoscalers ──
+
+/// <summary>Who signs the images a signature-verifying policy admits.</summary>
+/// <param name="Required">When true an unsigned image is refused; when false only signatures that exist are checked.</param>
+public sealed record ImageSignatureRulesResponse(
+    IEnumerable<string> ImagePatterns, string? PublicKey, string? Issuer, string? Subject, bool Required)
+{
+    public static ImageSignatureRulesResponse From(EntKube.Contracts.Delivery.ImageSignatureRules r) =>
+        new([.. r.ImagePatterns], r.PublicKey, r.Issuer, r.Subject, r.Required);
+}
+
+/// <summary>One of an environment's Kyverno policies.</summary>
+/// <param name="Type">The built-in policy, or <c>Custom</c>.</param>
+/// <param name="Mode"><c>Audit</c> reports what it would refuse; <c>Enforce</c> refuses it.</param>
+/// <param name="Name">A custom policy's name.</param>
+/// <param name="Values">The registries or labels of a policy that takes a list.</param>
+/// <param name="Signatures">The signing rules of <c>VerifyImageSignatures</c>.</param>
+/// <param name="Yaml">A custom policy's YAML.</param>
+public sealed record KyvernoPolicyResponse(
+    Guid Id, string Type, string Mode, string? Name, IEnumerable<string>? Values,
+    ImageSignatureRulesResponse? Signatures, string? Yaml, DateTime UpdatedAt)
+{
+    public static KyvernoPolicyResponse From(EntKube.Contracts.Delivery.KyvernoPolicyView v) =>
+        new(v.Id, v.Type, v.Mode, v.Name, v.Values is null ? null : [.. v.Values],
+            v.Signatures is null ? null : ImageSignatureRulesResponse.From(v.Signatures), v.Yaml, v.UpdatedAt);
+}
+
+/// <summary>An environment's Kyverno policies.</summary>
+/// <param name="KyvernoInstalled">Whether Kyverno runs on any of the environment's clusters to enforce them.</param>
+public sealed record KyvernoPolicyListResponse(bool KyvernoInstalled, IEnumerable<KyvernoPolicyResponse> Policies)
+{
+    public static KyvernoPolicyListResponse From(EntKube.Contracts.Delivery.KyvernoPolicyList l) =>
+        new(l.KyvernoInstalled, [.. l.Policies.Select(KyvernoPolicyResponse.From)]);
+}
+
+/// <summary>A built-in policy switched on, changed or off.</summary>
+/// <param name="Previous">How it stood before; null when it was off.</param>
+/// <param name="Current">How it stands now; null when it was switched off.</param>
+public sealed record KyvernoPolicyChangeResponse(KyvernoPolicyResponse? Previous, KyvernoPolicyResponse? Current)
+{
+    public static KyvernoPolicyChangeResponse From(EntKube.Contracts.Delivery.KyvernoPolicyChange c) =>
+        new(c.Previous is null ? null : KyvernoPolicyResponse.From(c.Previous),
+            c.Current is null ? null : KyvernoPolicyResponse.From(c.Current));
+}
+
+/// <summary>One rule's verdict on one resource.</summary>
+public sealed record KyvernoFindingResponse(
+    string Cluster, string Namespace, string? Rule, string Result, string? Message, string? Severity,
+    string ResourceKind, string ResourceName, DateTimeOffset? Timestamp)
+{
+    public static KyvernoFindingResponse From(EntKube.Contracts.Delivery.KyvernoFinding f) =>
+        new(f.Cluster, f.Namespace, f.Rule, f.Result, f.Message, f.Severity, f.ResourceKind, f.ResourceName, f.Timestamp);
+}
+
+/// <summary>How one policy stands across the environment's app namespaces.</summary>
+public sealed record KyvernoPolicyResultResponse(
+    string Policy, int Pass, int Fail, int Warn, int Error, int Skip, IEnumerable<KyvernoFindingResponse> Findings)
+{
+    public static KyvernoPolicyResultResponse From(EntKube.Contracts.Delivery.KyvernoPolicyResult r) =>
+        new(r.Policy, r.Pass, r.Fail, r.Warn, r.Error, r.Skip, [.. r.Findings.Select(KyvernoFindingResponse.From)]);
+}
+
+/// <summary>Where results could not be read.</summary>
+public sealed record KyvernoReportGapResponse(string Cluster, string? Namespace, string Reason);
+
+/// <summary>The policy results Kyverno recorded for the environment's app namespaces.</summary>
+/// <param name="Complete">False when any namespace could not be read: an empty answer is then not a clean one.</param>
+public sealed record KyvernoResultsResponse(
+    bool Complete, int NamespacesAsked, int NamespacesRead,
+    IEnumerable<KyvernoPolicyResultResponse> Policies, IEnumerable<KyvernoReportGapResponse> Gaps)
+{
+    public static KyvernoResultsResponse From(EntKube.Contracts.Delivery.KyvernoResults r) =>
+        new(r.Complete, r.NamespacesAsked, r.NamespacesRead,
+            [.. r.Policies.Select(KyvernoPolicyResultResponse.From)],
+            [.. r.Gaps.Select(g => new KyvernoReportGapResponse(g.Cluster, g.Namespace, g.Reason))]);
+}
+
+/// <summary>What detecting found live and adopted.</summary>
+/// <param name="Errors">Namespaces that could not be read, and live policies not adopted because they do more than validate.</param>
+public sealed record KyvernoDetectionResponse(int Detected, IEnumerable<string> PolicyNames, IEnumerable<string> Errors)
+{
+    public static KyvernoDetectionResponse From(EntKube.Contracts.Delivery.KyvernoDetection d) =>
+        new(d.Detected, [.. d.PolicyNames], [.. d.Errors]);
+}
+
+/// <summary>One namespace an apply reached, and what the cluster said.</summary>
+public sealed record GovernanceApplyTargetResponse(string Target, bool Success, string Output);
+
+/// <summary>Everything an apply reached, target by target.</summary>
+public sealed record GovernanceApplyResponse(bool AllSucceeded, IEnumerable<GovernanceApplyTargetResponse> Targets)
+{
+    public static GovernanceApplyResponse From(EntKube.Contracts.Delivery.GovernanceApply a) =>
+        new(a.Targets.Count > 0 && a.Targets.All(t => t.Success),
+            [.. a.Targets.Select(t => new GovernanceApplyTargetResponse(t.Target, t.Success, t.Output))]);
+}
+
+/// <summary>One of an app's autoscalers in an environment.</summary>
+/// <param name="Kind"><c>ScaledObject</c> (KEDA), <c>Hpa</c> or <c>Custom</c> (YAML).</param>
+/// <param name="Triggers">A ScaledObject's KEDA triggers, as YAML.</param>
+/// <param name="Behavior">An HPA's scaling behaviour, as YAML.</param>
+/// <param name="Yaml">A custom autoscaler's YAML.</param>
+public sealed record AutoscalerResponse(
+    Guid Id, string Name, string Kind, string? TargetKind, string? TargetName,
+    int? MinReplicas, int? MaxReplicas, int? PollingInterval, int? CooldownPeriod, string? Triggers,
+    int? TargetCpuUtilization, int? TargetMemoryUtilization, string? Behavior, string? Yaml, DateTime UpdatedAt)
+{
+    public static AutoscalerResponse From(EntKube.Contracts.Delivery.AutoscalerView v) =>
+        new(v.Id, v.Name, v.Kind, v.TargetKind, v.TargetName, v.MinReplicas, v.MaxReplicas, v.PollingInterval,
+            v.CooldownPeriod, v.Triggers, v.TargetCpuUtilization, v.TargetMemoryUtilization, v.Behavior, v.Yaml, v.UpdatedAt);
+}
+
+/// <summary>An app's autoscalers in an environment.</summary>
+/// <param name="KedaInstalled">Whether KEDA runs on any of the environment's clusters. An Hpa needs only metrics-server.</param>
+public sealed record AutoscalerListResponse(bool KedaInstalled, IEnumerable<AutoscalerResponse> Autoscalers)
+{
+    public static AutoscalerListResponse From(EntKube.Contracts.Delivery.AutoscalerList l) =>
+        new(l.KedaInstalled, [.. l.Autoscalers.Select(AutoscalerResponse.From)]);
+}
+
+/// <summary>An autoscaler changed: how it was and how it is.</summary>
+public sealed record AutoscalerChangeResponse(AutoscalerResponse Previous, AutoscalerResponse Current);
+
+/// <summary>An autoscaler found live in one of the app's namespaces.</summary>
+/// <param name="Owner"><c>EntKube</c>, <c>Keda</c> (the HPA a ScaledObject made) or <c>External</c> (not written by EntKube).</param>
+/// <param name="Conflict">Set when another autoscaler scales the same workload.</param>
+public sealed record LiveAutoscalerResponse(
+    string Cluster, string Namespace, string Kind, string Name, string TargetKind, string TargetName,
+    int? MinReplicas, int? MaxReplicas, int? CurrentReplicas, int? DesiredReplicas,
+    string Summary, string? StatusNote, string Owner, string? OwnerName, string? Conflict)
+{
+    public static LiveAutoscalerResponse From(EntKube.Contracts.Delivery.LiveAutoscalerView l) =>
+        new(l.Cluster, l.Namespace, l.Kind, l.Name, l.TargetKind, l.TargetName, l.MinReplicas, l.MaxReplicas,
+            l.CurrentReplicas, l.DesiredReplicas, l.Summary, l.StatusNote, l.Owner, l.OwnerName, l.Conflict);
+}
+
+/// <summary>What a scan of the app's namespaces found.</summary>
+/// <param name="NotApplied">Autoscalers configured but not live. Only filled when every namespace was read.</param>
+public sealed record AutoscalerScanResponse(
+    IEnumerable<string> ScannedTargets, IEnumerable<LiveAutoscalerResponse> Live,
+    IEnumerable<string> Errors, IEnumerable<string> NotApplied)
+{
+    public static AutoscalerScanResponse From(EntKube.Contracts.Delivery.AutoscalerScan s) =>
+        new([.. s.ScannedTargets], [.. s.Live.Select(LiveAutoscalerResponse.From)], [.. s.Errors], [.. s.NotApplied]);
+}

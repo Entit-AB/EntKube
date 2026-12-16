@@ -109,6 +109,24 @@ entkube api SetCostRate --cluster-id 3f2... --body @rates.json --confirm 3f2...
 - **Output, exit codes, `--json` and `--fail-on-results`** behave as for every other
   command.
 
+Kyverno policies and autoscalers have no command of their own; they are reached this way.
+A token needs `kyverno:write` to switch built-in policies and apply them, `kyverno:manage`
+for custom YAML policies, and `autoscaling:write` for autoscalers:
+
+```bash
+entkube api SetKyvernoPolicy --environment-id 7a4... --policy-type RestrictImageRegistries \
+    --body '{"mode":"Enforce","values":["registry.example.com"]}'
+entkube api ApplyKyvernoPolicies --environment-id 7a4...
+entkube api GetKyvernoPolicyResults --environment-id 7a4... --json
+entkube api CreateAutoscaler --app-id 9c1... --environment-id 7a4... \
+    --body '{"kind":"Hpa","name":"web","targetName":"web","minReplicas":2,"maxReplicas":8,"targetCpuUtilization":70}'
+entkube api ApplyAutoscalers --app-id 9c1... --environment-id 7a4...
+```
+
+A custom policy must be a validating one — a `NamespacedValidatingPolicy`,
+`NamespacedImageValidatingPolicy`, or a legacy `Policy` whose rules only validate —
+because applying puts it into every app namespace of the environment.
+
 `list` and `--help` work without a URL or token; they then describe the operations
 this binary was built with. SCIM is not reachable here: it is a directory connector's
 surface, with a scope of its own.
