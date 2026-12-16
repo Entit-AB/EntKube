@@ -118,7 +118,56 @@ public static class ApiScopes
     /// <summary>Clusters and the components installed on them.</summary>
     public const string FleetRead = "fleet:read";
 
+    /// <summary>
+    /// Read cluster blueprints, their rollouts, and the blueprint runs on clusters. A run is on a
+    /// cluster, so this needs Clusters: View beside Lifecycle: View.
+    /// </summary>
+    public const string BlueprintsRead = "blueprints:read";
+
+    /// <summary>Change a blueprint's steps and variables — the Blueprints page's Edit. No cluster changes.</summary>
+    public const string BlueprintsWrite = "blueprints:write";
+
+    /// <summary>
+    /// Create and delete blueprints, including capturing one from a cluster — the page's Manage.
+    /// Its own scope so a token that tends a recipe cannot remove it.
+    /// </summary>
+    public const string BlueprintsManage = "blueprints:manage";
+
+    /// <summary>
+    /// Bootstrap a cluster with a blueprint — the cluster page's Manage, which is all the bootstrap
+    /// panel asks. It puts software on a cluster.
+    /// </summary>
+    public const string BlueprintsBootstrap = "blueprints:bootstrap";
+
+    /// <summary>
+    /// Resume or cancel a blueprint run on a cluster — the cluster page's Edit. Resuming installs the
+    /// steps that failed, so it changes the cluster; its own scope so a token that only nurses runs
+    /// along cannot start new ones.
+    /// </summary>
+    public const string BlueprintsRuns = "blueprints:runs";
+
+    /// <summary>
+    /// Start a rollout of a changed blueprint and promote it from cluster to cluster. The page asks
+    /// Manage on both Lifecycle and Clusters: it decides what runs where, across clusters.
+    /// Cancelling one is the page's Lifecycle: Edit and lives in blueprints:write.
+    /// </summary>
+    public const string BlueprintsRollout = "blueprints:rollout";
+
     /// <summary>Apps and deployments.</summary>
+    /// <summary>
+    /// Configure and apply the components on a tenant's clusters — the everyday level of the cluster
+    /// page's Clusters permission. An apply that cannot be walked back is not in it.
+    /// </summary>
+    public const string ComponentsWrite = "components:write";
+
+    /// <summary>
+    /// Add components from the catalog, uninstall them, and apply what cannot be walked back: a move
+    /// across a major chart version, or one that takes workloads offline. The top level of the
+    /// Clusters permission, as on the page; its own scope so a token that keeps components current
+    /// does not also hold the power to remove them.
+    /// </summary>
+    public const string ComponentsManage = "components:manage";
+
     public const string AppsRead = "apps:read";
 
     /// <summary>Deployment syncs and restarts — and secret delivery.</summary>
@@ -203,6 +252,18 @@ public static class ApiScopes
         // The platform's: each scope needs what the role would need to see or do the same on the
         // page — every part of it. fleet:read also lists virtual machines.
         FleetRead => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.View)],
+        ComponentsWrite => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Edit)],
+        ComponentsManage => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
+        BlueprintsRead => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.View), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View)],
+        BlueprintsWrite => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Edit)],
+        // Capturing a cluster reads what the cluster runs, so the cluster has to be visible too.
+        BlueprintsManage => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Manage), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.View)],
+        // The three run scopes are split exactly where the page's checks are: the bootstrap panel asks
+        // Clusters: Manage to start a run and Clusters: Edit to resume or cancel one; the rollout panel
+        // asks Manage on both Lifecycle and Clusters to start or promote a rollout.
+        BlueprintsBootstrap => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
+        BlueprintsRuns => [(EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Edit)],
+        BlueprintsRollout => [(EntKube.Web.Data.TenantFeature.Lifecycle, EntKube.Web.Data.AccessLevel.Manage), (EntKube.Web.Data.TenantFeature.Clusters, EntKube.Web.Data.AccessLevel.Manage)],
         AppsRead => [(EntKube.Web.Data.TenantFeature.Apps, EntKube.Web.Data.AccessLevel.View)],
         AppsWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
 
@@ -232,7 +293,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, AppsRead, AppsWrite, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -251,7 +312,56 @@ public static class ApiScopes
         [FleetRead] = new("Read", [
             new("clusters", ["GET /clusters"]),
             new("the components installed on a cluster", ["GET /clusters/{}/components"]),
+            // ⚠️ Spelled out as the deployments' are: a component's Helm values are its configuration
+            // and can hold whatever whoever configured it typed there.
+            new("each component's chart version, Helm values and last error", ["GET /clusters/{}/components/{}"]),
+            new("the component catalog with each entry's default values and form fields",
+                ["GET /catalog", "GET /catalog/{}"]),
             new("the virtual machines on a cluster and their state", ["GET /clusters/{}/virtual-machines"]),
+        ]),
+
+        // ⚠️ A step's parameters are configuration and can hold whatever was typed there; passwords and
+        // vaulted fields are withheld, which the label says so a reader does not assume everything is.
+        [BlueprintsRead] = new("Read", [
+            new("cluster blueprints with their steps, parameters (passwords withheld) and variables per environment",
+                ["GET /blueprints", "GET /blueprints/{}", "GET /blueprints/{}/preview/{}"]),
+            new("blueprint rollouts", ["GET /blueprints/{}/rollouts"]),
+            new("the blueprint runs on a cluster with each step's output and error",
+                ["GET /clusters/{}/bootstrap-runs", "GET /clusters/{}/bootstrap-runs/{}"]),
+        ]),
+
+        [BlueprintsWrite] = new("Change", [
+            new("the name, steps and variables of cluster blueprints, without running them", [
+                "PUT /blueprints/{}",
+                "POST /blueprints/{}/steps", "PUT /blueprints/{}/steps/{}", "POST /blueprints/{}/steps/{}/move",
+                "DELETE /blueprints/{}/steps/{}",
+                "POST /blueprints/{}/variables", "PUT /blueprints/{}/variables/{}", "DELETE /blueprints/{}/variables/{}",
+                "PUT /blueprints/{}/variables/{}/environments/{}",
+            ]),
+            // The page's Lifecycle: Edit, as here: stopping a rollout skips the clusters not yet
+            // started and installs nothing.
+            new("a rollout in progress, by cancelling it", ["POST /blueprints/{}/rollouts/{}/cancel"]),
+        ]),
+
+        [BlueprintsManage] = new("Create and delete", [
+            new("cluster blueprints, including one captured from what a cluster runs",
+                ["POST /blueprints", "DELETE /blueprints/{}", "POST /clusters/{}/blueprint"]),
+        ]),
+
+        // "Install" is what a run does to a cluster, and each sentence says so rather than "apply".
+        [BlueprintsBootstrap] = new("Install software on", [
+            new("a cluster by bootstrapping it with a blueprint", ["POST /clusters/{}/bootstrap-runs"]),
+        ]),
+
+        // Resuming re-runs the failed steps, so it installs too; the sentence leads with that.
+        [BlueprintsRuns] = new("Resume, which installs the failed steps again, or cancel", [
+            new("a blueprint run on a cluster",
+                ["POST /clusters/{}/bootstrap-runs/{}/resume", "POST /clusters/{}/bootstrap-runs/{}/cancel"]),
+        ]),
+
+        [BlueprintsRollout] = new("Install software on clusters by starting and promoting", [
+            new("rollouts of a changed blueprint to the clusters built from it",
+                ["POST /blueprints/{}/rollouts", "POST /blueprints/{}/rollouts/{}/promote"]),
         ]),
 
         // Deleting is not here and has no route: it destroys the VM's imported disks, and the page
@@ -264,19 +374,45 @@ public static class ApiScopes
             ]),
         ]),
 
+        [ComponentsWrite] = new("Change and apply", [
+            new("the Helm values and chart version of a cluster's components, within a major version",
+                ["PUT /clusters/{}/components/{}/values", "POST /clusters/{}/components/{}/apply"]),
+        ]),
+
+        // ⚠️ "Install" leads: this is the scope that puts software on a cluster and takes it off,
+        // and the breaking apply is named for what it does rather than folded into "change".
+        [ComponentsManage] = new("Install, uninstall and apply breaking changes to", [
+            new("a cluster's components, breaking meaning a move across a major chart version or one that takes workloads offline",
+                [
+                    "POST /clusters/{}/components", "POST /clusters/{}/components/{}/uninstall",
+                    "POST /clusters/{}/components/{}/apply-breaking",
+                ]),
+        ]),
+
         // `/apps` returns `customer = a.CustomerName` for every app, so this scope enumerates the
         // tenant's customer roster. ops:read was worded to admit per-customer attribution; this
         // discloses the same class of identity and had said only "apps".
         [AppsRead] = new("Read", [
             new("apps and the customer each one belongs to", ["GET /apps"]),
             new("deployments and their status", ["GET /deployments"]),
+            // ⚠️ Spelled out because it is more than status: a deployment's Helm values and
+            // manifests are its configuration, and can hold whatever its authors put in them.
+            new("each deployment's chart, Helm values, Git source and manifests", ["GET /deployments/{}"]),
+            new("the Kubernetes resources each deployment runs and their health", ["GET /deployments/{}/resources"]),
         ]),
 
         // ⚠️ The secret delivery is spelled out as its own resource, not folded into
         // "deployments", because it is a different privilege: the route pushes vaulted secret
         // material into a live cluster. An operator minting a token so CI could restart a pod was
         // granting that too, and the sentence did not say so.
-        [AppsWrite] = new("Trigger", [
+        // ⚠️ "Change" leads, not "Trigger": this scope now also rewrites what a deployment
+        // deploys — its chart version, values, Git source and manifests — and an operator minting a
+        // token for CI to press Sync must be told that, as they were not told about secret delivery.
+        [AppsWrite] = new("Change and trigger", [
+            new("a deployment's chart version, Helm values, Git source and manifests", [
+                "PUT /deployments/{}/chart", "PUT /deployments/{}/helm-values",
+                "PUT /deployments/{}/git", "PUT /deployments/{}/manifests/{}",
+            ]),
             new("a deployment sync or a restart",
                 ["POST /deployments/{}/sync", "POST /deployments/{}/restart"]),
             new("delivery of an app's vaulted secrets into its cluster",

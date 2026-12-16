@@ -112,6 +112,9 @@ internal static class FleetServices
         // The module's contract — what everyone else is allowed to know about it.
         services.AddScoped<EntKube.Contracts.Fleet.IFleetApi, EntKube.Web.Modules.Api.FleetApi>();
 
+        // Blueprints for callers outside the Blueprints page — the public API, and through it agents.
+        services.AddScoped<EntKube.Contracts.Fleet.IBlueprintOperations, EntKube.Web.Modules.Api.BlueprintOperationsApi>();
+
         // Reaching a cluster without holding its credentials — see docs/decomposition.md §4.0.1.
         services.AddScoped<EntKube.Web.Services.Clusters.IClusterClientFactory,
             EntKube.Web.Services.Clusters.ClusterClientFactory>();

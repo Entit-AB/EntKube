@@ -51,10 +51,13 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// nothing to return. Removing a <em>tag</em> is not among them: it answers the tags left, which
     /// is what a caller adjusting a set needs to see.</para>
     ///
-    /// <para>4 → 6: removing a custom Kyverno policy and deleting an autoscaler. Switching a built-in
+    /// <para>4 → 5: deleting a blueprint. Removing one of its steps or variables is not among them:
+    /// those answer the blueprint as it is afterwards.</para>
+    ///
+    /// <para>5 → 7: removing a custom Kyverno policy and deleting an autoscaler. Switching a built-in
     /// policy off is not among them: it answers how the policy stood, so it can be switched back.</para>
     /// </summary>
-    private const int BodylessSuccesses = 6;
+    private const int BodylessSuccesses = 7;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -350,6 +353,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/deployments/{deploymentId}/restart"] = ["400", "422"],
             ["POST /api/v1/deployments/{deploymentId}/sync"] = ["422"],
             ["POST /api/v1/apps/{appId}/secrets/sync"] = ["207"],
+            // Refused before anything runs (409), or Helm ran and failed (422) — RunAnswer.
+            ["PUT /api/v1/clusters/{clusterId}/components/{componentId}/values"] = ["400", "409"],
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/components"] = ["400", "409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()
