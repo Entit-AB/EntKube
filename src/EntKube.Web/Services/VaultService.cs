@@ -78,9 +78,13 @@ public class VaultService(
     /// Stores or updates a secret for a customer app. If a secret with the same
     /// name already exists for this app, its value is updated in place.
     /// </summary>
+    /// <param name="updatedBy">
+    /// Who wrote it, as the certificate and OAuth writes already record. The page has never passed
+    /// one for a plain value; the API passes the token's name, so a value an agent wrote says so.
+    /// </param>
     public async Task<VaultSecret> SetAppSecretAsync(
         Guid tenantId, Guid appId, string name, string value,
-        CancellationToken ct = default, Guid? environmentId = null)
+        CancellationToken ct = default, Guid? environmentId = null, string? updatedBy = null)
     {
         using SecretsDbContext db = dbFactory.CreateDbContext();
 
@@ -104,6 +108,7 @@ public class VaultService(
             existing.EncryptedValue = ciphertext;
             existing.Nonce = nonce;
             existing.UpdatedAt = DateTime.UtcNow;
+            existing.UpdatedBy = updatedBy;
             await db.SaveChangesAsync(ct);
             return existing;
         }
@@ -119,7 +124,8 @@ public class VaultService(
             EncryptedValue = ciphertext,
             Nonce = nonce,
             AppId = appId,
-            EnvironmentId = environmentId
+            EnvironmentId = environmentId,
+            UpdatedBy = updatedBy
         };
 
         db.Set<VaultSecret>().Add(secret);

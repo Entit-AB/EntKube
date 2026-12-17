@@ -217,6 +217,7 @@ public static partial class ModuleMap
         // The sixth module contract's implementation. Mapped like FleetApi, CatalogApi and the
         // rest, so ModuleCompositionTests can hold Secrets to registering only what it owns.
         [typeof(Api.SecretsApi)] = Module.Secrets,
+        [typeof(Api.AppVaultOperationsApi)] = Module.Secrets,
 
         // ---- Telemetry -------------------------------------------------------------
         [typeof(AlertEscalationService)] = Module.Telemetry,

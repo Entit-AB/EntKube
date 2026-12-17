@@ -111,6 +111,14 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     private const string DeploymentSourceEditReach =
         "DeliveryApi loads the deployment to change with its id ANDed with App.Customer.TenantId == tenant, and answers NotFound otherwise; DeploymentSourceApiTests checks a stranger's row is unchanged.";
 
+    /// <summary>
+    /// An app's vault routes share one rule: the app is asked of Delivery with the tenant, and a
+    /// secret is found by its id, the app AND the tenant's vault — so another app's secret, a
+    /// kubeconfig or a stranger's is not found.
+    /// </summary>
+    private const string AppVaultReach =
+        "AppVaultOperationsApi: the app through IDeliveryApi.GetAppAsync(tenant), an environment or cluster by id AND tenant, a secret by id AND app AND the tenant's vault.";
+
     private static readonly Dictionary<string, (TenantReach Reach, string Why)> Reaches =
         new(StringComparer.Ordinal)
         {
@@ -254,6 +262,16 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                  + "nor one of the tenant's own under another deployment is reached."),
             ["POST /api/v1/apps/{appId}/secrets/sync"] =
                 (TenantReach.ConfinedToTheTokenTenant, "The app is resolved tenant-first before any secret is read or pushed."),
+            ["GET /api/v1/apps/{appId}/secrets"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["GET /api/v1/apps/{appId}/secrets/{secretId}/versions"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["PUT /api/v1/apps/{appId}/secrets"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["PUT /api/v1/apps/{appId}/certificates"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["PUT /api/v1/apps/{appId}/oauth-clients"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["PUT /api/v1/apps/{appId}/secrets/{secretId}/scope"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["PUT /api/v1/apps/{appId}/secrets/{secretId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["POST /api/v1/apps/{appId}/secrets/{secretId}/rollback"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["POST /api/v1/apps/{appId}/secrets/{secretId}/refresh"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
+            ["DELETE /api/v1/apps/{appId}/secrets/{secretId}"] = (TenantReach.ConfinedToTheTokenTenant, AppVaultReach),
 
             ["GET /api/v1/advisor/findings"] =
                 (TenantReach.ConfinedToTheTokenTenant, "Findings are computed for the token's tenant."),
@@ -422,8 +440,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>60 → 84 with the 24 blueprint routes, one read each.</para>
     ///
     /// <para>84 → 98 with the eight Kyverno policy routes and the six autoscaler routes, one read each.</para>
+    ///
+    /// <para>98 → 108 with the ten routes of an app's vault, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 98;
+    private const int ApiV1PrincipalReads = 108;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -494,7 +514,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(96, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(106, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

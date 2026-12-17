@@ -56,8 +56,10 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     ///
     /// <para>5 → 7: removing a custom Kyverno policy and deleting an autoscaler. Switching a built-in
     /// policy off is not among them: it answers how the policy stood, so it can be switched back.</para>
+    ///
+    /// <para>7 → 8: deleting an app's secret. Nothing of it is left to describe.</para>
     /// </summary>
-    private const int BodylessSuccesses = 7;
+    private const int BodylessSuccesses = 8;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -359,6 +361,9 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking"] = ["409", "422"],
             ["POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall"] = ["409", "422"],
             ["POST /api/v1/clusters/{clusterId}/components"] = ["400", "409", "422"],
+            // Nowhere to read the secret back from (409), or its Kubernetes Secret is not in
+            // the cluster (422) — the vault's refresh.
+            ["POST /api/v1/apps/{appId}/secrets/{secretId}/refresh"] = ["409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

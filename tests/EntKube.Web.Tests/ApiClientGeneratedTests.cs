@@ -81,7 +81,7 @@ public class ApiClientGeneratedTests
                 where verb.Name is "get" or "post" or "put" or "patch" or "delete"
                 select verb.Value.GetProperty("operationId").GetString() + "Async"];
 
-        expected.Should().HaveCount(106, "the document describes 106 operations");
+        expected.Should().HaveCount(116, "the document describes 116 operations");
 
         MethodInfo[] methods = typeof(EntKubeApi).GetMethods(BindingFlags.Public | BindingFlags.Instance);
 

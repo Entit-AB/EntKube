@@ -71,7 +71,8 @@ Beyond the page:
   page's Lifecycle: Edit. `apps:read` Apps: View, `apps:write`
   Deployments: Edit, `kyverno:read`/`kyverno:write`/`kyverno:manage` Governance: View/Edit/Manage (custom
   YAML policies are Manage, as on the tab), `autoscaling:read` Deployments: View and `autoscaling:write`
-  Deployments: Edit (their own scopes, not `apps:write`), `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
+  Deployments: Edit (their own scopes, not `apps:write`), `secrets:read`/`secrets:write`/`secrets:manage`
+  Secrets: View/Edit/Manage (an app's vault; no scope reads a value back), `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
 - **The VM console** websocket needs Virtual machines: Edit, not only membership.

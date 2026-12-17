@@ -57,6 +57,65 @@ public sealed record AdvisorFindingResponse
     public string? Customer { get; init; }
 }
 
+/// <summary>The <c>AppCertificateInput</c> schema, as the document defines it.</summary>
+public sealed record AppCertificateInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("certificate")]
+    public string? Certificate { get; init; }
+
+    [JsonPropertyName("privateKey")]
+    public string? PrivateKey { get; init; }
+
+    [JsonPropertyName("caCertificate")]
+    public string? CaCertificate { get; init; }
+
+    [JsonPropertyName("chain")]
+    public string? Chain { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
+/// <summary>The <c>AppOAuthClientInput</c> schema, as the document defines it.</summary>
+public sealed record AppOAuthClientInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("clientId")]
+    public string? ClientId { get; init; }
+
+    [JsonPropertyName("clientSecret")]
+    public string? ClientSecret { get; init; }
+
+    [JsonPropertyName("directoryId")]
+    public string? DirectoryId { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("region")]
+    public string? Region { get; init; }
+
+    [JsonPropertyName("userPoolId")]
+    public string? UserPoolId { get; init; }
+
+    [JsonPropertyName("scopes")]
+    public string? Scopes { get; init; }
+
+    [JsonPropertyName("expiresAt")]
+    public DateTime? ExpiresAt { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
 /// <summary>The <c>AppResponse</c> schema, as the document defines it.</summary>
 public sealed record AppResponse
 {
@@ -71,6 +130,156 @@ public sealed record AppResponse
 
     [JsonPropertyName("deploymentCount")]
     public int DeploymentCount { get; init; }
+}
+
+/// <summary>The <c>AppSecretCertificateResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretCertificateResponse
+{
+    [JsonPropertyName("subject")]
+    public string? Subject { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("notBefore")]
+    public DateTime NotBefore { get; init; }
+
+    [JsonPropertyName("notAfter")]
+    public DateTime NotAfter { get; init; }
+
+    [JsonPropertyName("subjectAlternativeNames")]
+    public IReadOnlyList<string?>? SubjectAlternativeNames { get; init; }
+
+    [JsonPropertyName("selfSigned")]
+    public bool SelfSigned { get; init; }
+
+    [JsonPropertyName("expired")]
+    public bool Expired { get; init; }
+
+    [JsonPropertyName("expiringSoon")]
+    public bool ExpiringSoon { get; init; }
+}
+
+/// <summary>The <c>AppSecretInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
+/// <summary>The <c>AppSecretListResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretListResponse
+{
+    [JsonPropertyName("vaultInitialized")]
+    public bool VaultInitialized { get; init; }
+
+    [JsonPropertyName("secrets")]
+    public IReadOnlyList<AppSecretResponse?>? Secrets { get; init; }
+}
+
+/// <summary>The <c>AppSecretOAuthClientResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretOAuthClientResponse
+{
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("clientId")]
+    public string? ClientId { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("directoryId")]
+    public string? DirectoryId { get; init; }
+
+    [JsonPropertyName("scopes")]
+    public string? Scopes { get; init; }
+
+    [JsonPropertyName("expiresAt")]
+    public DateTime? ExpiresAt { get; init; }
+}
+
+/// <summary>The <c>AppSecretRefreshResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretRefreshResponse
+{
+    [JsonPropertyName("result")]
+    public string? Result { get; init; }
+
+    [JsonPropertyName("secret")]
+    public AppSecretResponse? Secret { get; init; }
+}
+
+/// <summary>The <c>AppSecretResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
+
+    [JsonPropertyName("updatedBy")]
+    public string? UpdatedBy { get; init; }
+
+    [JsonPropertyName("lastRefreshedFromClusterAt")]
+    public DateTime? LastRefreshedFromClusterAt { get; init; }
+
+    [JsonPropertyName("sync")]
+    public AppSecretSyncTargetResponse? Sync { get; init; }
+
+    [JsonPropertyName("certificate")]
+    public object? Certificate { get; init; }
+
+    [JsonPropertyName("oauthClient")]
+    public object? OauthClient { get; init; }
+}
+
+/// <summary>The <c>AppSecretRollbackInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretRollbackInput
+{
+    [JsonPropertyName("versionId")]
+    public Guid VersionId { get; init; }
+}
+
+/// <summary>The <c>AppSecretScopeInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretScopeInput
+{
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+}
+
+/// <summary>The <c>AppSecretSyncInput</c> schema, as the document defines it.</summary>
+public sealed record AppSecretSyncInput
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
 }
 
 /// <summary>The <c>AppSecretSyncResponse</c> schema, as the document defines it.</summary>
@@ -90,6 +299,45 @@ public sealed record AppSecretSyncResponse
 
     [JsonPropertyName("fatalError")]
     public string? FatalError { get; init; }
+}
+
+/// <summary>The <c>AppSecretSyncTargetResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretSyncTargetResponse
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>AppSecretVersionListResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretVersionListResponse
+{
+    [JsonPropertyName("versions")]
+    public IReadOnlyList<AppSecretVersionResponse?>? Versions { get; init; }
+}
+
+/// <summary>The <c>AppSecretVersionResponse</c> schema, as the document defines it.</summary>
+public sealed record AppSecretVersionResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("versionNumber")]
+    public int VersionNumber { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("createdBy")]
+    public string? CreatedBy { get; init; }
 }
 
 /// <summary>The <c>AutoscalerChangeResponse</c> schema, as the document defines it.</summary>
@@ -2990,6 +3238,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BootstrapRunResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/apps/{appId}/secrets/{secretId}/scope</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> ChangeAppSecretScopeAsync(
+        Guid appId, Guid secretId, AppSecretScopeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/scope";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse> ClearTicketReminderAsync(
         int number, CancellationToken ct = default)
@@ -2998,6 +3256,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/secrets/{secretId}/sync</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> ConfigureAppSecretSyncAsync(
+        Guid appId, Guid secretId, AppSecretSyncInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/sync";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers</c></summary>
@@ -3028,6 +3296,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<BlueprintCaptureResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/apps/{appId}/secrets/{secretId}</c></summary>
+    public async Task<ApiResponse> DeleteAppSecretAsync(
+        Guid appId, Guid secretId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}</c></summary>
@@ -3234,6 +3512,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<AdvisorFindingResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/apps/{appId}/secrets/{secretId}/versions</c></summary>
+    public async Task<ApiResponse<AppSecretVersionListResponse>> ListAppSecretVersionsAsync(
+        Guid appId, Guid secretId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/versions";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<AppSecretVersionListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/apps/{appId}/secrets</c></summary>
+    public async Task<ApiResponse<AppSecretListResponse>> ListAppSecretsAsync(
+        Guid appId, Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<AppSecretListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/apps</c></summary>
@@ -3565,6 +3864,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<LogQueryResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/apps/{appId}/secrets/{secretId}/refresh</c></summary>
+    public async Task<ApiResponse<AppSecretRefreshResponse>> RefreshAppSecretFromClusterAsync(
+        Guid appId, Guid secretId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/refresh";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<AppSecretRefreshResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/blueprints/{blueprintId}/steps/{stepId}</c></summary>
     public async Task<ApiResponse<BlueprintResponse>> RemoveBlueprintStepAsync(
         Guid blueprintId, Guid stepId, CancellationToken ct = default)
@@ -3634,6 +3943,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<BootstrapRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/apps/{appId}/secrets/{secretId}/rollback</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> RollbackAppSecretAsync(
+        Guid appId, Guid secretId, AppSecretRollbackInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets/{Uri.EscapeDataString(secretId.ToString())}/rollback";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan</c></summary>
@@ -3728,6 +4047,36 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<TicketSearchResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/certificates</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> SetAppCertificateAsync(
+        Guid appId, AppCertificateInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/certificates";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/oauth-clients</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> SetAppOAuthClientAsync(
+        Guid appId, AppOAuthClientInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/oauth-clients";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/secrets</c></summary>
+    public async Task<ApiResponse<AppSecretResponse>> SetAppSecretAsync(
+        Guid appId, AppSecretInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/secrets";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AppSecretResponse>.From(result);
     }
 
     /// <summary><c>PUT /api/v1/blueprints/{blueprintId}/variables/{variableId}/environments/{environmentId}</c></summary>
