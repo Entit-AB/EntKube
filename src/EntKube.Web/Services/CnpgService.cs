@@ -1338,6 +1338,14 @@ public class CnpgService(
         string owner = $"{databaseName}_owner";
         string password = GeneratePassword();
 
+        // Reach the cluster before anything is written. If EntKube has no way to talk to it (no
+        // stored kubeconfig, or the cluster is not this tenant's), the request stops here and
+        // leaves nothing behind. Writing the record first used to leave a "Creating" database that
+        // was never made: listed as if it existed, and, since a cluster's database names are
+        // unique, refusing the user's retry with the same name.
+
+        Clusters.IClusterClient client = await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct);
+
         // Create the database record.
 
         CnpgDatabase database = new()
@@ -1359,8 +1367,7 @@ public class CnpgService(
             CREATE DATABASE "{databaseName}" OWNER "{owner}";
             """;
 
-        await (await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct)).ExecuteSqlAsync(
-            cnpg.Name, cnpg.Namespace, sql, ChangeIntent.Change, ct);
+        await client.ExecuteSqlAsync(cnpg.Name, cnpg.Namespace, sql, ChangeIntent.Change, ct);
 
         // Mark as ready.
 
