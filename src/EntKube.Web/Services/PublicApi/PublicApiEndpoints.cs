@@ -399,6 +399,104 @@ public static class PublicApiEndpoints
             .WithDescription("Only for a cluster with backups configured: that is the manifest EntKube owns. The answer is what Kubernetes said.")
             .RequireApiScope("ReapplyPostgresCluster", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
 
+        // Backups, restore and upgrades. A major upgrade and a restore over the running cluster stay
+        // on the page: as written, both delete the running cluster before its replacement is known
+        // to hold the data.
+
+        api.MapGet("/postgres-clusters/{postgresClusterId:guid}/backups",
+            async Task<Results<Ok<PostgresBackupListResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return PostgresAnswer(await postgres.ListBackupsAsync(tenantId, postgresClusterId, ct),
+                backups => new PostgresBackupListResponse([.. backups.Select(PostgresBackupResponse.From)]));
+        }).WithSummary("List a Postgres cluster's backups as the cluster holds them, newest first, with each one's `backupId` for a restore.")
+            .WithDescription("Read from the cluster itself. When it cannot be asked the answer is 422 with the reason, never an empty list.")
+            .RequireApiScope("ListPostgresBackups", ApiScopes.DatabasesRead, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/backups",
+            async Task<Results<Ok<PostgresBackupResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.BackUpAsync(principal.TenantId, postgresClusterId, ct),
+                PostgresBackupResponse.From);
+        }).WithSummary("Back up a Postgres cluster now, to its backup storage. The backup runs on; `ListPostgresBackups` shows when it completes.")
+            .WithDescription("Refused (409) for a cluster without backup storage.")
+            .RequireApiScope("BackUpPostgresCluster", ApiScopes.DatabasesWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPut("/postgres-clusters/{postgresClusterId:guid}/backup-settings",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresBackupSettingsInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.SetBackupSettingsAsync(
+                    principal.TenantId, postgresClusterId, input.Schedule, input.RetentionDays, input.MaxBackups, ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Set a Postgres cluster's backup schedule, how many days of backups to keep, and how many completed backups a cleanup keeps.")
+            .WithDescription("What is not sent stays as it is; an empty `schedule` stops scheduled backups. `schedule` is a six-field cron, seconds first. Applied to the cluster at once when it has backup storage; refused (422) before anything is saved when EntKube cannot reach it.")
+            .RequireApiScope("SetPostgresBackupSettings", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/backups/cleanup",
+            async Task<Results<Ok<PostgresBackupCleanupResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.CleanUpBackupsAsync(principal.TenantId, postgresClusterId, ct),
+                cleanup => new PostgresBackupCleanupResponse(cleanup.Removed, cleanup.Limit));
+        }).WithSummary("Delete a Postgres cluster's oldest completed backups beyond its `maxBackups`; running and failed backups are kept.")
+            .WithDescription("A deleted backup can no longer be restored from. Refused (409) for an adopted cluster, whose backups are not EntKube's, and (422) when the backups cannot be listed.")
+            .ForAgents(AgentExposure.Destructive, "it deletes backups, and a deleted backup can no longer be restored from")
+            .RequireApiScope("CleanUpPostgresBackups", ApiScopes.DatabasesManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/restore",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresRestoreInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.RestoreAsync(principal.TenantId, postgresClusterId,
+                    new EntKube.Contracts.DataServices.PostgresRestore(input.Name, input.TargetTime, input.BackupId), ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Restore a Postgres cluster's backups into a new cluster beside it, under a new name; the source runs on untouched.")
+            .WithDescription("With neither `targetTime` nor `backupId` it recovers to the latest point the archive holds; with `targetTime`, to that moment; with `backupId` (from `ListPostgresBackups`), from that completed backup. The answer is the new cluster, `Restoring` until it is up. Restoring over the running cluster is not offered here.")
+            .RequireApiScope("RestorePostgresCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/upgrade",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresUpgradeInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.UpgradeAsync(principal.TenantId, postgresClusterId, input.Version ?? "", ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Upgrade a Postgres cluster within its major version, such as 18 to 18.1: CloudNativePG replaces the replicas, switches over, then replaces the old primary.")
+            .WithDescription("A different major version is refused (409): major upgrades are not offered through the API. So is an adopted cluster, whose spec is not EntKube's to rewrite.")
+            .RequireApiScope("UpgradePostgresCluster", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
         api.MapPost("/postgres-clusters/{postgresClusterId:guid}/databases",
             async Task<Results<Ok<PostgresDatabaseResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresDatabaseInput input, HttpContext ctx,
@@ -2889,6 +2987,15 @@ public static class PublicApiEndpoints
 
     /// <summary>The database to bind, and the Secret in the deployment's namespace to deliver its credentials in.</summary>
     public sealed record PostgresBindingInput(Guid DatabaseId, string? SecretName);
+
+    /// <summary>What is left out stays as it is; an empty schedule stops scheduled backups.</summary>
+    public sealed record PostgresBackupSettingsInput(string? Schedule, int? RetentionDays, int? MaxBackups);
+
+    /// <summary>The new cluster's name, and at most one of a moment to recover to or a backup to restore.</summary>
+    public sealed record PostgresRestoreInput(string? Name, DateTimeOffset? TargetTime, string? BackupId);
+
+    /// <summary>The PostgreSQL version to roll to, within the cluster's major version.</summary>
+    public sealed record PostgresUpgradeInput(string? Version);
 
     /// <summary>
     /// A request about a Postgres cluster as an answer: not the tenant's is 404, a request the page

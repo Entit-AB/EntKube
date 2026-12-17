@@ -192,6 +192,25 @@ entkube api AddPostgresBinding --deployment-id 61f... \
 A cluster EntKube has no way into is not deleted: `DeletePostgresCluster` refuses rather than
 forget a cluster that would keep running. An adopted one is let go with `UnregisterPostgresCluster`.
 
+Backups are read from the cluster itself, so listing them needs a way in: when EntKube has
+none the answer is a refusal, never an empty list. Taking a backup, setting the schedule and
+limits, and a rolling upgrade within the cluster's major version are `databases:write`;
+restoring into a new cluster and cleaning up old backups are `databases:manage`.
+
+```bash
+entkube api ListPostgresBackups --postgres-cluster-id 2e7... --json
+entkube api BackUpPostgresCluster --postgres-cluster-id 2e7...
+entkube api SetPostgresBackupSettings --postgres-cluster-id 2e7... \
+    --body '{"schedule":"0 0 2 * * *","retentionDays":14,"maxBackups":10}'
+entkube api RestorePostgresCluster --postgres-cluster-id 2e7... \
+    --body '{"name":"orders-copy","backupId":"20261201T020000"}'
+entkube api UpgradePostgresCluster --postgres-cluster-id 2e7... --body '{"version":"18.1"}'
+```
+
+A major upgrade and a restore over the running cluster are not offered here. As written, both
+delete the running cluster before its replacement is known to hold the data; they stay on the
+Databases tab until that is fixed.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

@@ -121,6 +121,17 @@ public class AgentExposureDocumentTests(GeneratedOpenApiDocumentFixture fixture)
         Find("UnregisterPostgresCluster").Note.Should().Contain("vault");
     }
 
+    /// <summary>
+    /// Cleaning up a Postgres cluster's backups is a POST, which would make it a write. It deletes
+    /// the oldest backups, and a deleted backup can no longer be restored from.
+    /// </summary>
+    [Fact]
+    public void Cleaning_up_postgres_backups_is_destructive_because_a_deleted_backup_cannot_be_restored()
+    {
+        Find("CleanUpPostgresBackups").Tier.Should().Be("destructive");
+        Find("CleanUpPostgresBackups").Note.Should().Contain("restore");
+    }
+
     [Fact]
     public void Tickets_and_scim_are_kept_from_agents()
     {
