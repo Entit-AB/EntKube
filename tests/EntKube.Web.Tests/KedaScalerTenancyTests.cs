@@ -251,6 +251,39 @@ public class KedaScalerTenancyTests : IDisposable
         stored.AppId.Should().Be(theirAppId);
     }
 
+    /// <summary>
+    /// Our own tenant, another of our apps. The update found its row by id and tenant alone, so a
+    /// change made from billing's Autoscaling tab with invoicing's autoscaler id rewrote invoicing's —
+    /// and moved it into billing. The row must be the app's own, in the environment named.
+    /// </summary>
+    [Fact]
+    public async Task Another_of_our_apps_autoscaler_cannot_be_rewritten_through_this_app()
+    {
+        Guid invoicingId = Guid.NewGuid();
+        Guid invoicingScalerId = Guid.NewGuid();
+        Guid customerId = (await db.Apps.AsNoTracking().FirstAsync(a => a.Id == appId)).CustomerId;
+        db.Apps.Add(new App { Id = invoicingId, CustomerId = customerId, Name = "invoicing" });
+        db.SaveChanges();
+        db.KedaScalers.Add(new KedaScaler
+        {
+            Id = invoicingScalerId, TenantId = tenantId, AppId = invoicingId, EnvironmentId = envId,
+            Name = "invoicing-worker", Kind = KedaScalerKind.Hpa, ScaleTargetName = "invoicing-worker",
+            MinReplicaCount = 2, MaxReplicaCount = 4, TargetCpuUtilization = 60,
+        });
+        db.SaveChanges();
+
+        Func<Task> act = () => sut.SaveHpaAsync(
+            tenantId, appId, envId, invoicingScalerId,
+            "billing-api", "Deployment", "billing-api", 1, 50, 10, null, null);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+
+        KedaScaler stored = await db.KedaScalers.AsNoTracking().FirstAsync(s => s.Id == invoicingScalerId);
+        stored.AppId.Should().Be(invoicingId);
+        stored.Name.Should().Be("invoicing-worker");
+        stored.MaxReplicaCount.Should().Be(4);
+    }
+
     [Fact]
     public async Task Another_tenants_hpa_cannot_be_rewritten_by_id()
     {

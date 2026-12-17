@@ -69,7 +69,9 @@ Beyond the page:
   Clusters: Manage, `blueprints:runs` (resume or cancel a run) Clusters: Edit, `blueprints:rollout` (start or
   promote a rollout) Lifecycle: Manage and Clusters: Manage; cancelling a rollout is `blueprints:write`, as the
   page's Lifecycle: Edit. `apps:read` Apps: View, `apps:write`
-  Deployments: Edit, `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
+  Deployments: Edit, `kyverno:read`/`kyverno:write`/`kyverno:manage` Governance: View/Edit/Manage (custom
+  YAML policies are Manage, as on the tab), `autoscaling:read` Deployments: View and `autoscaling:write`
+  Deployments: Edit (their own scopes, not `apps:write`), `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
 - **The VM console** websocket needs Virtual machines: Edit, not only membership.
