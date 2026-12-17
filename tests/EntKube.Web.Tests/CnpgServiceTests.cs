@@ -870,6 +870,71 @@ public class CnpgServiceTests : IDisposable
         secrets.Should().OnlyContain(s => s.KubernetesNamespace == "databases");
     }
 
+    /// <summary>
+    /// A user asks for a database on a cluster EntKube cannot reach at that moment. The request
+    /// fails, and that is fair. What must not happen is that it fails <em>and</em> leaves a
+    /// "Creating" record behind: the record is listed as a database that does not exist, and
+    /// because a cluster's database names are unique, it blocks the user's retry with the very
+    /// same name once the cluster is reachable again.
+    ///
+    /// <para>Reaching the cluster costs nothing to do first, so it is done before anything is
+    /// written. A failure after that point (the SQL itself) is a different case and is not what
+    /// this test is about.</para>
+    /// </summary>
+    [Fact]
+    public async Task CreateDatabaseAsync_ClusterUnreachable_LeavesNothingThatBlocksTheRetry()
+    {
+        // Arrange — a running Postgres cluster, and a second service that has no way to reach
+        // the Kubernetes cluster it lives on (as when the kubeconfig is missing or expired).
+
+        (Tenant tenant, KubernetesCluster cluster, _) = await SeedTenantWithClusterAsync();
+
+        CnpgCluster cnpg = new()
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.Id,
+            KubernetesClusterId = cluster.Id,
+            Name = "orders-cluster",
+            Namespace = "databases",
+            PostgresVersion = "18",
+            StorageSize = "10Gi",
+            Status = CnpgClusterStatus.Running
+        };
+
+        db.CnpgClusters.Add(cnpg);
+        await db.SaveChangesAsync();
+
+        CnpgService unreachable = new(dbFactory, vaultService, TestServices.NoClusterAccess,
+            new EntKube.Web.Modules.Api.CatalogApi(dbFactory),
+            new EntKube.Web.Modules.Api.DeliveryApi(dbFactory), gate, logged);
+
+        k8sFactory.Setup(f => f.ExecuteSqlAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<ChangeIntent>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        // Act — the first attempt cannot reach the cluster.
+
+        Func<Task> firstAttempt = () => unreachable.CreateDatabaseAsync(tenant.Id, cnpg.Id, "reports");
+
+        // Assert — it says why, and nothing about "reports" was recorded.
+
+        await firstAttempt.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*kubeconfig*");
+
+        using (ApplicationDbContext fresh = testDb.CreateContext())
+        {
+            bool recorded = await fresh.CnpgDatabases.AnyAsync(d => d.CnpgClusterId == cnpg.Id && d.Name == "reports");
+            recorded.Should().BeFalse("a database that was never created must not be listed as one");
+        }
+
+        // Once the cluster can be reached, the same name goes through.
+
+        CnpgDatabase retried = await sut.CreateDatabaseAsync(tenant.Id, cnpg.Id, "reports");
+
+        retried.Status.Should().Be(CnpgDatabaseStatus.Ready);
+    }
+
     // ──────── DeleteDatabaseAsync ────────
 
     /// <summary>
