@@ -4,6 +4,8 @@ using System.Text.Json.Nodes;
 using EntKube.Web.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using YamlDotNet.Core;
+using YamlDotNet.RepresentationModel;
 
 namespace EntKube.Web.Services;
 
@@ -141,6 +143,16 @@ public class KyvernoPolicyService(
         string customYaml,
         CancellationToken ct = default)
     {
+        // Applying the environment's policies puts this YAML, as written, into every app namespace
+        // of the environment. So before it is stored we make sure it is what the page says it is —
+        // a policy that admits or refuses — and not a binding, a secret or a policy that writes.
+        string? why = WhyNotACustomPolicy(customYaml);
+
+        if (why is not null)
+        {
+            throw new InvalidOperationException(why);
+        }
+
         using EntKube.Web.Data.Modules.DeliveryDbContext db = dbFactory.CreateDbContext();
         KyvernoPolicy policy = new()
         {
@@ -156,6 +168,125 @@ public class KyvernoPolicyService(
         await db.SaveChangesAsync(ct);
         return policy;
     }
+
+    /// <summary>The Kyverno kinds a custom policy may be: those that only admit or refuse, in one namespace.</summary>
+    private static readonly HashSet<string> ValidatingKinds = ["NamespacedValidatingPolicy", "NamespacedImageValidatingPolicy"];
+
+    /// <summary>
+    /// Says why a piece of YAML may not be a custom policy, or null when it may.
+    ///
+    /// <para>A custom policy is applied into every app namespace of its environment, so it must be a
+    /// <em>validating</em> policy and nothing else. A policy that mutates, generates or deletes acts
+    /// with Kyverno's own service account, which reaches well past the namespace; a cluster-wide
+    /// policy or a policy exception is not the environment's to declare; and anything that is not a
+    /// Kyverno policy at all (a ClusterRoleBinding, a Secret) has no business riding along.</para>
+    /// </summary>
+    public static string? WhyNotACustomPolicy(string? yaml)
+    {
+        // First, there has to be something to read, and it has to read as YAML.
+        if (string.IsNullOrWhiteSpace(yaml))
+        {
+            return "The policy is empty.";
+        }
+
+        YamlStream stream = [];
+
+        try
+        {
+            stream.Load(new StringReader(yaml));
+        }
+        catch (YamlException ex)
+        {
+            return $"The policy is not valid YAML: {ex.Message}";
+        }
+
+        List<YamlDocument> documents = stream.Documents
+            .Where(d => d.RootNode is not YamlScalarNode { Value: null or "" })
+            .ToList();
+
+        if (documents.Count == 0)
+        {
+            return "The policy is empty.";
+        }
+
+        // Every document counts: a validating policy cannot carry something else in with it.
+        foreach (YamlDocument document in documents)
+        {
+            if (document.RootNode is not YamlMappingNode root)
+            {
+                return "The policy is not a Kubernetes resource: each document must have an apiVersion and a kind.";
+            }
+
+            string apiVersion = Scalar(root, "apiVersion") ?? "";
+            string kind = Scalar(root, "kind") ?? "";
+
+            if (kind.Length == 0)
+            {
+                return "The policy is not a Kubernetes resource: each document must have an apiVersion and a kind.";
+            }
+
+            // The current engine's validating kinds are fine as they are.
+            if (apiVersion.StartsWith("policies.kyverno.io/", StringComparison.Ordinal) && ValidatingKinds.Contains(kind))
+            {
+                continue;
+            }
+
+            // A legacy namespaced Policy is fine when every rule only validates.
+            if (apiVersion.StartsWith("kyverno.io/", StringComparison.Ordinal) && kind == "Policy")
+            {
+                string? action = FirstChangingRuleAction(root);
+
+                if (action is not null)
+                {
+                    return $"A custom policy may only validate, and this Policy has a rule that does '{action}'.";
+                }
+
+                continue;
+            }
+
+            // Anything else — another Kyverno kind or no policy at all — is named and refused.
+            return $"A custom policy must be a NamespacedValidatingPolicy or NamespacedImageValidatingPolicy "
+                + $"(or a legacy kyverno.io Policy that only validates); '{kind}' cannot be one.";
+        }
+
+        return null;
+    }
+
+    /// <summary>The first thing other than validating that a legacy Policy's rules do, or null.</summary>
+    private static string? FirstChangingRuleAction(YamlMappingNode root)
+    {
+        if (!root.Children.TryGetValue(new YamlScalarNode("spec"), out YamlNode? spec)
+            || spec is not YamlMappingNode specMap
+            || !specMap.Children.TryGetValue(new YamlScalarNode("rules"), out YamlNode? rules)
+            || rules is not YamlSequenceNode ruleList)
+        {
+            return null;
+        }
+
+        string[] changing = ["mutate", "generate", "verifyImages"];
+
+        foreach (YamlNode rule in ruleList)
+        {
+            if (rule is not YamlMappingNode ruleMap)
+            {
+                continue;
+            }
+
+            string? action = changing.FirstOrDefault(a => ruleMap.Children.ContainsKey(new YamlScalarNode(a)));
+
+            if (action is not null)
+            {
+                return action;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? Scalar(YamlMappingNode map, string key) =>
+        map.Children.TryGetValue(new YamlScalarNode(key), out YamlNode? node) && node is YamlScalarNode scalar
+            ? scalar.Value?.Trim()
+            : null;
 
     /// <summary>Disables (deletes) a policy by ID.</summary>
     /// <param name="tenantId">
@@ -644,7 +775,13 @@ public class KyvernoPolicyService(
             EntKube.Web.Services.Clusters.IClusterClient? reachable =
                 await clusterClients.ForAsync(tenantId, cluster.Id, ct);
 
-            if (reachable is null) continue;
+            // A namespace that could not be read is said so: "nothing detected" must not stand
+            // in for "nothing there".
+            if (reachable is null)
+            {
+                result.Errors.Add($"{cluster.Name}/{ns}: no stored credential for this cluster.");
+                continue;
+            }
 
             if (!apis.TryGetValue(cluster.Id, out KyvernoApi? api))
                 apis[cluster.Id] = api = await KyvernoApi.ReadAsync(reachable, ct);
@@ -703,7 +840,11 @@ public class KyvernoPolicyService(
         ["restrict-rbac"]                   = KyvernoPolicyType.RestrictRbac,
     };
 
-    private static void ParseDiscoveredPolicies(
+    /// <summary>
+    /// Reads one list of live policies and adds what it does not already have to <paramref name="toAdd"/>.
+    /// Public so the adoption rules can be tested without a cluster.
+    /// </summary>
+    public static void ParseDiscoveredPolicies(
         string json, Guid tenantId, Guid environmentId,
         HashSet<KyvernoPolicyType> seenBuiltIns, HashSet<string> seenCustomNames,
         List<KyvernoPolicy> toAdd, KyvernoDiscoveryResult result)
@@ -759,6 +900,14 @@ public class KyvernoPolicyService(
                 string yaml;
                 try { yaml = ImportManifestSanitizer.ToYaml(JsonNode.Parse(item.GetRawText())!); }
                 catch { continue; }
+
+                // Adopted, it would be applied into every app namespace of the environment — so it is
+                // held to the same rule as a custom policy typed in, and reported when it fails it.
+                if (WhyNotACustomPolicy(yaml) is { } why)
+                {
+                    result.Errors.Add($"{name}: not adopted. {why}");
+                    continue;
+                }
 
                 toAdd.Add(new KyvernoPolicy
                 {

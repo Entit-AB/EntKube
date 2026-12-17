@@ -128,6 +128,240 @@ public static class PublicApiEndpoints
             .WithDescription("With chart versions and install status. Find the cluster's id with `ListClusters`.")
             .RequireApiScope("ListClusterComponents", ApiScopes.FleetRead);
 
+        // ── Kyverno admission policies ──
+        //
+        // The Governance tab's policies, at its levels: reading is kyverno:read (Governance: View);
+        // switching the built-in policies on, off or between audit and enforce, detecting what is live
+        // and applying is kyverno:write (Edit); custom YAML policies are kyverno:manage (Manage).
+        // Applying writes into every app namespace of the environment, as the token named below.
+
+        api.MapGet("/environments/{environmentId:guid}/kyverno-policies",
+            async Task<Results<Ok<KyvernoPolicyListResponse>, NotFound>> (
+            Guid environmentId, HttpContext ctx, EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await kyverno.ListAsync(tenantId, environmentId, ct) is { } list
+                ? TypedResults.Ok(KyvernoPolicyListResponse.From(list))
+                : TypedResults.NotFound();
+        }).WithSummary("List an environment's Kyverno admission policies: each built-in one that is on, with its mode and settings, and each custom one with its YAML.")
+            .WithDescription("Policies are stored here and take effect when applied (`ApplyKyvernoPolicies`). `kyvernoInstalled` says whether any of the environment's clusters runs Kyverno to enforce them.")
+            .RequireApiScope("ListKyvernoPolicies", ApiScopes.KyvernoRead);
+
+        api.MapGet("/environments/{environmentId:guid}/kyverno-policies/results",
+            async Task<Results<Ok<KyvernoResultsResponse>, NotFound>> (
+            Guid environmentId, HttpContext ctx, EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await kyverno.GetResultsAsync(tenantId, environmentId, ct) is { } results
+                ? TypedResults.Ok(KyvernoResultsResponse.From(results))
+                : TypedResults.NotFound();
+        }).WithSummary("Read what the environment's policies found: per policy, how many resources pass, fail or warn, and which ones need attention.")
+            .WithDescription("Read live from each app namespace's policy reports. Audit-mode findings exist only here. When `complete` is false some namespaces could not be read — `gaps` says which — and an empty list is not an all-clear.")
+            .RequireApiScope("GetKyvernoPolicyResults", ApiScopes.KyvernoRead);
+
+        api.MapPut("/environments/{environmentId:guid}/kyverno-policies/{policyType}",
+            async Task<Results<Ok<KyvernoPolicyChangeResponse>, NotFound, ProblemHttpResult>> (
+            Guid environmentId, string policyType, KyvernoPolicyInput input, HttpContext ctx,
+            EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            EntKube.Contracts.Delivery.ImageSignatureRules? signatures = input.Signatures is { } s
+                ? new([.. s.ImagePatterns ?? []], s.PublicKey, s.Issuer, s.Subject, s.Required ?? true)
+                : null;
+
+            return PolicyChangeAnswer(await kyverno.SetAsync(
+                tenantId, environmentId, policyType, input.Mode, input.Values, signatures, ct));
+        }).WithSummary("Switch a built-in Kyverno policy on in an environment, or change its mode or settings. Answers how it stood before.")
+            .WithDescription("`mode` is `Audit` (report) or `Enforce` (refuse). `RestrictImageRegistries` and `RequirePodLabels` need `values`; `VerifyImageSignatures` needs `signatures` with image patterns and a public key or a keyless issuer and subject; the others take neither. Nothing reaches a cluster until `ApplyKyvernoPolicies`.")
+            .RequireApiScope("SetKyvernoPolicy", ApiScopes.KyvernoWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/environments/{environmentId:guid}/kyverno-policies/{policyType}",
+            async Task<Results<Ok<KyvernoPolicyChangeResponse>, NotFound, ProblemHttpResult>> (
+            Guid environmentId, string policyType, HttpContext ctx,
+            EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return PolicyChangeAnswer(await kyverno.DisableAsync(tenantId, environmentId, policyType, ct));
+        }).WithSummary("Switch a built-in Kyverno policy off in an environment. Answers how it stood, so it can be put back with `SetKyvernoPolicy`.")
+            .WithDescription("Not found when the policy is not on. Its rule leaves the clusters on the next `ApplyKyvernoPolicies`.")
+            .RequireApiScope("DisableKyvernoPolicy", ApiScopes.KyvernoWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/environments/{environmentId:guid}/kyverno-policies/detect",
+            async Task<Results<Ok<KyvernoDetectionResponse>, NotFound>> (
+            Guid environmentId, HttpContext ctx, EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await kyverno.DetectAsync(tenantId, environmentId, ct) is { } found
+                ? TypedResults.Ok(KyvernoDetectionResponse.From(found))
+                : TypedResults.NotFound();
+        }).WithSummary("Read the Kyverno policies live in the environment's app namespaces and adopt the ones not yet known here.")
+            .WithDescription("Reads the clusters and changes only what is stored. A live policy that does more than validate is not adopted, and is named in `errors` with the namespaces that could not be read.")
+            .RequireApiScope("DetectKyvernoPolicies", ApiScopes.KyvernoWrite);
+
+        api.MapPost("/environments/{environmentId:guid}/kyverno-policies/apply",
+            async Task<Results<Ok<GovernanceApplyResponse>, NotFound>> (
+            Guid environmentId, HttpContext ctx, EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            // No circuit, so nobody for the gate to ask; the token is who is answerable.
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return await kyverno.ApplyAsync(principal.TenantId, environmentId, ct) is { } applied
+                ? TypedResults.Ok(GovernanceApplyResponse.From(applied))
+                : TypedResults.NotFound();
+        }).WithSummary("Apply the environment's Kyverno policies into every app namespace of it, on every cluster.")
+            .WithDescription("THIS CHANGES LIVE CLUSTERS: an Enforce policy refuses workloads that break it from then on. Each namespace is reported with what the cluster said; check `allSucceeded`.")
+            .RequireApiScope("ApplyKyvernoPolicies", ApiScopes.KyvernoWrite);
+
+        api.MapPost("/environments/{environmentId:guid}/kyverno-policies/custom",
+            async Task<Results<Ok<KyvernoPolicyResponse>, NotFound, ProblemHttpResult>> (
+            Guid environmentId, CustomKyvernoPolicyInput input, HttpContext ctx,
+            EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            EntKube.Contracts.Delivery.KyvernoCustomPolicyAdded added =
+                await kyverno.AddCustomAsync(tenantId, environmentId, input.Name ?? "", input.Mode, input.Yaml ?? "", ct);
+
+            return added.Outcome switch
+            {
+                EntKube.Contracts.Delivery.GovernanceOutcome.Done => TypedResults.Ok(KyvernoPolicyResponse.From(added.Policy!)),
+                EntKube.Contracts.Delivery.GovernanceOutcome.NotFound => TypedResults.NotFound(),
+                EntKube.Contracts.Delivery.GovernanceOutcome.Refused => TypedResults.Problem(added.Refusal, statusCode: StatusCodes.Status409Conflict),
+                _ => TypedResults.Problem(added.Refusal, statusCode: StatusCodes.Status400BadRequest),
+            };
+        }).WithSummary("Add a custom Kyverno policy to an environment: YAML of your own that every app namespace of it will be held to.")
+            .WithDescription("It must be a `NamespacedValidatingPolicy` or `NamespacedImageValidatingPolicy` (policies.kyverno.io/v1), or a legacy kyverno.io `Policy` whose rules only validate; anything else is refused. It starts in `Audit` unless `mode` says `Enforce`, and reaches the clusters on `ApplyKyvernoPolicies`.")
+            .RequireApiScope("AddCustomKyvernoPolicy", ApiScopes.KyvernoManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/environments/{environmentId:guid}/kyverno-policies/custom/{policyId:guid}",
+            async Task<Results<NoContent, NotFound>> (
+            Guid environmentId, Guid policyId, HttpContext ctx,
+            EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await kyverno.RemoveCustomAsync(tenantId, environmentId, policyId, ct) == EntKube.Contracts.Delivery.GovernanceOutcome.Done
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound();
+        }).WithSummary("Remove a custom Kyverno policy from an environment. Its YAML is gone; it leaves the clusters on the next `ApplyKyvernoPolicies`.")
+            .RequireApiScope("RemoveCustomKyvernoPolicy", ApiScopes.KyvernoManage);
+
+        // ── Autoscalers ──
+        //
+        // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
+        // ScaledObject, a plain HorizontalPodAutoscaler, or YAML. Reading is autoscaling:read
+        // (Deployments: View); everything else autoscaling:write (Deployments: Edit). An autoscaler is
+        // only reached through its own app and environment.
+
+        api.MapGet("/apps/{appId:guid}/environments/{environmentId:guid}/autoscalers",
+            async Task<Results<Ok<AutoscalerListResponse>, NotFound>> (
+            Guid appId, Guid environmentId, HttpContext ctx,
+            EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await autoscalers.ListAsync(tenantId, appId, environmentId, ct) is { } list
+                ? TypedResults.Ok(AutoscalerListResponse.From(list))
+                : TypedResults.NotFound();
+        }).WithSummary("List an app's autoscalers in an environment, with the workload each one scales and on what.")
+            .WithDescription("These are what EntKube applies. `ScanAutoscalers` shows what is actually live, including autoscalers EntKube did not write.")
+            .RequireApiScope("ListAutoscalers", ApiScopes.AutoscalingRead);
+
+        api.MapGet("/apps/{appId:guid}/environments/{environmentId:guid}/autoscalers/scan",
+            async Task<Results<Ok<AutoscalerScanResponse>, NotFound>> (
+            Guid appId, Guid environmentId, HttpContext ctx,
+            EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await autoscalers.ScanAsync(tenantId, appId, environmentId, ct) is { } scan
+                ? TypedResults.Ok(AutoscalerScanResponse.From(scan))
+                : TypedResults.NotFound();
+        }).WithSummary("Read the autoscalers live in the app's namespaces, who wrote each, and which fight over a workload.")
+            .WithDescription("Read-only. `notApplied` names configured autoscalers that are not live, and is only filled when every namespace could be read: check `errors` first.")
+            .RequireApiScope("ScanAutoscalers", ApiScopes.AutoscalingRead);
+
+        api.MapPost("/apps/{appId:guid}/environments/{environmentId:guid}/autoscalers",
+            async Task<Results<Ok<AutoscalerResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, Guid environmentId, AutoscalerInput input, HttpContext ctx,
+            EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            EntKube.Contracts.Delivery.AutoscalerChange change =
+                await autoscalers.CreateAsync(tenantId, appId, environmentId, input.ToRequest(), ct);
+
+            return change.Outcome switch
+            {
+                EntKube.Contracts.Delivery.GovernanceOutcome.Done => TypedResults.Ok(AutoscalerResponse.From(change.Current!)),
+                EntKube.Contracts.Delivery.GovernanceOutcome.NotFound => TypedResults.NotFound(),
+                EntKube.Contracts.Delivery.GovernanceOutcome.Refused => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status409Conflict),
+                _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+            };
+        }).WithSummary("Create an autoscaler for one of the app's workloads in an environment.")
+            .WithDescription("`kind` is `ScaledObject` (KEDA: `triggers` as YAML; can scale to zero), `Hpa` (a target CPU and/or memory utilization; at least one replica) or `Custom` (`yaml`). A second autoscaler on a workload that already has one is refused. It reaches the cluster on `ApplyAutoscalers`.")
+            .RequireApiScope("CreateAutoscaler", ApiScopes.AutoscalingWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/apps/{appId:guid}/environments/{environmentId:guid}/autoscalers/{autoscalerId:guid}",
+            async Task<Results<Ok<AutoscalerChangeResponse>, NotFound, ProblemHttpResult>> (
+            Guid appId, Guid environmentId, Guid autoscalerId, AutoscalerInput input, HttpContext ctx,
+            EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            EntKube.Contracts.Delivery.AutoscalerChange change =
+                await autoscalers.UpdateAsync(tenantId, appId, environmentId, autoscalerId, input.ToRequest(), ct);
+
+            return change.Outcome switch
+            {
+                EntKube.Contracts.Delivery.GovernanceOutcome.Done => TypedResults.Ok(new AutoscalerChangeResponse(
+                    AutoscalerResponse.From(change.Previous!), AutoscalerResponse.From(change.Current!))),
+                EntKube.Contracts.Delivery.GovernanceOutcome.NotFound => TypedResults.NotFound(),
+                EntKube.Contracts.Delivery.GovernanceOutcome.Refused => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status409Conflict),
+                _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+            };
+        }).WithSummary("Replace an autoscaler's settings. Answers how it was, so the change can be undone with the same call.")
+            .WithDescription("Send the whole autoscaler, as for `CreateAutoscaler`. It reaches the cluster on `ApplyAutoscalers`.")
+            .RequireApiScope("UpdateAutoscaler", ApiScopes.AutoscalingWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/apps/{appId:guid}/environments/{environmentId:guid}/autoscalers/{autoscalerId:guid}",
+            async Task<Results<NoContent, NotFound>> (
+            Guid appId, Guid environmentId, Guid autoscalerId, HttpContext ctx,
+            EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await autoscalers.DeleteAsync(tenantId, appId, environmentId, autoscalerId, ct) == EntKube.Contracts.Delivery.GovernanceOutcome.Done
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound();
+        }).WithSummary("Delete one of the app's autoscalers. The live one stays until the next `ApplyAutoscalers` no longer writes it.")
+            .RequireApiScope("DeleteAutoscaler", ApiScopes.AutoscalingWrite);
+
+        api.MapPost("/apps/{appId:guid}/environments/{environmentId:guid}/autoscalers/apply",
+            async Task<Results<Ok<GovernanceApplyResponse>, NotFound>> (
+            Guid appId, Guid environmentId, HttpContext ctx,
+            EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return await autoscalers.ApplyAsync(principal.TenantId, appId, environmentId, ct) is { } applied
+                ? TypedResults.Ok(GovernanceApplyResponse.From(applied))
+                : TypedResults.NotFound();
+        }).WithSummary("Apply the app's autoscalers into each namespace it is deployed to in the environment.")
+            .WithDescription("THIS CHANGES LIVE CLUSTERS: the autoscalers start deciding how many replicas the app's workloads run. Each namespace is reported with what the cluster said; check `allSucceeded`.")
+            .RequireApiScope("ApplyAutoscalers", ApiScopes.AutoscalingWrite);
+
         // ── Cluster blueprints ──
         //
         // The Blueprints page's recipes, at its levels: reading is blueprints:read; changing a recipe's
@@ -2183,6 +2417,40 @@ public static class PublicApiEndpoints
     /// the portal is a deliberate choice, never a default.
     /// </summary>
     public sealed record TicketNoteInput(string Text, bool? CustomerVisible = null);
+
+    /// <summary>
+    /// A built-in Kyverno policy's mode and settings. <c>Values</c> are the registries or labels of a
+    /// policy that takes a list; <c>Signatures</c> are the signing rules of <c>VerifyImageSignatures</c>.
+    /// </summary>
+    public sealed record KyvernoPolicyInput(string? Mode, List<string>? Values = null, ImageSignatureInput? Signatures = null);
+
+    /// <summary>Who signs the images admitted: a public key, or a keyless issuer and subject. Required defaults to true.</summary>
+    public sealed record ImageSignatureInput(
+        List<string>? ImagePatterns, string? PublicKey = null, string? Issuer = null, string? Subject = null, bool? Required = null);
+
+    /// <summary>A custom Kyverno policy: a name, its YAML, and <c>Audit</c> (the default) or <c>Enforce</c>.</summary>
+    public sealed record CustomKyvernoPolicyInput(string? Name, string? Yaml, string? Mode = null);
+
+    /// <summary>An autoscaler. Which fields count depends on <c>Kind</c>: ScaledObject, Hpa or Custom.</summary>
+    public sealed record AutoscalerInput(
+        string? Kind, string? Name, string? TargetName = null, string? TargetKind = null,
+        int? MinReplicas = null, int? MaxReplicas = null, int? PollingInterval = null, int? CooldownPeriod = null,
+        string? Triggers = null, int? TargetCpuUtilization = null, int? TargetMemoryUtilization = null,
+        string? Behavior = null, string? Yaml = null)
+    {
+        public EntKube.Contracts.Delivery.AutoscalerRequest ToRequest() => new(
+            Kind, Name, TargetKind, TargetName, MinReplicas, MaxReplicas, PollingInterval, CooldownPeriod,
+            Triggers, TargetCpuUtilization, TargetMemoryUtilization, Behavior, Yaml);
+    }
+
+    /// <summary>A built-in policy switched on, changed or off, as an answer: how it stood and stands, or why not.</summary>
+    private static Results<Ok<KyvernoPolicyChangeResponse>, NotFound, ProblemHttpResult> PolicyChangeAnswer(
+        EntKube.Contracts.Delivery.KyvernoPolicyChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.Delivery.GovernanceOutcome.Done => TypedResults.Ok(KyvernoPolicyChangeResponse.From(change)),
+        EntKube.Contracts.Delivery.GovernanceOutcome.NotFound => TypedResults.NotFound(),
+        _ => TypedResults.Problem(change.Refusal, statusCode: StatusCodes.Status400BadRequest),
+    };
 
     /// <summary>A blueprint's name and description.</summary>
     public sealed record BlueprintInput(string? Name, string? Description = null);

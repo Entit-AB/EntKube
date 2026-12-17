@@ -54,9 +54,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>4 → 5: deleting a blueprint. Removing one of its steps or variables is not among them:
     /// those answer the blueprint as it is afterwards.</para>
     ///
-    /// <para>5 → 6: deleting an app's secret. Nothing of it is left to describe.</para>
+    /// <para>5 → 7: removing a custom Kyverno policy and deleting an autoscaler. Switching a built-in
+    /// policy off is not among them: it answers how the policy stood, so it can be switched back.</para>
+    ///
+    /// <para>7 → 8: deleting an app's secret. Nothing of it is left to describe.</para>
     /// </summary>
-    private const int BodylessSuccesses = 6;
+    private const int BodylessSuccesses = 8;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has

@@ -340,6 +340,134 @@ public sealed record AppSecretVersionResponse
     public string? CreatedBy { get; init; }
 }
 
+/// <summary>The <c>AutoscalerChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record AutoscalerChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public AutoscalerResponse? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public AutoscalerResponse? Current { get; init; }
+}
+
+/// <summary>The <c>AutoscalerInput</c> schema, as the document defines it.</summary>
+public sealed record AutoscalerInput
+{
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("targetName")]
+    public string? TargetName { get; init; }
+
+    [JsonPropertyName("targetKind")]
+    public string? TargetKind { get; init; }
+
+    [JsonPropertyName("minReplicas")]
+    public int? MinReplicas { get; init; }
+
+    [JsonPropertyName("maxReplicas")]
+    public int? MaxReplicas { get; init; }
+
+    [JsonPropertyName("pollingInterval")]
+    public int? PollingInterval { get; init; }
+
+    [JsonPropertyName("cooldownPeriod")]
+    public int? CooldownPeriod { get; init; }
+
+    [JsonPropertyName("triggers")]
+    public string? Triggers { get; init; }
+
+    [JsonPropertyName("targetCpuUtilization")]
+    public int? TargetCpuUtilization { get; init; }
+
+    [JsonPropertyName("targetMemoryUtilization")]
+    public int? TargetMemoryUtilization { get; init; }
+
+    [JsonPropertyName("behavior")]
+    public string? Behavior { get; init; }
+
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
+}
+
+/// <summary>The <c>AutoscalerListResponse</c> schema, as the document defines it.</summary>
+public sealed record AutoscalerListResponse
+{
+    [JsonPropertyName("kedaInstalled")]
+    public bool KedaInstalled { get; init; }
+
+    [JsonPropertyName("autoscalers")]
+    public IReadOnlyList<AutoscalerResponse?>? Autoscalers { get; init; }
+}
+
+/// <summary>The <c>AutoscalerResponse</c> schema, as the document defines it.</summary>
+public sealed record AutoscalerResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("targetKind")]
+    public string? TargetKind { get; init; }
+
+    [JsonPropertyName("targetName")]
+    public string? TargetName { get; init; }
+
+    [JsonPropertyName("minReplicas")]
+    public int? MinReplicas { get; init; }
+
+    [JsonPropertyName("maxReplicas")]
+    public int? MaxReplicas { get; init; }
+
+    [JsonPropertyName("pollingInterval")]
+    public int? PollingInterval { get; init; }
+
+    [JsonPropertyName("cooldownPeriod")]
+    public int? CooldownPeriod { get; init; }
+
+    [JsonPropertyName("triggers")]
+    public string? Triggers { get; init; }
+
+    [JsonPropertyName("targetCpuUtilization")]
+    public int? TargetCpuUtilization { get; init; }
+
+    [JsonPropertyName("targetMemoryUtilization")]
+    public int? TargetMemoryUtilization { get; init; }
+
+    [JsonPropertyName("behavior")]
+    public string? Behavior { get; init; }
+
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
+}
+
+/// <summary>The <c>AutoscalerScanResponse</c> schema, as the document defines it.</summary>
+public sealed record AutoscalerScanResponse
+{
+    [JsonPropertyName("scannedTargets")]
+    public IReadOnlyList<string?>? ScannedTargets { get; init; }
+
+    [JsonPropertyName("live")]
+    public IReadOnlyList<LiveAutoscalerResponse?>? Live { get; init; }
+
+    [JsonPropertyName("errors")]
+    public IReadOnlyList<string?>? Errors { get; init; }
+
+    [JsonPropertyName("notApplied")]
+    public IReadOnlyList<string?>? NotApplied { get; init; }
+}
+
 /// <summary>The <c>BlueprintCaptureResponse</c> schema, as the document defines it.</summary>
 public sealed record BlueprintCaptureResponse
 {
@@ -1477,6 +1605,19 @@ public sealed record CostRunRateResponse
     public IReadOnlyList<CostNamespaceResponse?>? Namespaces { get; init; }
 }
 
+/// <summary>The <c>CustomKyvernoPolicyInput</c> schema, as the document defines it.</summary>
+public sealed record CustomKyvernoPolicyInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
+
+    [JsonPropertyName("mode")]
+    public string? Mode { get; init; }
+}
+
 /// <summary>The <c>DeploymentDetailResponse</c> schema, as the document defines it.</summary>
 public sealed record DeploymentDetailResponse
 {
@@ -1897,6 +2038,29 @@ public sealed record GitSourceResponse
     public DateTime? LastSyncedAt { get; init; }
 }
 
+/// <summary>The <c>GovernanceApplyResponse</c> schema, as the document defines it.</summary>
+public sealed record GovernanceApplyResponse
+{
+    [JsonPropertyName("allSucceeded")]
+    public bool AllSucceeded { get; init; }
+
+    [JsonPropertyName("targets")]
+    public IReadOnlyList<GovernanceApplyTargetResponse?>? Targets { get; init; }
+}
+
+/// <summary>The <c>GovernanceApplyTargetResponse</c> schema, as the document defines it.</summary>
+public sealed record GovernanceApplyTargetResponse
+{
+    [JsonPropertyName("target")]
+    public string? Target { get; init; }
+
+    [JsonPropertyName("success")]
+    public bool Success { get; init; }
+
+    [JsonPropertyName("output")]
+    public string? Output { get; init; }
+}
+
 /// <summary>The <c>HelmSourceChangeResponse</c> schema, as the document defines it.</summary>
 public sealed record HelmSourceChangeResponse
 {
@@ -1928,6 +2092,44 @@ public sealed record HelmValuesInput
 {
     [JsonPropertyName("values")]
     public string? Values { get; init; }
+}
+
+/// <summary>The <c>ImageSignatureInput</c> schema, as the document defines it.</summary>
+public sealed record ImageSignatureInput
+{
+    [JsonPropertyName("imagePatterns")]
+    public IReadOnlyList<string?>? ImagePatterns { get; init; }
+
+    [JsonPropertyName("publicKey")]
+    public string? PublicKey { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("subject")]
+    public string? Subject { get; init; }
+
+    [JsonPropertyName("required")]
+    public bool? Required { get; init; }
+}
+
+/// <summary>The <c>ImageSignatureRulesResponse</c> schema, as the document defines it.</summary>
+public sealed record ImageSignatureRulesResponse
+{
+    [JsonPropertyName("imagePatterns")]
+    public IReadOnlyList<string?>? ImagePatterns { get; init; }
+
+    [JsonPropertyName("publicKey")]
+    public string? PublicKey { get; init; }
+
+    [JsonPropertyName("issuer")]
+    public string? Issuer { get; init; }
+
+    [JsonPropertyName("subject")]
+    public string? Subject { get; init; }
+
+    [JsonPropertyName("required")]
+    public bool Required { get; init; }
 }
 
 /// <summary>The <c>IncidentResponse</c> schema, as the document defines it.</summary>
@@ -1962,6 +2164,217 @@ public sealed record IncidentResponse
 
     [JsonPropertyName("runbookUrl")]
     public string? RunbookUrl { get; init; }
+}
+
+/// <summary>The <c>KyvernoDetectionResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoDetectionResponse
+{
+    [JsonPropertyName("detected")]
+    public int Detected { get; init; }
+
+    [JsonPropertyName("policyNames")]
+    public IReadOnlyList<string?>? PolicyNames { get; init; }
+
+    [JsonPropertyName("errors")]
+    public IReadOnlyList<string?>? Errors { get; init; }
+}
+
+/// <summary>The <c>KyvernoFindingResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoFindingResponse
+{
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("rule")]
+    public string? Rule { get; init; }
+
+    [JsonPropertyName("result")]
+    public string? Result { get; init; }
+
+    [JsonPropertyName("message")]
+    public string? Message { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("resourceKind")]
+    public string? ResourceKind { get; init; }
+
+    [JsonPropertyName("resourceName")]
+    public string? ResourceName { get; init; }
+
+    [JsonPropertyName("timestamp")]
+    public DateTime? Timestamp { get; init; }
+}
+
+/// <summary>The <c>KyvernoPolicyChangeResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoPolicyChangeResponse
+{
+    [JsonPropertyName("previous")]
+    public object? Previous { get; init; }
+
+    [JsonPropertyName("current")]
+    public object? Current { get; init; }
+}
+
+/// <summary>The <c>KyvernoPolicyInput</c> schema, as the document defines it.</summary>
+public sealed record KyvernoPolicyInput
+{
+    [JsonPropertyName("mode")]
+    public string? Mode { get; init; }
+
+    [JsonPropertyName("values")]
+    public IReadOnlyList<string?>? Values { get; init; }
+
+    [JsonPropertyName("signatures")]
+    public object? Signatures { get; init; }
+}
+
+/// <summary>The <c>KyvernoPolicyListResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoPolicyListResponse
+{
+    [JsonPropertyName("kyvernoInstalled")]
+    public bool KyvernoInstalled { get; init; }
+
+    [JsonPropertyName("policies")]
+    public IReadOnlyList<KyvernoPolicyResponse?>? Policies { get; init; }
+}
+
+/// <summary>The <c>KyvernoPolicyResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoPolicyResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("mode")]
+    public string? Mode { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("values")]
+    public IReadOnlyList<string?>? Values { get; init; }
+
+    [JsonPropertyName("signatures")]
+    public object? Signatures { get; init; }
+
+    [JsonPropertyName("yaml")]
+    public string? Yaml { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
+}
+
+/// <summary>The <c>KyvernoPolicyResultResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoPolicyResultResponse
+{
+    [JsonPropertyName("policy")]
+    public string? Policy { get; init; }
+
+    [JsonPropertyName("pass")]
+    public int Pass { get; init; }
+
+    [JsonPropertyName("fail")]
+    public int Fail { get; init; }
+
+    [JsonPropertyName("warn")]
+    public int Warn { get; init; }
+
+    [JsonPropertyName("error")]
+    public int Error { get; init; }
+
+    [JsonPropertyName("skip")]
+    public int Skip { get; init; }
+
+    [JsonPropertyName("findings")]
+    public IReadOnlyList<KyvernoFindingResponse?>? Findings { get; init; }
+}
+
+/// <summary>The <c>KyvernoReportGapResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoReportGapResponse
+{
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("reason")]
+    public string? Reason { get; init; }
+}
+
+/// <summary>The <c>KyvernoResultsResponse</c> schema, as the document defines it.</summary>
+public sealed record KyvernoResultsResponse
+{
+    [JsonPropertyName("complete")]
+    public bool Complete { get; init; }
+
+    [JsonPropertyName("namespacesAsked")]
+    public int NamespacesAsked { get; init; }
+
+    [JsonPropertyName("namespacesRead")]
+    public int NamespacesRead { get; init; }
+
+    [JsonPropertyName("policies")]
+    public IReadOnlyList<KyvernoPolicyResultResponse?>? Policies { get; init; }
+
+    [JsonPropertyName("gaps")]
+    public IReadOnlyList<KyvernoReportGapResponse?>? Gaps { get; init; }
+}
+
+/// <summary>The <c>LiveAutoscalerResponse</c> schema, as the document defines it.</summary>
+public sealed record LiveAutoscalerResponse
+{
+    [JsonPropertyName("cluster")]
+    public string? Cluster { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("targetKind")]
+    public string? TargetKind { get; init; }
+
+    [JsonPropertyName("targetName")]
+    public string? TargetName { get; init; }
+
+    [JsonPropertyName("minReplicas")]
+    public int? MinReplicas { get; init; }
+
+    [JsonPropertyName("maxReplicas")]
+    public int? MaxReplicas { get; init; }
+
+    [JsonPropertyName("currentReplicas")]
+    public int? CurrentReplicas { get; init; }
+
+    [JsonPropertyName("desiredReplicas")]
+    public int? DesiredReplicas { get; init; }
+
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
+
+    [JsonPropertyName("statusNote")]
+    public string? StatusNote { get; init; }
+
+    [JsonPropertyName("owner")]
+    public string? Owner { get; init; }
+
+    [JsonPropertyName("ownerName")]
+    public string? OwnerName { get; init; }
+
+    [JsonPropertyName("conflict")]
+    public string? Conflict { get; init; }
 }
 
 /// <summary>The <c>LogQueryResponse</c> schema, as the document defines it.</summary>
@@ -2725,6 +3138,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BlueprintResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/environments/{environmentId}/kyverno-policies/custom</c></summary>
+    public async Task<ApiResponse<KyvernoPolicyResponse>> AddCustomKyvernoPolicyAsync(
+        Guid environmentId, CustomKyvernoPolicyInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/custom";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<KyvernoPolicyResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/notes</c></summary>
     public async Task<ApiResponse<OkResponse>> AddTicketNoteAsync(
         int number, TicketNoteInput body, CancellationToken ct = default)
@@ -2745,6 +3168,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<TicketTagsResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/apply</c></summary>
+    public async Task<ApiResponse<GovernanceApplyResponse>> ApplyAutoscalersAsync(
+        Guid appId, Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}/autoscalers/apply";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<GovernanceApplyResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/apply-breaking</c></summary>
     public async Task<ApiResponse<ComponentRunResponse>> ApplyBreakingComponentChangeAsync(
         Guid clusterId, Guid componentId, object body, CancellationToken ct = default)
@@ -2763,6 +3196,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/environments/{environmentId}/kyverno-policies/apply</c></summary>
+    public async Task<ApiResponse<GovernanceApplyResponse>> ApplyKyvernoPoliciesAsync(
+        Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/apply";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<GovernanceApplyResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/clusters/{clusterId}/bootstrap-runs</c></summary>
@@ -2825,6 +3268,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<AppSecretResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers</c></summary>
+    public async Task<ApiResponse<AutoscalerResponse>> CreateAutoscalerAsync(
+        Guid appId, Guid environmentId, AutoscalerInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}/autoscalers";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<AutoscalerResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/blueprints</c></summary>
     public async Task<ApiResponse<BlueprintResponse>> CreateBlueprintAsync(
         BlueprintInput body, CancellationToken ct = default)
@@ -2855,6 +3308,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}</c></summary>
+    public async Task<ApiResponse> DeleteAutoscalerAsync(
+        Guid appId, Guid environmentId, Guid autoscalerId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}/autoscalers/{Uri.EscapeDataString(autoscalerId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/blueprints/{blueprintId}</c></summary>
     public async Task<ApiResponse> DeleteBlueprintAsync(
         Guid blueprintId, CancellationToken ct = default)
@@ -2873,6 +3336,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/environments/{environmentId}/kyverno-policies/detect</c></summary>
+    public async Task<ApiResponse<KyvernoDetectionResponse>> DetectKyvernoPoliciesAsync(
+        Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/detect";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<KyvernoDetectionResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/environments/{environmentId}/kyverno-policies/{policyType}</c></summary>
+    public async Task<ApiResponse<KyvernoPolicyChangeResponse>> DisableKyvernoPolicyAsync(
+        Guid environmentId, string policyType, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/{Uri.EscapeDataString(policyType)}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<KyvernoPolicyChangeResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/blueprints/{blueprintId}</c></summary>
@@ -2971,6 +3454,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<IReadOnlyList<DrStatusResponse?>>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/environments/{environmentId}/kyverno-policies/results</c></summary>
+    public async Task<ApiResponse<KyvernoResultsResponse>> GetKyvernoPolicyResultsAsync(
+        Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/results";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<KyvernoResultsResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/tickets/{number}</c></summary>
     public async Task<ApiResponse<TicketResponse>> GetTicketAsync(
         int number, CancellationToken ct = default)
@@ -3050,6 +3543,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<AppResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers</c></summary>
+    public async Task<ApiResponse<AutoscalerListResponse>> ListAutoscalersAsync(
+        Guid appId, Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}/autoscalers";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<AutoscalerListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/blueprints/{blueprintId}/rollouts</c></summary>
@@ -3205,6 +3708,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<IncidentResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/environments/{environmentId}/kyverno-policies</c></summary>
+    public async Task<ApiResponse<KyvernoPolicyListResponse>> ListKyvernoPoliciesAsync(
+        Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<KyvernoPolicyListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/rollouts</c></summary>
@@ -3381,6 +3894,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BlueprintResponse>.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/environments/{environmentId}/kyverno-policies/custom/{policyId}</c></summary>
+    public async Task<ApiResponse> RemoveCustomKyvernoPolicyAsync(
+        Guid environmentId, Guid policyId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/custom/{Uri.EscapeDataString(policyId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/tags/{tag}</c></summary>
     public async Task<ApiResponse<TicketTagsResponse>> RemoveTicketTagAsync(
         int number, string tag, CancellationToken ct = default)
@@ -3430,6 +3953,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan</c></summary>
+    public async Task<ApiResponse<AutoscalerScanResponse>> ScanAutoscalersAsync(
+        Guid appId, Guid environmentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}/autoscalers/scan";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<AutoscalerScanResponse>.From(result);
     }
 
     /// <summary><c>POST /scim/v2/Users</c></summary>
@@ -3616,6 +4149,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<ManifestChangeResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/environments/{environmentId}/kyverno-policies/{policyType}</c></summary>
+    public async Task<ApiResponse<KyvernoPolicyChangeResponse>> SetKyvernoPolicyAsync(
+        Guid environmentId, string policyType, KyvernoPolicyInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/environments/{Uri.EscapeDataString(environmentId.ToString())}/kyverno-policies/{Uri.EscapeDataString(policyType)}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<KyvernoPolicyChangeResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse<OkResponse>> SetTicketReminderAsync(
         int number, TicketReminderInput body, CancellationToken ct = default)
@@ -3705,6 +4248,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<VirtualMachineActionResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}</c></summary>
+    public async Task<ApiResponse<AutoscalerChangeResponse>> UpdateAutoscalerAsync(
+        Guid appId, Guid environmentId, Guid autoscalerId, AutoscalerInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/apps/{Uri.EscapeDataString(appId.ToString())}/environments/{Uri.EscapeDataString(environmentId.ToString())}/autoscalers/{Uri.EscapeDataString(autoscalerId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<AutoscalerChangeResponse>.From(result);
     }
 
     /// <summary><c>PUT /api/v1/blueprints/{blueprintId}</c></summary>

@@ -142,6 +142,24 @@ A step's passwords are never shown; `UpdateBlueprintStep` keeps a withheld one i
 not sent. Bootstrapping and rolling out queue runs that execute in the background:
 follow them with `GetBootstrapRun` and `ListBlueprintRollouts`.
 
+Kyverno policies and autoscalers have no command of their own; they are reached this way.
+A token needs `kyverno:write` to switch built-in policies and apply them, `kyverno:manage`
+for custom YAML policies, and `autoscaling:write` for autoscalers:
+
+```bash
+entkube api SetKyvernoPolicy --environment-id 7a4... --policy-type RestrictImageRegistries \
+    --body '{"mode":"Enforce","values":["registry.example.com"]}'
+entkube api ApplyKyvernoPolicies --environment-id 7a4...
+entkube api GetKyvernoPolicyResults --environment-id 7a4... --json
+entkube api CreateAutoscaler --app-id 9c1... --environment-id 7a4... \
+    --body '{"kind":"Hpa","name":"web","targetName":"web","minReplicas":2,"maxReplicas":8,"targetCpuUtilization":70}'
+entkube api ApplyAutoscalers --app-id 9c1... --environment-id 7a4...
+```
+
+A custom policy must be a validating one — a `NamespacedValidatingPolicy`,
+`NamespacedImageValidatingPolicy`, or a legacy `Policy` whose rules only validate —
+because applying puts it into every app namespace of the environment.
+
 An app's vault has no command of its own either. A token needs `secrets:read` to list an
 app's secrets as metadata, `secrets:write` to store, rotate, re-scope, roll back and point them
 at a cluster, and `secrets:manage` to delete them. **No operation returns a value**: revealing

@@ -63,6 +63,19 @@ public class KedaScalerService(
         CancellationToken ct = default)
     {
         name = NormalizeName(name);
+
+        // A ScaledObject that names no workload scales nothing, and one with no triggers has
+        // nothing to scale on. The tab said so before saving; the API reaches here without it.
+        if (string.IsNullOrWhiteSpace(scaleTargetName))
+        {
+            throw new InvalidOperationException("Target workload name is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(triggersYaml))
+        {
+            throw new InvalidOperationException("At least one trigger is required.");
+        }
+
         using EntKube.Web.Data.Modules.DeliveryDbContext db = dbFactory.CreateDbContext();
 
         if (!await PairIsTenantsAsync(db, tenantId, appId, environmentId, ct))
@@ -74,7 +87,7 @@ public class KedaScalerService(
         await EnsureNameAvailableAsync(db, appId, environmentId, name, id, ct);
 
         KedaScaler scaler = id is { } existingId
-            ? await db.KedaScalers.FirstOrDefaultAsync(s => s.Id == existingId && s.TenantId == tenantId, ct)
+            ? await FindOwnAsync(db, tenantId, appId, environmentId, existingId, ct)
                 ?? throw new InvalidOperationException($"KEDA scaler {existingId} not found.")
             : new KedaScaler { Id = Guid.NewGuid(), TenantId = tenantId, AppId = appId, EnvironmentId = environmentId, Name = name };
 
@@ -149,7 +162,7 @@ public class KedaScalerService(
         await EnsureNameAvailableAsync(db, appId, environmentId, name, id, ct);
 
         KedaScaler scaler = id is { } existingId
-            ? await db.KedaScalers.FirstOrDefaultAsync(s => s.Id == existingId && s.TenantId == tenantId, ct)
+            ? await FindOwnAsync(db, tenantId, appId, environmentId, existingId, ct)
                 ?? throw new InvalidOperationException($"Autoscaler {existingId} not found.")
             : new KedaScaler { Id = Guid.NewGuid(), TenantId = tenantId, AppId = appId, EnvironmentId = environmentId, Name = name };
 
@@ -182,6 +195,11 @@ public class KedaScalerService(
         CancellationToken ct = default)
     {
         name = NormalizeName(name);
+
+        if (string.IsNullOrWhiteSpace(customYaml))
+        {
+            throw new InvalidOperationException("YAML is required.");
+        }
         using EntKube.Web.Data.Modules.DeliveryDbContext db = dbFactory.CreateDbContext();
 
         if (!await PairIsTenantsAsync(db, tenantId, appId, environmentId, ct))
@@ -193,7 +211,7 @@ public class KedaScalerService(
         await EnsureNameAvailableAsync(db, appId, environmentId, name, id, ct);
 
         KedaScaler scaler = id is { } existingId
-            ? await db.KedaScalers.FirstOrDefaultAsync(s => s.Id == existingId && s.TenantId == tenantId, ct)
+            ? await FindOwnAsync(db, tenantId, appId, environmentId, existingId, ct)
                 ?? throw new InvalidOperationException($"KEDA scaler {existingId} not found.")
             : new KedaScaler { Id = Guid.NewGuid(), TenantId = tenantId, AppId = appId, EnvironmentId = environmentId, Name = name };
 
@@ -287,6 +305,19 @@ public class KedaScalerService(
 
         await db.SaveChangesAsync(ct);
     }
+
+    /// <summary>
+    /// The autoscaler to change, found within the app and environment it was named through.
+    ///
+    /// <para>By id and tenant alone, a change asked for through one app landed on whichever of the
+    /// tenant's autoscalers had that id — another app's, in another environment — and moved it into
+    /// the app it was named through.</para>
+    /// </summary>
+    private static Task<KedaScaler?> FindOwnAsync(
+        EntKube.Web.Data.Modules.DeliveryDbContext db, Guid tenantId, Guid appId, Guid environmentId,
+        Guid id, CancellationToken ct) =>
+        db.KedaScalers.FirstOrDefaultAsync(
+            s => s.Id == id && s.TenantId == tenantId && s.AppId == appId && s.EnvironmentId == environmentId, ct);
 
     private static string NormalizeName(string name)
     {
