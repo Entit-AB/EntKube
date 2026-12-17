@@ -724,6 +724,171 @@ public class CnpgServiceTests : IDisposable
             .WithMessage("*backup storage*not configured*");
     }
 
+    // ──────── CleanupOldBackupsAsync ────────
+
+    /// <summary>
+    /// A cluster with backup storage and the given limit, ready for a cleanup. The Kubernetes
+    /// cluster it runs on answers deletes and records which Backup resources were removed.
+    /// </summary>
+    private async Task<(Guid TenantId, CnpgCluster Cnpg, List<string> Removed)> SeedClusterForCleanupAsync(int? maxBackups = null)
+    {
+        (Tenant tenant, KubernetesCluster cluster, StorageLink storageLink) = await SeedTenantWithClusterAsync();
+
+        CnpgCluster cnpg = new()
+        {
+            Id = Guid.NewGuid(),
+            TenantId = tenant.Id,
+            KubernetesClusterId = cluster.Id,
+            Name = "orders-pg",
+            Namespace = "databases",
+            PostgresVersion = "18",
+            StorageSize = "10Gi",
+            StorageLinkId = storageLink.Id,
+            Status = CnpgClusterStatus.Running
+        };
+
+        if (maxBackups is { } limit)
+        {
+            cnpg.MaxBackups = limit;
+        }
+
+        db.CnpgClusters.Add(cnpg);
+        await db.SaveChangesAsync();
+
+        List<string> removed = [];
+        k8sFactory.Setup(f => f.DeleteManifestAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, string, CancellationToken>((_, name, _, _, _) => removed.Add(name))
+            .Returns(Task.CompletedTask);
+
+        return (tenant.Id, cnpg, removed);
+    }
+
+    /// <summary>
+    /// The cluster's Backup resources as <c>kubectl get backups -o json</c> lists them: each one
+    /// names its cluster, its phase and when it ran.
+    /// </summary>
+    private void BackupsOnTheCluster(string clusterName, IEnumerable<(string Name, string Phase, DateTime StartedAt)> backups)
+    {
+        System.Text.Json.Nodes.JsonArray items = [];
+
+        foreach ((string name, string phase, DateTime startedAt) in backups)
+        {
+            items.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["metadata"] = new System.Text.Json.Nodes.JsonObject { ["name"] = name },
+                ["spec"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["cluster"] = new System.Text.Json.Nodes.JsonObject { ["name"] = clusterName }
+                },
+                ["status"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["phase"] = phase,
+                    ["startedAt"] = startedAt.ToString("O"),
+                    ["stoppedAt"] = startedAt.AddMinutes(5).ToString("O")
+                }
+            });
+        }
+
+        string json = new System.Text.Json.Nodes.JsonObject { ["items"] = items }.ToJsonString();
+
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(json);
+    }
+
+    /// <summary>
+    /// A cluster keeps the default 20 backups and has taken 25. Cleaning up must remove the five
+    /// oldest. It used to remove nothing: it worked from the same list the page shows, which holds
+    /// only the 20 newest, and 20 never exceeds a limit of 20. So with the default limit the
+    /// cleanup could never do anything, and with a lower one it never reached the oldest backups,
+    /// which are the ones it exists to remove.
+    /// </summary>
+    [Fact]
+    public async Task CleanupOldBackupsAsync_SeesEveryBackup_NotOnlyTheNewestTwenty()
+    {
+        // Arrange — 25 completed backups, one a day, the newest first in the list.
+
+        (Guid tenantId, CnpgCluster cnpg, List<string> removed) = await SeedClusterForCleanupAsync();
+
+        DateTime newest = new(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc);
+        List<(string Name, string Phase, DateTime StartedAt)> backups =
+            [.. Enumerable.Range(0, 25).Select(day => ($"orders-pg-day-{day:00}", "completed", newest.AddDays(-day)))];
+
+        BackupsOnTheCluster(cnpg.Name, backups);
+
+        // Act
+
+        int deleted = await sut.CleanupOldBackupsAsync(tenantId, cnpg.Id);
+
+        // Assert — exactly the five oldest went, and the twenty newest stay.
+
+        deleted.Should().Be(5);
+        removed.Should().BeEquivalentTo(
+            ["orders-pg-day-20", "orders-pg-day-21", "orders-pg-day-22", "orders-pg-day-23", "orders-pg-day-24"]);
+    }
+
+    /// <summary>
+    /// When the backups cannot be listed (the cluster does not answer, or EntKube has no way in),
+    /// the cleanup must say so. It used to answer "0 removed", which the page shows as "no cleanup
+    /// needed": a statement about backups nobody looked at.
+    /// </summary>
+    [Fact]
+    public async Task CleanupOldBackupsAsync_WhenTheBackupsCannotBeListed_SaysSoAndRemovesNothing()
+    {
+        // Arrange — the cluster refuses the list.
+
+        (Guid tenantId, CnpgCluster cnpg, List<string> removed) = await SeedClusterForCleanupAsync(maxBackups: 1);
+
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Unable to connect to the server: dial tcp: i/o timeout"));
+
+        // Act
+
+        Func<Task> cleanup = () => sut.CleanupOldBackupsAsync(tenantId, cnpg.Id);
+
+        // Assert — the answer names the problem and its cause, and nothing was touched.
+
+        await cleanup.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*could not be listed*i/o timeout*");
+
+        removed.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Only completed backups count towards the limit and only they are removed. A backup still
+    /// running is not finished; a failed one is kept so someone can see why it failed.
+    /// </summary>
+    [Fact]
+    public async Task CleanupOldBackupsAsync_LeavesRunningAndFailedBackupsAlone()
+    {
+        // Arrange — a limit of one, and older backups in every state.
+
+        (Guid tenantId, CnpgCluster cnpg, List<string> removed) = await SeedClusterForCleanupAsync(maxBackups: 1);
+
+        DateTime now = new(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc);
+        BackupsOnTheCluster(cnpg.Name,
+        [
+            ("orders-pg-running", "running", now),
+            ("orders-pg-newest", "completed", now.AddDays(-1)),
+            ("orders-pg-failed", "failed", now.AddDays(-2)),
+            ("orders-pg-older", "completed", now.AddDays(-3)),
+        ]);
+
+        // Act
+
+        int deleted = await sut.CleanupOldBackupsAsync(tenantId, cnpg.Id);
+
+        // Assert — only the older completed backup went.
+
+        deleted.Should().Be(1);
+        removed.Should().Equal("orders-pg-older");
+    }
+
     // ──────── RestoreAsync ────────
 
     [Fact]
