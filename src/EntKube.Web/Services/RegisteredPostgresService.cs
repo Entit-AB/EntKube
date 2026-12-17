@@ -210,6 +210,10 @@ public class RegisteredPostgresService(
     public async Task<RegisteredPostgresDatabase> CreateDatabaseAsync(
         Guid tenantId, Guid instanceId, string databaseName, CancellationToken ct = default)
     {
+        // The name is written into SQL run with the server's admin credentials, and into the
+        // Secret that delivers the credentials, so it is held to what both accept first.
+        PostgresNames.RequireNewDatabaseName(databaseName);
+
         (RegisteredPostgresInstance instance, KubernetesCluster cluster, string adminPassword) =
             await LoadInstanceAsync(tenantId, instanceId, ct);
 
@@ -264,6 +268,9 @@ public class RegisteredPostgresService(
         string databaseName, string ownerRole, string ownerPassword,
         CancellationToken ct = default)
     {
+        // The server's own names are kept, but drop and rotate write them into SQL later.
+        PostgresNames.RequireSafeInSql(databaseName, ownerRole);
+
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         RegisteredPostgresInstance instance = await db.RegisteredPostgresInstances
@@ -310,6 +317,10 @@ public class RegisteredPostgresService(
         RegisteredPostgresDatabase database = await db.RegisteredPostgresDatabases
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.RegisteredPostgresInstanceId == instance.Id, ct)
             ?? throw new InvalidOperationException("Database not found.");
+
+        // ⚠️ Before the drop, whose failures are swallowed: otherwise the record would go and the
+        // database would stay.
+        PostgresNames.RequireSafeInSql(database.Name, database.Owner);
 
         try
         {
@@ -533,6 +544,8 @@ public class RegisteredPostgresService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.RegisteredPostgresInstanceId == instance.Id, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        PostgresNames.RequireSafeInSql(database.Name, database.Owner);
+
         string newPassword = GeneratePassword();
 
         await (await ClusterFor(tenantId, cluster.Id, ct)).ExecuteSqlOnPodAsync(
@@ -670,6 +683,10 @@ public class RegisteredPostgresService(
         Guid tenantId, Guid dumpId, Guid cnpgClusterId, string newDatabaseName,
         CancellationToken ct = default)
     {
+        // The new database is created under this name on the CNPG cluster: checked before the
+        // dump is even fetched.
+        PostgresNames.RequireNewDatabaseName(newDatabaseName);
+
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         RegisteredPostgresDump dump = await db.RegisteredPostgresDumps
@@ -708,6 +725,9 @@ public class RegisteredPostgresService(
         Guid tenantId, Guid instanceId, Guid databaseId,
         Guid cnpgClusterId, string newDatabaseName, CancellationToken ct = default)
     {
+        // As for a restore: the new name is checked before anything is read or dumped.
+        PostgresNames.RequireNewDatabaseName(newDatabaseName);
+
         logger.LogInformation("Migrate→CNPG: start instance={InstanceId} db={DatabaseId} target={CnpgClusterId} newName={NewName}",
             instanceId, databaseId, cnpgClusterId, newDatabaseName);
 
