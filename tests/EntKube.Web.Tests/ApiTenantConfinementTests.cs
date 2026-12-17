@@ -93,6 +93,16 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         "KyvernoPolicyOperationsApi answers not-found unless the environment's TenantId is the token's, "
         + "before the service reads or writes anything, and every service call is keyed on that tenant.";
 
+    private const string PostgresReach =
+        "PostgresOperationsApi answers not-found unless the Postgres cluster's TenantId is the token's "
+        + "(and, for a database, unless it is in that cluster), before CnpgService is called — and every "
+        + "service call is keyed on the same tenant.";
+
+    private const string PostgresBindingReach =
+        "PostgresOperationsApi asks Delivery for the deployment with the token's tenant (not found "
+        + "otherwise), and a binding must be that deployment's own; the database bound must be in one "
+        + "of the tenant's Postgres clusters.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -168,6 +178,31 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                 (TenantReach.ConfinedToTheTokenTenant,
                  "The policy must be a custom one of this tenant AND of the environment in the path, so "
                  + "another environment's — or another tenant's — is not found and is left alone."),
+            ["GET /api/v1/postgres-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant, "CnpgService.GetClustersAsync: Where(c => c.TenantId == tenantId)."),
+            ["GET /api/v1/postgres-clusters/{postgresClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The Kubernetes cluster is asked of Fleet and the storage link of DataServices, both with the "
+                 + "token's tenant, before anything is created; the record is stamped with that tenant."),
+            ["POST /api/v1/postgres-clusters/import"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The Kubernetes cluster is asked of Fleet with the token's tenant before anything is read; the "
+                 + "record is stamped with that tenant."),
+            ["DELETE /api/v1/postgres-clusters/{postgresClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/unregister"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/storage"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/restart"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/reapply"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/import"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["DELETE /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/sync-credentials"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["GET /api/v1/deployments/{deploymentId}/postgres-bindings"] = (TenantReach.ConfinedToTheTokenTenant, PostgresBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/postgres-bindings"] = (TenantReach.ConfinedToTheTokenTenant, PostgresBindingReach),
+            ["DELETE /api/v1/deployments/{deploymentId}/postgres-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, PostgresBindingReach),
+
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
             ["POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
@@ -442,8 +477,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>84 → 98 with the eight Kyverno policy routes and the six autoscaler routes, one read each.</para>
     ///
     /// <para>98 → 108 with the ten routes of an app's vault, one read each.</para>
+    ///
+    /// <para>108 → 125 with the seventeen Postgres cluster routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 108;
+    private const int ApiV1PrincipalReads = 125;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -514,7 +551,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(106, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(123, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

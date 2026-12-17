@@ -808,6 +808,1272 @@
         "x-entkube-agent-tier": "destructive"
       }
     },
+    "/api/v1/postgres-clusters": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's Postgres clusters (CloudNativePG), optionally in one environment.",
+        "description": "As EntKube records them, with each one's Kubernetes cluster, size, backup settings and database count. `GetPostgresCluster` adds the databases and the live state.\n\nRequires the `databases:read` scope.",
+        "operationId": "ListPostgresClusters",
+        "parameters": [
+          {
+            "name": "environmentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create a Postgres cluster on one of the tenant's Kubernetes clusters, which must run the CloudNativePG operator.",
+        "description": "THIS STARTS A DATABASE SERVER, with its volumes. Defaults as on the page: 3 instances, version 18, 10Gi, 30 days' retention and at most 20 backups. Without `storageLinkId` it has no backups; `backupSchedule` is a six-field cron, seconds first. The answer is the record; `GetPostgresCluster` shows it come up.\n\nRequires the `databases:manage` scope.",
+        "operationId": "CreatePostgresCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresClusterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one Postgres cluster: its databases, their owners and credential Secrets, and its live pods, storage and configuration drift.",
+        "description": "Never a password. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.\n\nRequires the `databases:read` scope.",
+        "operationId": "GetPostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a Postgres cluster: its Kubernetes resources, every database in it, and their credentials in the vault.",
+        "description": "THIS DESTROYS THE DATA, and cannot be undone. Refused (409) when EntKube has no way into the Kubernetes cluster, rather than forget a cluster that would keep running.\n\nRequires the `databases:manage` scope.",
+        "operationId": "DeletePostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/postgres-clusters/import": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Adopt a Postgres cluster already running on one of the tenant's Kubernetes clusters, so EntKube can manage its databases.",
+        "description": "Reads its version, instances and size from the live Cluster resource and changes nothing there. An adopted cluster is `isExternal` and can be let go again with `UnregisterPostgresCluster`.\n\nRequires the `databases:manage` scope.",
+        "operationId": "ImportPostgresCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresClusterImportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/unregister": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Let go of an adopted Postgres cluster: EntKube forgets it and its databases' credentials, and the cluster runs on untouched.",
+        "description": "Only for a cluster that `isExternal`; one EntKube created is deleted instead (409).\n\nRequires the `databases:manage` scope.",
+        "operationId": "UnregisterPostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "unregistering deletes the databases' credentials from the vault, and nothing puts them back"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/storage": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Grow a Postgres cluster's storage; CloudNativePG resizes each instance's volume while it runs.",
+        "description": "`size` is a Kubernetes quantity larger than the current `effectiveSize`: volumes cannot shrink. Refused (422) when the storage class does not allow expansion or the current size cannot be read.\n\nRequires the `databases:write` scope.",
+        "operationId": "ExpandPostgresStorage",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresStorageInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresStorageResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/restart": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Restart a Postgres cluster's pods, replicas first, then the primary after a switchover.",
+        "description": "Connections to the primary drop briefly during the switchover.\n\nRequires the `databases:write` scope.",
+        "operationId": "RestartPostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/reapply": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Re-apply a Postgres cluster's configuration as EntKube generates it, putting right the drift `GetPostgresCluster` reports.",
+        "description": "Only for a cluster with backups configured: that is the manifest EntKube owns. The answer is what Kubernetes said.\n\nRequires the `databases:write` scope.",
+        "operationId": "ReapplyPostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresReapplyResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/databases": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create a database in a Postgres cluster, owned by a new role whose password goes into the vault.",
+        "description": "`name` is lower-case letters, digits and '-', starting with a letter, at most 57 characters, so its credentials can be a Kubernetes Secret. The owner is `<name>_owner`; `SyncPostgresDatabaseCredentials` writes the Secret named in `credentialsSecretName`.\n\nRequires the `databases:write` scope.",
+        "operationId": "CreatePostgresDatabase",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresDatabaseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresDatabaseResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/databases/import": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Record a database that already exists in a Postgres cluster, under its own names, and keep its owner's password in the vault.",
+        "description": "Nothing runs on the server. The names are kept as they are, but may not hold a quote, a backslash or a control character. The password is stored and never returned.\n\nRequires the `databases:write` scope.",
+        "operationId": "ImportPostgresDatabase",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresDatabaseImportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresDatabaseResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a database from a Postgres cluster: drop it and its owner on the server, and remove its credentials everywhere they were delivered.",
+        "description": "THIS DESTROYS THE DATA in that database, and cannot be undone. Its bindings go with it.\n\nRequires the `databases:manage` scope.",
+        "operationId": "DeletePostgresDatabase",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Give a database's owner a new password, store it in the vault, and deliver it to the cluster's namespace and every bound deployment.",
+        "description": "Apps holding the old password lose their next new connection until they read the new Secret. The password is never returned.\n\nRequires the `databases:write` scope.",
+        "operationId": "RotatePostgresDatabasePassword",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/sync-credentials": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Write a database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "SyncPostgresDatabaseCredentials",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/postgres-bindings": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the Postgres databases a deployment is bound to, and the Secret in its namespace each one's credentials are delivered in.",
+        "description": "Requires the `databases:read` scope.",
+        "operationId": "ListPostgresBindings",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresBindingListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Bind a Postgres database to a deployment: its credentials are written into a Secret in the deployment's namespace, and kept there on every rotation.",
+        "description": "`secretName` is the Secret the app reads; one database per Secret. The binding is kept when the first delivery fails, and `delivered` says so.\n\nRequires the `databases:write` scope.",
+        "operationId": "AddPostgresBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresBindingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresBindingAddedResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/postgres-bindings/{bindingId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Unbind a Postgres database from a deployment. The database stays; the Secret already in the namespace is left as it is.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "RemovePostgresBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
     "/api/v1/apps/{appId}/environments/{environmentId}/autoscalers": {
       "get": {
         "tags": [
@@ -13401,6 +14667,726 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "PostgresBindingAddedResponse": {
+        "required": [
+          "binding",
+          "delivered",
+          "deliveryError"
+        ],
+        "type": "object",
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/PostgresBindingResponse"
+          },
+          "delivered": {
+            "type": "boolean"
+          },
+          "deliveryError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresBindingInput": {
+        "required": [
+          "databaseId",
+          "secretName"
+        ],
+        "type": "object",
+        "properties": {
+          "databaseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "secretName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresBindingListResponse": {
+        "required": [
+          "bindings"
+        ],
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresBindingResponse"
+            }
+          }
+        }
+      },
+      "PostgresBindingResponse": {
+        "required": [
+          "id",
+          "databaseId",
+          "databaseName",
+          "postgresClusterId",
+          "postgresClusterName",
+          "secretName",
+          "syncEnabled",
+          "lastSyncedAt",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "databaseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "databaseName": {
+            "type": "string"
+          },
+          "postgresClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "postgresClusterName": {
+            "type": "string"
+          },
+          "secretName": {
+            "type": "string"
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PostgresClusterDetailResponse": {
+        "required": [
+          "cluster",
+          "host",
+          "databases",
+          "live",
+          "liveError"
+        ],
+        "type": "object",
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/PostgresClusterResponse"
+          },
+          "host": {
+            "type": "string"
+          },
+          "databases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresDatabaseResponse"
+            }
+          },
+          "live": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PostgresLiveStateResponse"
+              }
+            ]
+          },
+          "liveError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresClusterImportInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresClusterInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instances": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "postgresVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageLinkId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "backupSchedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxBackups": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PostgresClusterListResponse": {
+        "required": [
+          "clusters"
+        ],
+        "type": "object",
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresClusterResponse"
+            }
+          }
+        }
+      },
+      "PostgresClusterResponse": {
+        "required": [
+          "id",
+          "name",
+          "namespace",
+          "kubernetesClusterId",
+          "kubernetesClusterName",
+          "environmentId",
+          "environmentName",
+          "postgresVersion",
+          "instances",
+          "storageSize",
+          "storageLinkId",
+          "backupConfigured",
+          "backupSchedule",
+          "retentionDays",
+          "maxBackups",
+          "isExternal",
+          "status",
+          "lastError",
+          "databaseCount",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kubernetesClusterName": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environmentName": {
+            "type": "string"
+          },
+          "postgresVersion": {
+            "type": "string"
+          },
+          "instances": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "storageSize": {
+            "type": "string"
+          },
+          "storageLinkId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "backupConfigured": {
+            "type": "boolean"
+          },
+          "backupSchedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxBackups": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "isExternal": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "databaseCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PostgresDatabaseImportInput": {
+        "required": [
+          "name",
+          "owner",
+          "password"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "owner": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "password": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresDatabaseInput": {
+        "required": [
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresDatabaseResponse": {
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "status",
+          "credentialsSecretName",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "credentialsSecretName": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PostgresLiveStateResponse": {
+        "required": [
+          "phase",
+          "readyInstances",
+          "currentPrimary",
+          "currentTimeline",
+          "replicationLagBytes",
+          "pods",
+          "configurationDrift",
+          "configurationDriftText",
+          "storage"
+        ],
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string"
+          },
+          "readyInstances": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "currentPrimary": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "currentTimeline": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "replicationLagBytes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "pods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresPodResponse"
+            }
+          },
+          "configurationDrift": {
+            "type": "string"
+          },
+          "configurationDriftText": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PostgresStorageResponse"
+              }
+            ]
+          }
+        }
+      },
+      "PostgresPodResponse": {
+        "required": [
+          "name",
+          "role",
+          "status",
+          "ready",
+          "node",
+          "startTime",
+          "replicationLagBytes",
+          "restarts"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "node": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "startTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "replicationLagBytes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "restarts": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PostgresReapplyResponse": {
+        "required": [
+          "output"
+        ],
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string"
+          }
+        }
+      },
+      "PostgresStorageInput": {
+        "required": [
+          "size"
+        ],
+        "type": "object",
+        "properties": {
+          "size": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresStorageResponse": {
+        "required": [
+          "specSize",
+          "walSpecSize",
+          "storageClass",
+          "resizeInUseVolumes",
+          "allowVolumeExpansion",
+          "effectiveSize",
+          "volumes"
+        ],
+        "type": "object",
+        "properties": {
+          "specSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "walSpecSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resizeInUseVolumes": {
+            "type": "boolean"
+          },
+          "allowVolumeExpansion": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "effectiveSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresVolumeResponse"
+            }
+          }
+        }
+      },
+      "PostgresVolumeResponse": {
+        "required": [
+          "claimName",
+          "role",
+          "instance",
+          "requested",
+          "capacity",
+          "storageClass",
+          "resizing"
+        ],
+        "type": "object",
+        "properties": {
+          "claimName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "requested": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "capacity": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resizing": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

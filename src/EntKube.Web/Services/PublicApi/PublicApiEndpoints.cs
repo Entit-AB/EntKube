@@ -254,6 +254,264 @@ public static class PublicApiEndpoints
         }).WithSummary("Remove a custom Kyverno policy from an environment. Its YAML is gone; it leaves the clusters on the next `ApplyKyvernoPolicies`.")
             .RequireApiScope("RemoveCustomKyvernoPolicy", ApiScopes.KyvernoManage);
 
+        // ── Postgres clusters (CloudNativePG) ──
+        //
+        // The Databases tab's Postgres clusters, at its levels: reading is databases:read (Databases:
+        // View); the everyday work on a cluster — storage, restarts, databases, passwords, credentials
+        // and bindings — is databases:write (Edit); creating, importing, deleting and unregistering a
+        // cluster, and deleting a database, is databases:manage (Manage). No answer carries a password:
+        // credentials go from the vault into Secrets, and only the Secrets are named.
+        //
+        // Every outcome is answered the same way (PostgresAnswer): not the tenant's is 404, a request
+        // the form would not send is 400, a clash with what is there is 409, and what the cluster or
+        // the service refused after every check here passed is 422 with its reason.
+
+        api.MapGet("/postgres-clusters",
+            async Task<Ok<PostgresClusterListResponse>> (
+            Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.PostgresClusterView> clusters =
+                await postgres.ListClustersAsync(tenantId, environmentId, ct);
+
+            return TypedResults.Ok(new PostgresClusterListResponse([.. clusters.Select(PostgresClusterResponse.From)]));
+        }).WithSummary("List the tenant's Postgres clusters (CloudNativePG), optionally in one environment.")
+            .WithDescription("As EntKube records them, with each one's Kubernetes cluster, size, backup settings and database count. `GetPostgresCluster` adds the databases and the live state.")
+            .RequireApiScope("ListPostgresClusters", ApiScopes.DatabasesRead);
+
+        api.MapGet("/postgres-clusters/{postgresClusterId:guid}",
+            async Task<Results<Ok<PostgresClusterDetailResponse>, NotFound>> (
+            Guid postgresClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await postgres.GetClusterAsync(tenantId, postgresClusterId, ct) is { } detail
+                ? TypedResults.Ok(PostgresClusterDetailResponse.From(detail))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one Postgres cluster: its databases, their owners and credential Secrets, and its live pods, storage and configuration drift.")
+            .WithDescription("Never a password. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.")
+            .RequireApiScope("GetPostgresCluster", ApiScopes.DatabasesRead);
+
+        api.MapPost("/postgres-clusters",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            PostgresClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            // No circuit, so nobody for the gate to ask; the token is who is answerable.
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewPostgresCluster(
+                input.KubernetesClusterId, input.Name, input.Namespace, input.Instances, input.PostgresVersion,
+                input.StorageSize, input.StorageLinkId, input.BackupSchedule, input.RetentionDays, input.MaxBackups), ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Create a Postgres cluster on one of the tenant's Kubernetes clusters, which must run the CloudNativePG operator.")
+            .WithDescription("THIS STARTS A DATABASE SERVER, with its volumes. Defaults as on the page: 3 instances, version 18, 10Gi, 30 days' retention and at most 20 backups. Without `storageLinkId` it has no backups; `backupSchedule` is a six-field cron, seconds first. The answer is the record; `GetPostgresCluster` shows it come up.")
+            .RequireApiScope("CreatePostgresCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/import",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            PostgresClusterImportInput input, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.ImportClusterAsync(
+                principal.TenantId, input.KubernetesClusterId, input.Name ?? "", input.Namespace ?? "", ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Adopt a Postgres cluster already running on one of the tenant's Kubernetes clusters, so EntKube can manage its databases.")
+            .WithDescription("Reads its version, instances and size from the live Cluster resource and changes nothing there. An adopted cluster is `isExternal` and can be let go again with `UnregisterPostgresCluster`.")
+            .RequireApiScope("ImportPostgresCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/postgres-clusters/{postgresClusterId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.DeleteClusterAsync(principal.TenantId, postgresClusterId, ct));
+        }).WithSummary("Delete a Postgres cluster: its Kubernetes resources, every database in it, and their credentials in the vault.")
+            .WithDescription("THIS DESTROYS THE DATA, and cannot be undone. Refused (409) when EntKube has no way into the Kubernetes cluster, rather than forget a cluster that would keep running.")
+            .RequireApiScope("DeletePostgresCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/unregister",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return PostgresAnswer(await postgres.UnregisterClusterAsync(tenantId, postgresClusterId, ct));
+        }).WithSummary("Let go of an adopted Postgres cluster: EntKube forgets it and its databases' credentials, and the cluster runs on untouched.")
+            .WithDescription("Only for a cluster that `isExternal`; one EntKube created is deleted instead (409).")
+            .ForAgents(AgentExposure.Destructive, "unregistering deletes the databases' credentials from the vault, and nothing puts them back")
+            .RequireApiScope("UnregisterPostgresCluster", ApiScopes.DatabasesManage, StatusCodes.Status409Conflict);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/storage",
+            async Task<Results<Ok<PostgresStorageResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresStorageInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.ExpandStorageAsync(principal.TenantId, postgresClusterId, input.Size ?? "", ct),
+                PostgresStorageResponse.From);
+        }).WithSummary("Grow a Postgres cluster's storage; CloudNativePG resizes each instance's volume while it runs.")
+            .WithDescription("`size` is a Kubernetes quantity larger than the current `effectiveSize`: volumes cannot shrink. Refused (422) when the storage class does not allow expansion or the current size cannot be read.")
+            .RequireApiScope("ExpandPostgresStorage", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/restart",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.RestartClusterAsync(principal.TenantId, postgresClusterId, ct));
+        }).WithSummary("Restart a Postgres cluster's pods, replicas first, then the primary after a switchover.")
+            .WithDescription("Connections to the primary drop briefly during the switchover.")
+            .RequireApiScope("RestartPostgresCluster", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/reapply",
+            async Task<Results<Ok<PostgresReapplyResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.ReapplyClusterAsync(principal.TenantId, postgresClusterId, ct),
+                output => new PostgresReapplyResponse(output));
+        }).WithSummary("Re-apply a Postgres cluster's configuration as EntKube generates it, putting right the drift `GetPostgresCluster` reports.")
+            .WithDescription("Only for a cluster with backups configured: that is the manifest EntKube owns. The answer is what Kubernetes said.")
+            .RequireApiScope("ReapplyPostgresCluster", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/databases",
+            async Task<Results<Ok<PostgresDatabaseResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresDatabaseInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.CreateDatabaseAsync(principal.TenantId, postgresClusterId, input.Name ?? "", ct),
+                PostgresDatabaseResponse.From);
+        }).WithSummary("Create a database in a Postgres cluster, owned by a new role whose password goes into the vault.")
+            .WithDescription("`name` is lower-case letters, digits and '-', starting with a letter, at most 57 characters, so its credentials can be a Kubernetes Secret. The owner is `<name>_owner`; `SyncPostgresDatabaseCredentials` writes the Secret named in `credentialsSecretName`.")
+            .RequireApiScope("CreatePostgresDatabase", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/databases/import",
+            async Task<Results<Ok<PostgresDatabaseResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresDatabaseImportInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return PostgresAnswer(await postgres.ImportDatabaseAsync(
+                tenantId, postgresClusterId, input.Name ?? "", input.Owner ?? "", input.Password ?? "", ct),
+                PostgresDatabaseResponse.From);
+        }).WithSummary("Record a database that already exists in a Postgres cluster, under its own names, and keep its owner's password in the vault.")
+            .WithDescription("Nothing runs on the server. The names are kept as they are, but may not hold a quote, a backslash or a control character. The password is stored and never returned.")
+            .RequireApiScope("ImportPostgresDatabase", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/postgres-clusters/{postgresClusterId:guid}/databases/{databaseId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.DeleteDatabaseAsync(principal.TenantId, postgresClusterId, databaseId, ct));
+        }).WithSummary("Delete a database from a Postgres cluster: drop it and its owner on the server, and remove its credentials everywhere they were delivered.")
+            .WithDescription("THIS DESTROYS THE DATA in that database, and cannot be undone. Its bindings go with it.")
+            .RequireApiScope("DeletePostgresDatabase", ApiScopes.DatabasesManage, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/databases/{databaseId:guid}/rotate-password",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.RotatePasswordAsync(principal.TenantId, postgresClusterId, databaseId, ct));
+        }).WithSummary("Give a database's owner a new password, store it in the vault, and deliver it to the cluster's namespace and every bound deployment.")
+            .WithDescription("Apps holding the old password lose their next new connection until they read the new Secret. The password is never returned.")
+            .RequireApiScope("RotatePostgresDatabasePassword", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/databases/{databaseId:guid}/sync-credentials",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.SyncCredentialsAsync(principal.TenantId, postgresClusterId, databaseId, ct));
+        }).WithSummary("Write a database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.")
+            .RequireApiScope("SyncPostgresDatabaseCredentials", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/deployments/{deploymentId:guid}/postgres-bindings",
+            async Task<Results<Ok<PostgresBindingListResponse>, NotFound>> (
+            Guid deploymentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await postgres.ListBindingsAsync(tenantId, deploymentId, ct) is { } bindings
+                ? TypedResults.Ok(new PostgresBindingListResponse([.. bindings.Select(PostgresBindingResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List the Postgres databases a deployment is bound to, and the Secret in its namespace each one's credentials are delivered in.")
+            .RequireApiScope("ListPostgresBindings", ApiScopes.DatabasesRead);
+
+        api.MapPost("/deployments/{deploymentId:guid}/postgres-bindings",
+            async Task<Results<Ok<PostgresBindingAddedResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, PostgresBindingInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.AddBindingAsync(
+                principal.TenantId, deploymentId, input.DatabaseId, input.SecretName ?? "", ct),
+                PostgresBindingAddedResponse.From);
+        }).WithSummary("Bind a Postgres database to a deployment: its credentials are written into a Secret in the deployment's namespace, and kept there on every rotation.")
+            .WithDescription("`secretName` is the Secret the app reads; one database per Secret. The binding is kept when the first delivery fails, and `delivered` says so.")
+            .RequireApiScope("AddPostgresBinding", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/deployments/{deploymentId:guid}/postgres-bindings/{bindingId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return PostgresAnswer(await postgres.RemoveBindingAsync(tenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Unbind a Postgres database from a deployment. The database stays; the Secret already in the namespace is left as it is.")
+            .RequireApiScope("RemovePostgresBinding", ApiScopes.DatabasesWrite);
+
         // ── Autoscalers ──
         //
         // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
@@ -2600,6 +2858,68 @@ public static class PublicApiEndpoints
 
     /// <summary>The version to put back, from <c>ListAppSecretVersions</c>.</summary>
     public sealed record AppSecretRollbackInput(Guid VersionId);
+
+    /// <summary>
+    /// A new Postgres cluster. Only the Kubernetes cluster, the name and the namespace are required;
+    /// the rest default as on the page.
+    /// </summary>
+    public sealed record PostgresClusterInput(
+        Guid KubernetesClusterId,
+        string? Name,
+        string? Namespace,
+        int? Instances = null,
+        string? PostgresVersion = null,
+        string? StorageSize = null,
+        Guid? StorageLinkId = null,
+        string? BackupSchedule = null,
+        int? RetentionDays = null,
+        int? MaxBackups = null);
+
+    /// <summary>A Postgres cluster already running, by its name and namespace on the Kubernetes cluster.</summary>
+    public sealed record PostgresClusterImportInput(Guid KubernetesClusterId, string? Name, string? Namespace);
+
+    /// <summary>The size to grow to, a Kubernetes quantity such as <c>400Gi</c>.</summary>
+    public sealed record PostgresStorageInput(string? Size);
+
+    /// <summary>The new database's name.</summary>
+    public sealed record PostgresDatabaseInput(string? Name);
+
+    /// <summary>A database that exists on the server: its name, its owner role and that role's password.</summary>
+    public sealed record PostgresDatabaseImportInput(string? Name, string? Owner, string? Password);
+
+    /// <summary>The database to bind, and the Secret in the deployment's namespace to deliver its credentials in.</summary>
+    public sealed record PostgresBindingInput(Guid DatabaseId, string? SecretName);
+
+    /// <summary>
+    /// A request about a Postgres cluster as an answer: not the tenant's is 404, a request the page
+    /// would not send is 400, a clash with what is there is 409, and what the cluster or the service
+    /// refused after every check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> PostgresAnswer(
+        EntKube.Contracts.DataServices.PostgresChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.DataServices.PostgresOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.DataServices.PostgresOutcome.NotFound => TypedResults.NotFound(),
+        _ => PostgresRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="PostgresAnswer(EntKube.Contracts.DataServices.PostgresChange)"/>, with what was made or changed.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> PostgresAnswer<T, TResponse>(
+        EntKube.Contracts.DataServices.PostgresChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.DataServices.PostgresOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.DataServices.PostgresOutcome.NotFound => TypedResults.NotFound(),
+            _ => PostgresRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult PostgresRefusal(EntKube.Contracts.DataServices.PostgresOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.DataServices.PostgresOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.DataServices.PostgresOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
 
     /// <summary>
     /// A change to an app's vault as an answer. Refused is a conflict with what is there; Invalid

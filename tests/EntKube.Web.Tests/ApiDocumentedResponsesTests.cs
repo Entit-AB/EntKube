@@ -58,8 +58,13 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// policy off is not among them: it answers how the policy stood, so it can be switched back.</para>
     ///
     /// <para>7 → 8: deleting an app's secret. Nothing of it is left to describe.</para>
+    ///
+    /// <para>8 → 15: the Postgres clusters' deletions and actions with nothing to return — deleting
+    /// and unregistering a cluster, deleting a database, restarting, rotating a password, syncing
+    /// credentials and removing a binding. Growing storage and re-applying are not among them: they
+    /// answer the storage as it now is, and what Kubernetes said.</para>
     /// </summary>
-    private const int BodylessSuccesses = 8;
+    private const int BodylessSuccesses = 15;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -364,6 +369,18 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             // Nowhere to read the secret back from (409), or its Kubernetes Secret is not in
             // the cluster (422) — the vault's refresh.
             ["POST /api/v1/apps/{appId}/secrets/{secretId}/refresh"] = ["409", "422"],
+            // Postgres clusters: the request is wrong (400), clashes with what is there (409), or got
+            // past every check and the cluster or the service refused it (422) — PostgresAnswer.
+            ["POST /api/v1/postgres-clusters"] = ["400", "409", "422"],
+            ["POST /api/v1/postgres-clusters/import"] = ["400", "409", "422"],
+            ["DELETE /api/v1/postgres-clusters/{postgresClusterId}"] = ["409", "422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/storage"] = ["400", "422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/restart"] = ["422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/reapply"] = ["422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases"] = ["400", "409", "422"],
+            ["DELETE /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}"] = ["422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password"] = ["422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/sync-credentials"] = ["422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

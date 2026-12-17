@@ -2436,6 +2436,369 @@ public sealed record OkResponse
     public bool Ok { get; init; }
 }
 
+/// <summary>The <c>PostgresBindingAddedResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresBindingAddedResponse
+{
+    [JsonPropertyName("binding")]
+    public PostgresBindingResponse? Binding { get; init; }
+
+    [JsonPropertyName("delivered")]
+    public bool Delivered { get; init; }
+
+    [JsonPropertyName("deliveryError")]
+    public string? DeliveryError { get; init; }
+}
+
+/// <summary>The <c>PostgresBindingInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresBindingInput
+{
+    [JsonPropertyName("databaseId")]
+    public Guid DatabaseId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>PostgresBindingListResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresBindingListResponse
+{
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<PostgresBindingResponse?>? Bindings { get; init; }
+}
+
+/// <summary>The <c>PostgresBindingResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresBindingResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("databaseId")]
+    public Guid DatabaseId { get; init; }
+
+    [JsonPropertyName("databaseName")]
+    public string? DatabaseName { get; init; }
+
+    [JsonPropertyName("postgresClusterId")]
+    public Guid PostgresClusterId { get; init; }
+
+    [JsonPropertyName("postgresClusterName")]
+    public string? PostgresClusterName { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("syncEnabled")]
+    public bool SyncEnabled { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>PostgresClusterDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresClusterDetailResponse
+{
+    [JsonPropertyName("cluster")]
+    public PostgresClusterResponse? Cluster { get; init; }
+
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("databases")]
+    public IReadOnlyList<PostgresDatabaseResponse?>? Databases { get; init; }
+
+    [JsonPropertyName("live")]
+    public object? Live { get; init; }
+
+    [JsonPropertyName("liveError")]
+    public string? LiveError { get; init; }
+}
+
+/// <summary>The <c>PostgresClusterImportInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresClusterImportInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+}
+
+/// <summary>The <c>PostgresClusterInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresClusterInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("instances")]
+    public int? Instances { get; init; }
+
+    [JsonPropertyName("postgresVersion")]
+    public string? PostgresVersion { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageLinkId")]
+    public Guid? StorageLinkId { get; init; }
+
+    [JsonPropertyName("backupSchedule")]
+    public string? BackupSchedule { get; init; }
+
+    [JsonPropertyName("retentionDays")]
+    public int? RetentionDays { get; init; }
+
+    [JsonPropertyName("maxBackups")]
+    public int? MaxBackups { get; init; }
+}
+
+/// <summary>The <c>PostgresClusterListResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresClusterListResponse
+{
+    [JsonPropertyName("clusters")]
+    public IReadOnlyList<PostgresClusterResponse?>? Clusters { get; init; }
+}
+
+/// <summary>The <c>PostgresClusterResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresClusterResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("kubernetesClusterName")]
+    public string? KubernetesClusterName { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("postgresVersion")]
+    public string? PostgresVersion { get; init; }
+
+    [JsonPropertyName("instances")]
+    public int Instances { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageLinkId")]
+    public Guid? StorageLinkId { get; init; }
+
+    [JsonPropertyName("backupConfigured")]
+    public bool BackupConfigured { get; init; }
+
+    [JsonPropertyName("backupSchedule")]
+    public string? BackupSchedule { get; init; }
+
+    [JsonPropertyName("retentionDays")]
+    public int RetentionDays { get; init; }
+
+    [JsonPropertyName("maxBackups")]
+    public int MaxBackups { get; init; }
+
+    [JsonPropertyName("isExternal")]
+    public bool IsExternal { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("databaseCount")]
+    public int DatabaseCount { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>PostgresDatabaseImportInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresDatabaseImportInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("owner")]
+    public string? Owner { get; init; }
+
+    [JsonPropertyName("password")]
+    public string? Password { get; init; }
+}
+
+/// <summary>The <c>PostgresDatabaseInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresDatabaseInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+}
+
+/// <summary>The <c>PostgresDatabaseResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresDatabaseResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("owner")]
+    public string? Owner { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("credentialsSecretName")]
+    public string? CredentialsSecretName { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>PostgresLiveStateResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresLiveStateResponse
+{
+    [JsonPropertyName("phase")]
+    public string? Phase { get; init; }
+
+    [JsonPropertyName("readyInstances")]
+    public int ReadyInstances { get; init; }
+
+    [JsonPropertyName("currentPrimary")]
+    public string? CurrentPrimary { get; init; }
+
+    [JsonPropertyName("currentTimeline")]
+    public int? CurrentTimeline { get; init; }
+
+    [JsonPropertyName("replicationLagBytes")]
+    public long ReplicationLagBytes { get; init; }
+
+    [JsonPropertyName("pods")]
+    public IReadOnlyList<PostgresPodResponse?>? Pods { get; init; }
+
+    [JsonPropertyName("configurationDrift")]
+    public string? ConfigurationDrift { get; init; }
+
+    [JsonPropertyName("configurationDriftText")]
+    public string? ConfigurationDriftText { get; init; }
+
+    [JsonPropertyName("storage")]
+    public object? Storage { get; init; }
+}
+
+/// <summary>The <c>PostgresPodResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresPodResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("role")]
+    public string? Role { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("ready")]
+    public bool Ready { get; init; }
+
+    [JsonPropertyName("node")]
+    public string? Node { get; init; }
+
+    [JsonPropertyName("startTime")]
+    public DateTime? StartTime { get; init; }
+
+    [JsonPropertyName("replicationLagBytes")]
+    public long? ReplicationLagBytes { get; init; }
+
+    [JsonPropertyName("restarts")]
+    public int Restarts { get; init; }
+}
+
+/// <summary>The <c>PostgresReapplyResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresReapplyResponse
+{
+    [JsonPropertyName("output")]
+    public string? Output { get; init; }
+}
+
+/// <summary>The <c>PostgresStorageInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresStorageInput
+{
+    [JsonPropertyName("size")]
+    public string? Size { get; init; }
+}
+
+/// <summary>The <c>PostgresStorageResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresStorageResponse
+{
+    [JsonPropertyName("specSize")]
+    public string? SpecSize { get; init; }
+
+    [JsonPropertyName("walSpecSize")]
+    public string? WalSpecSize { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("resizeInUseVolumes")]
+    public bool ResizeInUseVolumes { get; init; }
+
+    [JsonPropertyName("allowVolumeExpansion")]
+    public bool? AllowVolumeExpansion { get; init; }
+
+    [JsonPropertyName("effectiveSize")]
+    public string? EffectiveSize { get; init; }
+
+    [JsonPropertyName("volumes")]
+    public IReadOnlyList<PostgresVolumeResponse?>? Volumes { get; init; }
+}
+
+/// <summary>The <c>PostgresVolumeResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresVolumeResponse
+{
+    [JsonPropertyName("claimName")]
+    public string? ClaimName { get; init; }
+
+    [JsonPropertyName("role")]
+    public string? Role { get; init; }
+
+    [JsonPropertyName("instance")]
+    public string? Instance { get; init; }
+
+    [JsonPropertyName("requested")]
+    public string? Requested { get; init; }
+
+    [JsonPropertyName("capacity")]
+    public string? Capacity { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("resizing")]
+    public string? Resizing { get; init; }
+}
+
 /// <summary>The <c>ProblemDetails</c> schema, as the document defines it.</summary>
 public sealed record ProblemDetails
 {
@@ -3148,6 +3511,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/postgres-bindings</c></summary>
+    public async Task<ApiResponse<PostgresBindingAddedResponse>> AddPostgresBindingAsync(
+        Guid deploymentId, PostgresBindingInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/postgres-bindings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresBindingAddedResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/notes</c></summary>
     public async Task<ApiResponse<OkResponse>> AddTicketNoteAsync(
         int number, TicketNoteInput body, CancellationToken ct = default)
@@ -3298,6 +3671,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BlueprintCaptureResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/postgres-clusters</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> CreatePostgresClusterAsync(
+        PostgresClusterInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/databases</c></summary>
+    public async Task<ApiResponse<PostgresDatabaseResponse>> CreatePostgresDatabaseAsync(
+        Guid postgresClusterId, PostgresDatabaseInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresDatabaseResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/apps/{appId}/secrets/{secretId}</c></summary>
     public async Task<ApiResponse> DeleteAppSecretAsync(
         Guid appId, Guid secretId, CancellationToken ct = default)
@@ -3338,6 +3731,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
+    public async Task<ApiResponse> DeletePostgresClusterAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}</c></summary>
+    public async Task<ApiResponse> DeletePostgresDatabaseAsync(
+        Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>POST /api/v1/environments/{environmentId}/kyverno-policies/detect</c></summary>
     public async Task<ApiResponse<KyvernoDetectionResponse>> DetectKyvernoPoliciesAsync(
         Guid environmentId, CancellationToken ct = default)
@@ -3356,6 +3769,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse<KyvernoPolicyChangeResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/storage</c></summary>
+    public async Task<ApiResponse<PostgresStorageResponse>> ExpandPostgresStorageAsync(
+        Guid postgresClusterId, PostgresStorageInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/storage";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresStorageResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/blueprints/{blueprintId}</c></summary>
@@ -3464,6 +3887,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoResultsResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
+    public async Task<ApiResponse<PostgresClusterDetailResponse>> GetPostgresClusterAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<PostgresClusterDetailResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/tickets/{number}</c></summary>
     public async Task<ApiResponse<TicketResponse>> GetTicketAsync(
         int number, CancellationToken ct = default)
@@ -3482,6 +3915,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<WhoAmIResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/import</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> ImportPostgresClusterAsync(
+        PostgresClusterImportInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/import";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/databases/import</c></summary>
+    public async Task<ApiResponse<PostgresDatabaseResponse>> ImportPostgresDatabaseAsync(
+        Guid postgresClusterId, PostgresDatabaseImportInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/import";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresDatabaseResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/clusters/{clusterId}/components</c></summary>
@@ -3720,6 +4173,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyListResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/postgres-bindings</c></summary>
+    public async Task<ApiResponse<PostgresBindingListResponse>> ListPostgresBindingsAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/postgres-bindings";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<PostgresBindingListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/postgres-clusters</c></summary>
+    public async Task<ApiResponse<PostgresClusterListResponse>> ListPostgresClustersAsync(
+        Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<PostgresClusterListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/rollouts</c></summary>
     public async Task<ApiResponse<IReadOnlyList<RolloutResponse?>>> ListRolloutsAsync(
         CancellationToken ct = default)
@@ -3864,6 +4338,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<LogQueryResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/reapply</c></summary>
+    public async Task<ApiResponse<PostgresReapplyResponse>> ReapplyPostgresClusterAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/reapply";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<PostgresReapplyResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/apps/{appId}/secrets/{secretId}/refresh</c></summary>
     public async Task<ApiResponse<AppSecretRefreshResponse>> RefreshAppSecretFromClusterAsync(
         Guid appId, Guid secretId, CancellationToken ct = default)
@@ -3904,6 +4388,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/postgres-bindings/{bindingId}</c></summary>
+    public async Task<ApiResponse> RemovePostgresBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/postgres-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/tags/{tag}</c></summary>
     public async Task<ApiResponse<TicketTagsResponse>> RemoveTicketTagAsync(
         int number, string tag, CancellationToken ct = default)
@@ -3923,6 +4417,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<OkResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/restart</c></summary>
+    public async Task<ApiResponse> RestartPostgresClusterAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/restart";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/clusters/{clusterId}/virtual-machines/{ns}/{name}/restart</c></summary>
@@ -3953,6 +4457,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password</c></summary>
+    public async Task<ApiResponse> RotatePostgresDatabasePasswordAsync(
+        Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/rotate-password";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan</c></summary>
@@ -4220,6 +4734,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<DeploymentSyncResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/sync-credentials</c></summary>
+    public async Task<ApiResponse> SyncPostgresDatabaseCredentialsAsync(
+        Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/sync-credentials";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall</c></summary>
     public async Task<ApiResponse<ComponentRunResponse>> UninstallComponentAsync(
         Guid clusterId, Guid componentId, CancellationToken ct = default)
@@ -4248,6 +4772,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<VirtualMachineActionResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/unregister</c></summary>
+    public async Task<ApiResponse> UnregisterPostgresClusterAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/unregister";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>PUT /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}</c></summary>

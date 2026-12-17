@@ -72,7 +72,10 @@ Beyond the page:
   Deployments: Edit, `kyverno:read`/`kyverno:write`/`kyverno:manage` Governance: View/Edit/Manage (custom
   YAML policies are Manage, as on the tab), `autoscaling:read` Deployments: View and `autoscaling:write`
   Deployments: Edit (their own scopes, not `apps:write`), `secrets:read`/`secrets:write`/`secrets:manage`
-  Secrets: View/Edit/Manage (an app's vault; no scope reads a value back), `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
+  Secrets: View/Edit/Manage (an app's vault; no scope reads a value back), `databases:read`/`databases:write`/`databases:manage`
+  Databases: View/Edit/Manage (Postgres clusters; creating, importing, deleting or unregistering one, and deleting a database,
+  are Manage, as on the tab; binding a database to a deployment is Edit, as on the app's page; no scope reads a password),
+  `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
 - **The VM console** websocket needs Virtual machines: Edit, not only membership.
