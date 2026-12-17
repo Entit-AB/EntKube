@@ -723,6 +723,20 @@ public static class ComponentCatalog
                             memory: 256Mi
                             cpu: 100m
                         """
+                },
+                // Which registry Istio's images come from, chosen per cluster. A value in istiod's
+                // values (the "subchart:istiod:" prefix), not the base chart's: the base chart pulls no
+                // image. Stored with the component beside the istiod marker, and laid over the values
+                // above on every install, upgrade and re-apply — so a mirror chosen for a cluster is not
+                // put back to Docker Hub by the next apply. Empty means the default.
+                new ComponentFormField
+                {
+                    Key = "istio-image-registry", Label = "Istio image registry",
+                    YamlPath = "subchart:istiod:global:hub", Type = FormFieldType.Text,
+                    DefaultValue = IstioReleaseLocations.ImageHub,
+                    Placeholder = "e.g. docker.io/istio, myregistry.example.com/istio",
+                    HelpText = "Where istiod and every gateway pull Istio's images from — Docker Hub by default; "
+                        + "a mirror of your own keeps the cluster up when a public registry changes its rules."
                 }
             ],
             Dependencies = ["gateway-api-crds"]
@@ -7125,10 +7139,10 @@ public static class ComponentCatalog
         {
             foreach (ComponentFormField field in entry.FormFields)
             {
-                if (field.YamlPath.StartsWith("subchart:", StringComparison.Ordinal))
+                // Only a subchart's switch names a release; a value set in its values does not.
+                if (field.IsSubchartToggle)
                 {
-                    string subchartName = field.YamlPath["subchart:".Length..];
-                    result[subchartName] = entry.Key;
+                    result[field.Subchart!] = entry.Key;
                 }
             }
         }

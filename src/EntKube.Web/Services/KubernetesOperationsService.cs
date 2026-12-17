@@ -47,6 +47,12 @@ public class ContainerInfo
 /// </summary>
 public record KubeServicePort(string? Name, int Port, string Protocol, string? AppProtocol = null);
 
+/// <summary>
+/// Where helm fetches an app's chart from: the reference handed to helm, and — for a classic repository —
+/// the alias and address registered with <c>helm repo add</c> first. Both are null when nothing is added.
+/// </summary>
+public sealed record AppChartSource(string ChartReference, string? RepositoryAlias, string? RepositoryUrl);
+
 /// <summary>A Kubernetes Service with its exposed ports.</summary>
 public record KubeServiceInfo(string Name, string Type, string? ClusterIP, List<KubeServicePort> Ports);
 
@@ -2661,31 +2667,21 @@ public class KubernetesOperationsService(
         try
         {
 
-            // Register and update the Helm repo if a URL is given.
-            string chartRef = deployment.HelmChartName;
+            // Where the chart comes from is decided first (see ChartSourceFor); a classic repository is
+            // then registered and refreshed so helm can find the chart under its alias.
+            AppChartSource source = ChartSourceFor(deployment.HelmRepoUrl, deployment.HelmChartName, releaseName);
+            string chartRef = source.ChartReference;
 
-            if (!string.IsNullOrWhiteSpace(deployment.HelmRepoUrl))
+            if (source.RepositoryUrl is not null)
             {
-                if (deployment.HelmRepoUrl.StartsWith("oci://", StringComparison.OrdinalIgnoreCase))
-                {
-                    // OCI registries cannot be added with "helm repo add" — use the full URI directly.
-                    chartRef = $"{deployment.HelmRepoUrl.TrimEnd('/')}/{deployment.HelmChartName}";
-                }
-                else
-                {
-                    string repoAlias = $"entkube-{releaseName}";
-
-                    // No --kubeconfig: `helm repo add` and `repo update` fetch an index over HTTP
-                    // and write helm's local cache. They never contact a cluster — verified by
-                    // running both with a malformed kubeconfig and with a path that does not
-                    // exist, which succeed. Passing it made them look like cluster operations in
-                    // every census of where the credential travels.
-                    await RunCliAsync("helm",
-                        $"repo add {repoAlias} {deployment.HelmRepoUrl} --force-update", ct);
-                    await RunCliAsync("helm", $"repo update {repoAlias}", ct);
-
-                    chartRef = $"{repoAlias}/{deployment.HelmChartName}";
-                }
+                // No --kubeconfig: `helm repo add` and `repo update` fetch an index over HTTP
+                // and write helm's local cache. They never contact a cluster — verified by
+                // running both with a malformed kubeconfig and with a path that does not
+                // exist, which succeed. Passing it made them look like cluster operations in
+                // every census of where the credential travels.
+                await RunCliAsync("helm",
+                    $"repo add {source.RepositoryAlias} {source.RepositoryUrl} --force-update", ct);
+                await RunCliAsync("helm", $"repo update {source.RepositoryAlias}", ct);
             }
 
             // Build the main helm upgrade --install command.
@@ -3757,6 +3753,33 @@ public class KubernetesOperationsService(
         s = System.Text.RegularExpressions.Regex.Replace(s, @"[^a-z0-9]+", "-");
         s = s.Trim('-');
         return s.Length > 53 ? s[..53].TrimEnd('-') : s;
+    }
+
+    /// <summary>
+    /// Where helm fetches an app's chart from, decided before anything is run so it can be checked on its own.
+    ///
+    /// <para>No repository: the chart name is handed to helm as it is. An OCI registry cannot be added with
+    /// <c>helm repo add</c>, so the chart is addressed by its full URI. Any other repository is registered under
+    /// an alias named after the release, and the chart is found as <c>{alias}/{chart}</c> — Istio's retired chart
+    /// bucket giving way to its replacement first.</para>
+    /// </summary>
+    public static AppChartSource ChartSourceFor(string? helmRepoUrl, string chartName, string releaseName)
+    {
+        if (string.IsNullOrWhiteSpace(helmRepoUrl))
+        {
+            return new AppChartSource(chartName, RepositoryAlias: null, RepositoryUrl: null);
+        }
+
+        if (helmRepoUrl.StartsWith("oci://", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AppChartSource($"{helmRepoUrl.TrimEnd('/')}/{chartName}", RepositoryAlias: null, RepositoryUrl: null);
+        }
+
+        // An app deployed from Istio's retired chart bucket is fetched from where Istio publishes now (see
+        // IstioReleaseLocations); every other repository is used as it was given.
+        string alias = $"entkube-{releaseName}";
+
+        return new AppChartSource($"{alias}/{chartName}", alias, IstioReleaseLocations.ChartRepository(helmRepoUrl));
     }
 
     /// <summary>

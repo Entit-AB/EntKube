@@ -417,61 +417,17 @@ public class ComponentLifecycleService(
             return new HelmExecutionResult { Success = true, Output = "" };
         }
 
-        // Parse the stored form field values from the component's HelmValues isn't
-        // how toggles work — they're stored directly. We need to read them from
-        // the catalog defaults + any override. For subchart toggles, the value is
-        // stored as part of the component's configuration via editFormFieldValues.
-        // Since these don't go into YAML, we check the catalog default.
+        // Which subcharts go on, and with what values, is decided from the stored row and the catalog alone
+        // (SubchartInstallCommands); each is then installed through the same door as every other helm run.
+        // The credential is not read here: ExecuteHelmAsync asks the seam, which answers for the right tenant.
 
         StringBuilder output = new();
         bool allSuccess = true;
 
-        foreach (ComponentFormField field in entry.FormFields)
+        foreach (HelmCommand subCommand in SubchartInstallCommands(component, entry))
         {
-            if (!field.YamlPath.StartsWith("subchart:", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            // The chart name is after the "subchart:" prefix.
-
-            string subchartName = field.YamlPath["subchart:".Length..];
-
-            // Determine if the toggle is enabled. Check if the component has stored
-            // a "false" override — otherwise default to the catalog default value.
-
-            bool enabled = IsSubchartEnabled(component, field);
-
-            if (!enabled)
-            {
-                continue;
-            }
-
-            // Build and execute the helm install for the subchart using the parent's
-            // repo URL and namespace.
-
-            string repoUrl = component.HelmRepoUrl ?? entry.HelmRepoUrl ?? "";
-            string ns = component.Namespace ?? entry.DefaultNamespace ?? "default";
-            // The credential was read here only to check it existed; ExecuteHelmAsync below asks
-            // the seam, which answers the same question — and answers it for the right tenant.
-
-            string? subchartValues = !string.IsNullOrWhiteSpace(field.SubchartDefaultValues)
-                ? field.SubchartDefaultValues
-                : null;
-
-            HelmCommand subCommand = new()
-            {
-                Operation = "upgrade --install",
-                ReleaseName = subchartName,
-                ChartReference = $"{repoUrl}/{subchartName}",
-                Namespace = ns,
-                RepoUrl = repoUrl,
-                HasValues = subchartValues is not null,
-                ValuesYaml = subchartValues
-            };
-
             HelmExecutionResult result = await ExecuteHelmAsync(tenantId, componentId, subCommand, ct);
-            output.AppendLine($"--- Subchart: {subchartName} ---");
+            output.AppendLine($"--- Subchart: {subCommand.ReleaseName} ---");
             output.AppendLine(result.Output);
 
             if (!result.Success)
@@ -488,6 +444,70 @@ public class ComponentLifecycleService(
     }
 
     /// <summary>
+    /// The helm installs a component's subcharts need: one per subchart switched on for this component,
+    /// from the parent's repository into the parent's namespace, with the catalog's values for it and every
+    /// value chosen for this cluster laid on top.
+    ///
+    /// <para>For example: istio-base installs istiod, with the registry chosen in its "Istio image registry"
+    /// field as <c>global.hub</c>. Both the switch and the choice live in the component's stored values as
+    /// <c># subchart:…=…</c> markers, so they belong to this cluster and survive every apply.</para>
+    /// </summary>
+    public static IReadOnlyList<HelmCommand> SubchartInstallCommands(ClusterComponent component, CatalogEntry entry)
+    {
+        List<HelmCommand> commands = [];
+
+        foreach (ComponentFormField toggle in entry.FormFields.Where(f => f.IsSubchartToggle))
+        {
+            // A subchart switched off for this component is not installed.
+            if (!IsSubchartEnabled(component, toggle))
+            {
+                continue;
+            }
+
+            // The subchart starts from the catalog's values for it. Each value chosen for this cluster is then
+            // laid over them; a field left empty (or never set) means its catalog default.
+            Dictionary<string, string> chosen = [];
+
+            foreach (ComponentFormField valueField in entry.FormFields
+                .Where(f => f.Subchart == toggle.Subchart && f.SubchartValuePath is not null))
+            {
+                string? stored = StoredMarkerValue(component, valueField);
+                string? value = string.IsNullOrWhiteSpace(stored) ? valueField.DefaultValue : stored;
+
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    chosen[valueField.SubchartValuePath!] = value;
+                }
+            }
+
+            string? values = !string.IsNullOrWhiteSpace(toggle.SubchartDefaultValues)
+                ? toggle.SubchartDefaultValues
+                : null;
+
+            if (chosen.Count > 0)
+            {
+                values = YamlFormMerger.MergeFormValues(values ?? "", chosen);
+            }
+
+            // Installed from the parent's repository, into the parent's namespace.
+            string repoUrl = component.HelmRepoUrl ?? entry.HelmRepoUrl ?? "";
+
+            commands.Add(new HelmCommand
+            {
+                Operation = "upgrade --install",
+                ReleaseName = toggle.Subchart!,
+                ChartReference = $"{repoUrl}/{toggle.Subchart}",
+                Namespace = component.Namespace ?? entry.DefaultNamespace ?? "default",
+                RepoUrl = repoUrl,
+                HasValues = values is not null,
+                ValuesYaml = values
+            });
+        }
+
+        return commands;
+    }
+
+    /// <summary>
     /// Determines if a subchart toggle is enabled for a component by checking
     /// whether the component's HelmValues contains a marker comment for the field.
     /// Since subchart toggles don't map to YAML paths, we check the default value
@@ -499,23 +519,33 @@ public class ComponentLifecycleService(
         // "# subchart:barman-cloud=true" or "# subchart:barman-cloud=false"
         // If no marker exists, fall back to the catalog default.
 
+        string value = StoredMarkerValue(component, field) ?? field.DefaultValue ?? "";
+
+        return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// What a "subchart:" field holds for this component: the text after <c># {YamlPath}=</c> on its marker
+    /// line in the stored values, or null when the component has no marker for it.
+    /// </summary>
+    private static string? StoredMarkerValue(ClusterComponent component, ComponentFormField field)
+    {
         string marker = $"# {field.YamlPath}=";
 
-        if (!string.IsNullOrWhiteSpace(component.HelmValues))
+        if (string.IsNullOrWhiteSpace(component.HelmValues))
         {
-            foreach (string line in component.HelmValues.Split('\n'))
+            return null;
+        }
+
+        foreach (string line in component.HelmValues.Split('\n'))
+        {
+            if (line.TrimStart().StartsWith(marker, StringComparison.Ordinal))
             {
-                if (line.TrimStart().StartsWith(marker, StringComparison.Ordinal))
-                {
-                    string value = line.TrimStart()[marker.Length..].Trim();
-                    return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
-                }
+                return line.TrimStart()[marker.Length..].Trim();
             }
         }
 
-        // No explicit override — use catalog default.
-
-        return string.Equals(field.DefaultValue, "true", StringComparison.OrdinalIgnoreCase);
+        return null;
     }
 
     /// <summary>
@@ -546,12 +576,14 @@ public class ComponentLifecycleService(
 
         foreach (ComponentFormField field in entry.FormFields)
         {
-            if (!field.YamlPath.StartsWith("subchart:", StringComparison.Ordinal))
+            // Only a subchart's switch names a release of its own; a value set in a subchart's values
+            // ("subchart:istiod:global:hub") has nothing to remove.
+            if (!field.IsSubchartToggle)
             {
                 continue;
             }
 
-            string subchartName = field.YamlPath["subchart:".Length..];
+            string subchartName = field.Subchart!;
 
             if (!IsSubchartEnabled(component, field))
             {

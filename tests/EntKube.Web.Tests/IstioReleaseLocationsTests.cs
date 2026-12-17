@@ -77,7 +77,7 @@ public class IstioReleaseLocationsTests : IDisposable
         return flag >= 0 ? File.ReadAllText(invocation.Arguments[flag + 1]) : null;
     }
 
-    private async Task SeedIstioControlPlaneAsync()
+    private async Task SeedIstioControlPlaneAsync(string? storedValues = null)
     {
         tenantId = Guid.NewGuid();
         clusterId = Guid.NewGuid();
@@ -98,6 +98,7 @@ public class IstioReleaseLocationsTests : IDisposable
             Id = componentId, ClusterId = clusterId, Name = "istio-base",
             ComponentType = "HelmChart", Namespace = "istio-system", Status = Data.ComponentStatus.Installed,
             HelmRepoUrl = RetiredCharts, HelmChartName = "base", ReleaseName = "istio-base",
+            HelmValues = storedValues,
         });
         await db.SaveChangesAsync();
 
@@ -390,6 +391,154 @@ public class IstioReleaseLocationsTests : IDisposable
 
         asked.Should().ContainSingle().Which!.Host.Should().Be("blob.istio.io");
         report.Components.Single().RepoUrl.Should().Be(CurrentCharts);
+    }
+
+    // ═══════════════════════════ The registry, chosen per cluster ═══════════════════════════
+    //
+    // Production pulls Istio's images from Entit's own mirror (entit.azurecr.io/istio). Docker Hub is the
+    // default, but a cluster's operator can choose another registry, and that choice is stored with the
+    // cluster's istio-base component — beside its "# subchart:istiod=true" marker — and reaches istiod on
+    // every install, upgrade and re-apply. Without it, the next apply would put Docker Hub back.
+
+    private const string IstioBaseWithMirror = """
+        # subchart:istiod=true
+        # subchart:istiod:global:hub=entit.azurecr.io/istio
+        """;
+
+    private static ClusterComponent IstioBaseRow(string? storedValues) => new()
+    {
+        Id = Guid.NewGuid(), ClusterId = Guid.NewGuid(), Name = "istio-base",
+        ComponentType = "HelmChart", Namespace = "istio-system", Status = Data.ComponentStatus.Installed,
+        HelmRepoUrl = RetiredCharts, HelmChartName = "base", ReleaseName = "istio-base",
+        HelmValues = storedValues,
+    };
+
+    private static CatalogEntry IstioBase => ComponentCatalog.GetByKey("istio-base")!;
+
+    [Fact]
+    public void The_control_plane_asks_which_registry_Istio_images_come_from()
+    {
+        ComponentFormField registry = IstioBase.FormFields.Single(f => f.Key == "istio-image-registry");
+
+        registry.Label.Should().Be("Istio image registry");
+        registry.Type.Should().Be(FormFieldType.Text);
+        registry.DefaultValue.Should().Be("docker.io/istio");
+
+        // istiod's global.hub, not the base chart's: the base chart pulls no image at all. Written with colons
+        // throughout, because a pseudo-path never carries a dot (ComponentFormReadBackTests).
+        registry.YamlPath.Should().Be("subchart:istiod:global:hub");
+        registry.SubchartValuePath.Should().Be("global.hub");
+        registry.HelpText.Should().Contain("Docker Hub by default");
+    }
+
+    [Fact]
+    public void The_registry_chosen_for_a_cluster_reaches_istiod()
+    {
+        IReadOnlyList<HelmCommand> commands =
+            ComponentLifecycleService.SubchartInstallCommands(IstioBaseRow(IstioBaseWithMirror), IstioBase);
+
+        HelmCommand istiod = commands.Should().ContainSingle(
+            "the registry field sets a value in istiod; it is not a chart of its own").Subject;
+        istiod.ReleaseName.Should().Be("istiod");
+        YamlFormMerger.ExtractValue(istiod.ValuesYaml!, "global.hub").Should().Be("entit.azurecr.io/istio");
+
+        // The rest of istiod's catalog values still arrive with it.
+        YamlFormMerger.ExtractValue(istiod.ValuesYaml!, "pilot.autoscaleMin").Should().Be("2");
+    }
+
+    [Theory]
+    [InlineData("# subchart:istiod=true")]
+    [InlineData("# subchart:istiod=true\n# subchart:istiod:global:hub=")]
+    [InlineData(null)]
+    public void A_cluster_that_chose_no_registry_pulls_from_Docker_Hub(string? storedValues)
+    {
+        // Production's row today, an emptied field, and a row with no values at all.
+        HelmCommand istiod = ComponentLifecycleService
+            .SubchartInstallCommands(IstioBaseRow(storedValues), IstioBase).Single();
+
+        YamlFormMerger.ExtractValue(istiod.ValuesYaml!, "global.hub").Should().Be("docker.io/istio");
+    }
+
+    [Fact]
+    public void A_control_plane_without_istiod_installs_no_subchart()
+    {
+        ComponentLifecycleService
+            .SubchartInstallCommands(IstioBaseRow("# subchart:istiod=false\n# subchart:istiod:global:hub=entit.azurecr.io/istio"), IstioBase)
+            .Should().BeEmpty();
+    }
+
+    [Fact]
+    public void The_registry_field_is_not_mistaken_for_a_subchart_release()
+    {
+        // A scan pairs each subchart release on a cluster with its parent; "istiod:global:hub" is no release.
+        ComponentCatalog.GetSubchartParents().Keys.Should().NotContain(name => name.Contains(':'));
+    }
+
+    [Fact]
+    public async Task Removing_the_control_plane_removes_istiod_and_nothing_named_after_the_registry_field()
+    {
+        await SeedIstioControlPlaneAsync(IstioBaseWithMirror);
+
+        await sut.UninstallSubchartsAsync(tenantId, componentId);
+
+        helm.Select(h => h.Invocation.ReleaseName).Should().Equal("istiod");
+    }
+
+    [Fact]
+    public async Task A_mirror_chosen_for_the_cluster_reaches_helm_exactly_as_written()
+    {
+        // From the stored row to the values file helm reads. (The repo URL is cleared only so the test does
+        // not run `helm repo add` on the machine it runs on.)
+        await SeedIstioControlPlaneAsync(IstioBaseWithMirror);
+        ClusterComponent row = await db.ClusterComponents.SingleAsync(c => c.Id == componentId);
+
+        HelmCommand istiod = ComponentLifecycleService.SubchartInstallCommands(row, IstioBase).Single();
+        istiod.RepoUrl = null;
+
+        HelmExecutionResult result = await sut.ExecuteHelmAsync(tenantId, componentId, istiod);
+
+        result.Success.Should().BeTrue(result.Output);
+        (HelmInvocation invocation, string? values) = helm.Should().ContainSingle().Subject;
+        invocation.Arguments.Should().Contain($"{CurrentCharts}/istiod");
+        values.Should().Contain("hub: entit.azurecr.io/istio");
+        YamlFormMerger.ExtractValue(values!, "global.hub").Should().Be("entit.azurecr.io/istio");
+    }
+
+    [Fact]
+    public async Task A_retired_registry_typed_into_the_field_still_gives_way_to_Docker_Hub()
+    {
+        await SeedIstioControlPlaneAsync("# subchart:istiod=true\n# subchart:istiod:global:hub=registry.istio.io/release");
+        ClusterComponent row = await db.ClusterComponents.SingleAsync(c => c.Id == componentId);
+
+        HelmCommand istiod = ComponentLifecycleService.SubchartInstallCommands(row, IstioBase).Single();
+        istiod.RepoUrl = null;
+
+        await sut.ExecuteHelmAsync(tenantId, componentId, istiod);
+
+        YamlFormMerger.ExtractValue(helm.Single().Values!, "global.hub").Should().Be("docker.io/istio");
+    }
+
+    // ═══════════════════════════ Istio deployed as an app ═══════════════════════════
+
+    [Fact]
+    public void An_app_installed_from_the_retired_bucket_is_fetched_from_the_replacement()
+    {
+        AppChartSource source = KubernetesOperationsService.ChartSourceFor(RetiredCharts, "istiod", "istio-cp");
+
+        source.RepositoryUrl.Should().Be(CurrentCharts);
+        source.ChartReference.Should().Be("entkube-istio-cp/istiod");
+    }
+
+    [Theory]
+    [InlineData("https://charts.jetstack.io", "entkube-certs/cert-manager", "https://charts.jetstack.io")]
+    [InlineData("oci://ghcr.io/istio/release/charts", "oci://ghcr.io/istio/release/charts/cert-manager", null)]
+    [InlineData(null, "cert-manager", null)]
+    public void An_app_from_anywhere_else_is_fetched_as_before(string? repoUrl, string chartReference, string? repositoryToAdd)
+    {
+        AppChartSource source = KubernetesOperationsService.ChartSourceFor(repoUrl, "cert-manager", "certs");
+
+        source.ChartReference.Should().Be(chartReference);
+        source.RepositoryUrl.Should().Be(repositoryToAdd);
     }
 
     private sealed class RecordingIndex(List<Uri?> asked) : HttpMessageHandler
