@@ -189,6 +189,25 @@ public static class ApiScopes
     /// </summary>
     public const string KyvernoManage = "kyverno:manage";
 
+    /// <summary>
+    /// The tenant's Postgres clusters (CloudNativePG), their databases and live state, and which
+    /// deployments each database is bound to. Names and Secret names only: never a password.
+    /// </summary>
+    public const string DatabasesRead = "databases:read";
+
+    /// <summary>
+    /// The everyday work on a Postgres cluster, as the Databases tab's Edit: grow its storage,
+    /// restart or re-apply it, add and import databases, rotate their passwords and deliver their
+    /// credentials, and bind them to a deployment.
+    /// </summary>
+    public const string DatabasesWrite = "databases:write";
+
+    /// <summary>
+    /// Create, import, delete and unregister Postgres clusters, and delete a database — what the tab
+    /// keeps at Databases: Manage, because each either starts something that costs or ends data.
+    /// </summary>
+    public const string DatabasesManage = "databases:manage";
+
     /// <summary>An app's autoscalers in an environment, and the ones actually live on its clusters.</summary>
     public const string AutoscalingRead = "autoscaling:read";
 
@@ -286,6 +305,12 @@ public static class ApiScopes
         KyvernoWrite => [(EntKube.Web.Data.TenantFeature.Governance, EntKube.Web.Data.AccessLevel.Edit)],
         KyvernoManage => [(EntKube.Web.Data.TenantFeature.Governance, EntKube.Web.Data.AccessLevel.Manage)],
         AutoscalingRead => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.View)],
+        // The Databases tab's levels. Binding a database to a deployment is asked on the app's
+        // page, and at Databases: Edit there too.
+        DatabasesRead => [(EntKube.Web.Data.TenantFeature.Databases, EntKube.Web.Data.AccessLevel.View)],
+        DatabasesWrite => [(EntKube.Web.Data.TenantFeature.Databases, EntKube.Web.Data.AccessLevel.Edit)],
+        DatabasesManage => [(EntKube.Web.Data.TenantFeature.Databases, EntKube.Web.Data.AccessLevel.Manage)],
+
         AutoscalingWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
 
         SecretsRead => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.View)],
@@ -309,7 +334,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -454,6 +479,42 @@ public static class ApiScopes
         [KyvernoManage] = new("Add and remove", [
             new("custom Kyverno validating policies written as YAML, which every app namespace of the environment is held to",
                 ["POST /environments/{}/kyverno-policies/custom", "DELETE /environments/{}/kyverno-policies/custom/{}"]),
+        ]),
+
+        [DatabasesRead] = new("Read", [
+            new("Postgres clusters, their databases and owners, and their live pods, storage and drift",
+                ["GET /postgres-clusters", "GET /postgres-clusters/{}"]),
+            new("which Postgres databases a deployment is bound to, and the Secret each is delivered in",
+                ["GET /deployments/{}/postgres-bindings"]),
+        ]),
+
+        // ⚠️ Rotating and syncing write database credentials into live Secrets, and binding sends
+        // them into a deployment's namespace: spelled out, as secret delivery is under apps:write.
+        [DatabasesWrite] = new("Change, restart, add and deliver", [
+            new("a Postgres cluster's storage size, a restart of it and a re-apply of its configuration",
+                [
+                    "POST /postgres-clusters/{}/storage", "POST /postgres-clusters/{}/restart",
+                    "POST /postgres-clusters/{}/reapply",
+                ]),
+            new("new and imported databases in a Postgres cluster",
+                ["POST /postgres-clusters/{}/databases", "POST /postgres-clusters/{}/databases/import"]),
+            new("a database's password rotated, and its credentials delivered into its cluster and every bound deployment",
+                [
+                    "POST /postgres-clusters/{}/databases/{}/rotate-password",
+                    "POST /postgres-clusters/{}/databases/{}/sync-credentials",
+                ]),
+            new("a deployment's bindings to Postgres databases, which put the credentials in its namespace",
+                ["POST /deployments/{}/postgres-bindings", "DELETE /deployments/{}/postgres-bindings/{}"]),
+        ]),
+
+        [DatabasesManage] = new("Create, import, delete and unregister", [
+            new("Postgres clusters, deleting one with all its databases and data",
+                [
+                    "POST /postgres-clusters", "POST /postgres-clusters/import",
+                    "DELETE /postgres-clusters/{}", "POST /postgres-clusters/{}/unregister",
+                ]),
+            new("a Postgres database, dropping it and its owner on the server",
+                ["DELETE /postgres-clusters/{}/databases/{}"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

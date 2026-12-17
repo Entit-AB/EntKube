@@ -173,6 +173,25 @@ entkube api ConfigureAppSecretSync --app-id 9c1... --secret-id 52e... \
 entkube api SyncAppSecrets --app-id 9c1...
 ```
 
+Postgres clusters (CloudNativePG) are reached the same way. A token needs `databases:read` to
+list them and their databases, `databases:write` for the everyday work — growing storage,
+restarting, re-applying, adding and importing databases, rotating passwords, delivering
+credentials and binding a database to a deployment — and `databases:manage` to create, import,
+delete or unregister a cluster and to delete a database. **No operation returns a password**:
+credentials go from the vault into Secrets, and only the Secrets' names come back.
+
+```bash
+entkube api CreatePostgresCluster \
+    --body '{"kubernetesClusterId":"0d8...","name":"orders","namespace":"databases","storageLinkId":"5b1..."}'
+entkube api GetPostgresCluster --postgres-cluster-id 2e7... --json
+entkube api CreatePostgresDatabase --postgres-cluster-id 2e7... --body '{"name":"orders"}'
+entkube api AddPostgresBinding --deployment-id 61f... \
+    --body '{"databaseId":"c40...","secretName":"shop-db"}'
+```
+
+A cluster EntKube has no way into is not deleted: `DeletePostgresCluster` refuses rather than
+forget a cluster that would keep running. An adopted one is let go with `UnregisterPostgresCluster`.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

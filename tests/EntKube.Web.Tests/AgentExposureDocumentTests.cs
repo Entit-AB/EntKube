@@ -110,6 +110,17 @@ public class AgentExposureDocumentTests(GeneratedOpenApiDocumentFixture fixture)
         Find("SetCostRate").Note.Should().Contain("invoice");
     }
 
+    /// <summary>
+    /// Unregistering a Postgres cluster is a POST, which would default to a write — but it deletes
+    /// the databases' credentials from the vault, and nothing puts them back.
+    /// </summary>
+    [Fact]
+    public void Letting_go_of_a_postgres_cluster_is_destructive_because_its_credentials_go()
+    {
+        Find("UnregisterPostgresCluster").Tier.Should().Be("destructive");
+        Find("UnregisterPostgresCluster").Note.Should().Contain("vault");
+    }
+
     [Fact]
     public void Tickets_and_scim_are_kept_from_agents()
     {

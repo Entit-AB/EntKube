@@ -2513,3 +2513,148 @@ public sealed record AppSecretVersionListResponse(IReadOnlyList<AppSecretVersion
 
 /// <summary>What reading a secret back from its cluster found: <c>Updated</c> or <c>Unchanged</c>, and the secret as it now is.</summary>
 public sealed record AppSecretRefreshResponse(string Result, AppSecretResponse Secret);
+
+// ── Postgres clusters (CloudNativePG) ──
+
+/// <summary>
+/// A Postgres cluster as EntKube records it. <c>isExternal</c> means adopted rather than created
+/// here: it can be unregistered. <c>status</c> is Creating, Running, Upgrading, Restoring, Failed or
+/// Deleting.
+/// </summary>
+public sealed record PostgresClusterResponse(
+    Guid Id,
+    string Name,
+    string Namespace,
+    Guid KubernetesClusterId,
+    string KubernetesClusterName,
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string PostgresVersion,
+    int Instances,
+    string StorageSize,
+    Guid? StorageLinkId,
+    bool BackupConfigured,
+    string? BackupSchedule,
+    int RetentionDays,
+    int MaxBackups,
+    bool IsExternal,
+    string Status,
+    string? LastError,
+    int DatabaseCount,
+    DateTime CreatedAt)
+{
+    public static PostgresClusterResponse From(EntKube.Contracts.DataServices.PostgresClusterView c) =>
+        new(c.Id, c.Name, c.Namespace, c.KubernetesClusterId, c.KubernetesClusterName, c.EnvironmentId, c.EnvironmentName,
+            c.PostgresVersion, c.Instances, c.StorageSize, c.StorageLinkId, c.BackupConfigured, c.BackupSchedule,
+            c.RetentionDays, c.MaxBackups, c.IsExternal, c.Status, c.LastError, c.DatabaseCount, c.CreatedAt);
+}
+
+/// <summary>The tenant's Postgres clusters.</summary>
+public sealed record PostgresClusterListResponse(IReadOnlyList<PostgresClusterResponse> Clusters);
+
+/// <summary>
+/// A database in a Postgres cluster. <c>credentialsSecretName</c> is the Secret in the cluster's
+/// namespace that carries HOST, PORT, DATABASE, USERNAME and PASSWORD; the password itself is never
+/// returned. <c>status</c> is Creating, Ready, Deleting or Failed.
+/// </summary>
+public sealed record PostgresDatabaseResponse(
+    Guid Id, string Name, string Owner, string Status, string CredentialsSecretName, DateTime CreatedAt)
+{
+    public static PostgresDatabaseResponse From(EntKube.Contracts.DataServices.PostgresDatabaseView d) =>
+        new(d.Id, d.Name, d.Owner, d.Status, d.CredentialsSecretName, d.CreatedAt);
+}
+
+/// <summary>One of the cluster's pods: <c>role</c> is primary or replica.</summary>
+public sealed record PostgresPodResponse(
+    string Name, string Role, string Status, bool Ready, string? Node, DateTime? StartTime,
+    long? ReplicationLagBytes, int Restarts);
+
+/// <summary>One of the cluster's volume claims: what was requested and what the volume has.</summary>
+public sealed record PostgresVolumeResponse(
+    string ClaimName, string Role, string? Instance, string? Requested, string? Capacity,
+    string? StorageClass, string? Resizing);
+
+/// <summary>
+/// The storage the cluster actually has, read from it. <c>effectiveSize</c> is what EntKube treats
+/// as current, and what a new size must exceed.
+/// </summary>
+public sealed record PostgresStorageResponse(
+    string? SpecSize, string? WalSpecSize, string? StorageClass, bool ResizeInUseVolumes,
+    bool? AllowVolumeExpansion, string? EffectiveSize, IReadOnlyList<PostgresVolumeResponse> Volumes)
+{
+    public static PostgresStorageResponse From(EntKube.Contracts.DataServices.PostgresStorageView s) =>
+        new(s.SpecSize, s.WalSpecSize, s.StorageClass, s.ResizeInUseVolumes, s.AllowVolumeExpansion, s.EffectiveSize,
+            [.. s.Volumes.Select(v => new PostgresVolumeResponse(
+                v.ClaimName, v.Role, v.Instance, v.Requested, v.Capacity, v.StorageClass, v.Resizing))]);
+}
+
+/// <summary>
+/// What the cluster says about itself now. <c>configurationDrift</c> is Matches, Differs (re-apply
+/// to put it right, see <c>configurationDriftText</c>) or Unknown.
+/// </summary>
+public sealed record PostgresLiveStateResponse(
+    string Phase,
+    int ReadyInstances,
+    string? CurrentPrimary,
+    int? CurrentTimeline,
+    long ReplicationLagBytes,
+    IReadOnlyList<PostgresPodResponse> Pods,
+    string ConfigurationDrift,
+    string? ConfigurationDriftText,
+    PostgresStorageResponse? Storage);
+
+/// <summary>
+/// One Postgres cluster with its databases and live state. <c>live</c> is null when the cluster
+/// could not be read, and <c>liveError</c> says why. <c>host</c> is the read-write Service inside
+/// the Kubernetes cluster.
+/// </summary>
+public sealed record PostgresClusterDetailResponse(
+    PostgresClusterResponse Cluster,
+    string Host,
+    IReadOnlyList<PostgresDatabaseResponse> Databases,
+    PostgresLiveStateResponse? Live,
+    string? LiveError)
+{
+    public static PostgresClusterDetailResponse From(EntKube.Contracts.DataServices.PostgresClusterDetail d) =>
+        new(PostgresClusterResponse.From(d.Cluster), d.Host, [.. d.Databases.Select(PostgresDatabaseResponse.From)],
+            d.Live is not { } live ? null : new PostgresLiveStateResponse(
+                live.Phase, live.ReadyInstances, live.CurrentPrimary, live.CurrentTimeline, live.ReplicationLagBytes,
+                [.. live.Pods.Select(p => new PostgresPodResponse(
+                    p.Name, p.Role, p.Status, p.Ready, p.Node, p.StartTime, p.ReplicationLagBytes, p.Restarts))],
+                live.ConfigurationDrift, live.ConfigurationDriftText,
+                live.Storage is null ? null : PostgresStorageResponse.From(live.Storage)),
+            d.LiveError);
+}
+
+/// <summary>What Kubernetes said when the cluster's configuration was re-applied.</summary>
+public sealed record PostgresReapplyResponse(string Output);
+
+/// <summary>A deployment's binding to a Postgres database: the Secret in its namespace that carries the credentials.</summary>
+public sealed record PostgresBindingResponse(
+    Guid Id,
+    Guid DatabaseId,
+    string DatabaseName,
+    Guid PostgresClusterId,
+    string PostgresClusterName,
+    string SecretName,
+    bool SyncEnabled,
+    DateTime? LastSyncedAt,
+    DateTime CreatedAt)
+{
+    public static PostgresBindingResponse From(EntKube.Contracts.DataServices.PostgresBindingView b) =>
+        new(b.Id, b.DatabaseId, b.DatabaseName, b.PostgresClusterId, b.PostgresClusterName, b.SecretName,
+            b.SyncEnabled, b.LastSyncedAt, b.CreatedAt);
+}
+
+/// <summary>A deployment's Postgres bindings.</summary>
+public sealed record PostgresBindingListResponse(IReadOnlyList<PostgresBindingResponse> Bindings);
+
+/// <summary>
+/// A binding stored. <c>delivered</c> false means the credentials did not reach the deployment's
+/// namespace yet, and <c>deliveryError</c> says why; <c>SyncPostgresDatabaseCredentials</c> delivers them.
+/// </summary>
+public sealed record PostgresBindingAddedResponse(PostgresBindingResponse Binding, bool Delivered, string? DeliveryError)
+{
+    public static PostgresBindingAddedResponse From(EntKube.Contracts.DataServices.PostgresBindingAdded added) =>
+        new(PostgresBindingResponse.From(added.Binding), added.Delivered, added.DeliveryError);
+}

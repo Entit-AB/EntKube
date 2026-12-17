@@ -38,6 +38,7 @@ internal static class DataServicesServices
         services.AddScoped<DockerRegistryService>();
         services.AddScoped<DatabaseService>();
         services.AddScoped<CnpgService>();
+        services.AddScoped<EntKube.Contracts.DataServices.IPostgresOperations, EntKube.Web.Modules.Api.PostgresOperationsApi>();
         services.AddScoped<MongoService>();
         services.AddScoped<RegisteredPostgresService>();
         services.AddScoped<OpenStackS3Service>();

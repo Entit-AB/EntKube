@@ -144,6 +144,7 @@ public static partial class ModuleMap
 
         // ---- DataServices ----------------------------------------------------------
         [typeof(Api.DataServicesApi)] = Module.DataServices,
+        [typeof(Api.PostgresOperationsApi)] = Module.DataServices,
         [typeof(CnpgService)] = Module.DataServices,
         [typeof(DatabaseService)] = Module.DataServices,
         [typeof(DockerRegistryService)] = Module.DataServices,
