@@ -650,6 +650,11 @@ public class CnpgService(
         string databaseName, string ownerRole, string password,
         CancellationToken ct = default)
     {
+        // An imported database keeps the names it has on the server, however unusual — but they
+        // are stored to be written into SQL later (drop, rotate, grant), so they must be able to
+        // stay inside their quotes there.
+        PostgresNames.RequireSafeInSql(databaseName, ownerRole);
+
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         CnpgCluster cnpg = await db.CnpgClusters
@@ -1319,6 +1324,10 @@ public class CnpgService(
     public async Task<CnpgDatabase> CreateDatabaseAsync(
         Guid tenantId, Guid cnpgClusterId, string databaseName, CancellationToken ct = default)
     {
+        // The name is written into SQL that runs as the superuser, and into the Secret that
+        // delivers the credentials, so it is held to what both accept before anything else.
+        PostgresNames.RequireNewDatabaseName(databaseName);
+
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         CnpgCluster cnpg = await db.CnpgClusters
@@ -1392,6 +1401,10 @@ public class CnpgService(
         CnpgDatabase database = await db.CnpgDatabases
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpg.Id, ct)
             ?? throw new InvalidOperationException("Database not found.");
+
+        // ⚠️ Checked BEFORE the drop below, whose failures are swallowed: a name that cannot be
+        // put into SQL must stop the delete, or the record would go and the database would stay.
+        PostgresNames.RequireSafeInSql(database.Name, database.Owner);
 
         // Drop the database and role from PostgreSQL.
         // If this fails (e.g. database never created, cluster unreachable), we still
@@ -1597,6 +1610,8 @@ public class CnpgService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpg.Id, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        PostgresNames.RequireSafeInSql(database.Name, database.Owner);
+
         string newPassword = GeneratePassword();
 
         await (await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct)).ExecuteSqlAsync(
@@ -1674,6 +1689,8 @@ public class CnpgService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpgClusterId, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        PostgresNames.RequireSafeInSql(database.Name, database.Owner);
+
         string sql = $"""
             SELECT CASE WHEN COUNT(*) = 0 THEN 'ok' ELSE 'fix' END
             FROM pg_tables
@@ -1715,6 +1732,10 @@ public class CnpgService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpgClusterId, ct);
 
         if (cnpg is null || database is null) return null;
+
+        // A name that cannot be put into SQL is one more way of not knowing — the same answer as
+        // an unreachable cluster, so an install this only advises is not stopped by it.
+        if (PostgresNames.WhyNotSafeInSql(database.Name) is not null) return null;
 
         Clusters.IClusterClient? reachable =
             await clusters.ForAsync(cnpg.TenantId, cnpg.KubernetesClusterId, ct);
@@ -1779,6 +1800,8 @@ public class CnpgService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpgClusterId, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        PostgresNames.RequireSafeInSql(database.Name, database.Owner);
+
         // Grant all schema-level permissions, reassign default privileges, and transfer
         // ownership of existing objects so Liquibase DDL operations succeed.
         // Running as 'postgres' superuser via kubectl exec peer auth — no password needed.
@@ -1822,6 +1845,8 @@ public class CnpgService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpgClusterId, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        PostgresNames.RequireSafeInSql(database.Name);
+
         const string sql = """
             UPDATE databasechangeloglock
                SET locked = false, lockgranted = null, lockedby = null
@@ -1848,6 +1873,15 @@ public class CnpgService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.CnpgClusterId == cnpgClusterId, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        // The URL is written between single quotes below, and the database name into psql's
+        // arguments; both are refused unless they cannot leave their quotes.
+        PostgresNames.RequireSafeInSql(database.Name);
+
+        if (WhyNotAPlainUrl(frontendUrl) is { } why)
+        {
+            throw new InvalidOperationException(why);
+        }
+
         // Replace frontendUrl for every realm (delete+insert avoids relying on constraint names).
         // Also reset the rootUrl of built-in clients to Keycloak's ${authBaseUrl} placeholder so
         // the admin/account consoles derive their base URL from the running server rather than the
@@ -1865,6 +1899,28 @@ public class CnpgService(
         await (await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct)).ExecuteSqlInCnpgDatabaseAsync(
             cnpg.Name, cnpg.Namespace, database.Name, sql,
              ChangeIntent.Change, ct);
+    }
+
+    /// <summary>
+    /// Why <paramref name="url"/> cannot be written into Keycloak's realm table as its front-end
+    /// URL, or null when it can. It has to be an address a browser would open — absolute, http or
+    /// https — and it is written between single quotes, so a quote, a backslash or a control
+    /// character is refused even where a URL could carry one.
+    /// </summary>
+    private static string? WhyNotAPlainUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed)
+            || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+        {
+            return $"'{url}' is not an http or https address.";
+        }
+
+        if (url!.Any(c => c is '\'' or '\\' || char.IsControl(c)))
+        {
+            return $"'{url}' contains a quote, a backslash or a control character, so EntKube will not write it into SQL.";
+        }
+
+        return null;
     }
 
     // ──────── DatabaseBinding management ────────
