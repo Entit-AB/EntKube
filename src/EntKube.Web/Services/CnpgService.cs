@@ -31,12 +31,6 @@ public class CnpgService(
         logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CnpgService>.Instance;
 
     /// <summary>
-    /// How long a major upgrade waits for the backup it takes first. A backup still running then is
-    /// not yet a way back, so the upgrade stops there and changes nothing.
-    /// </summary>
-    public TimeSpan PreUpgradeBackupLimit { get; init; } = TimeSpan.FromHours(2);
-
-    /// <summary>
     /// A client for one of the tenant's clusters, or a refusal that says why.
     ///
     /// <para>Everything here used to read the cluster row's stored credential and hand it to
@@ -768,6 +762,12 @@ public class CnpgService(
     }
 
     /// <summary>
+    /// How recent a completed backup must be for a major upgrade to go ahead without being told to.
+    /// The same rule as the MariaDB upgrade (docs/mysql-mariadb.md).
+    /// </summary>
+    public static readonly TimeSpan MajorUpgradeBackupWindow = TimeSpan.FromHours(24);
+
+    /// <summary>
     /// Upgrades a cluster to a new major PostgreSQL version in place, the way CloudNativePG itself
     /// does it (operator 1.26 and later): the same cluster is given the new major's image, and the
     /// operator shuts it down and runs pg_upgrade on its own volumes. Nothing is deleted, restored
@@ -781,8 +781,11 @@ public class CnpgService(
     ///
     /// <para>The way it goes:</para>
     /// <list type="number">
-    /// <item>A backup is taken and waited for. CloudNativePG strongly recommends one before an
-    /// in-place upgrade; if it fails or does not complete in time, nothing else happens.</item>
+    /// <item>A way back must exist: a completed backup from the last 24 hours, which CloudNativePG
+    /// strongly recommends before an in-place upgrade. Without one the upgrade is refused before
+    /// anything is written, unless <paramref name="withoutRecentBackup"/> says to go ahead anyway.
+    /// It does not take one itself: a large database can take hours to back up, and the operator
+    /// can take one first and come back.</item>
     /// <item>The cluster is written with the new image and a new archive name ("{name}-pg{major}").
     /// pg_upgrade starts a new database system on timeline 1, which the Barman plugin will not
     /// archive beside the old one, and the old archive stays whole for a recovery to before the
@@ -795,7 +798,8 @@ public class CnpgService(
     /// operating system distribution, which the default tags of one image line are.</para>
     /// </summary>
     public async Task<CnpgCluster> MajorUpgradeAsync(
-        Guid tenantId, Guid cnpgClusterId, string targetVersion, CancellationToken ct = default)
+        Guid tenantId, Guid cnpgClusterId, string targetVersion, bool withoutRecentBackup = false,
+        CancellationToken ct = default)
     {
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
@@ -803,14 +807,7 @@ public class CnpgService(
             .Include(c => c.KubernetesCluster)
             .Include(c => c.StorageLink)
             .FirstOrDefaultAsync(c => c.Id == cnpgClusterId && c.TenantId == tenantId, ct)
-            ?? throw new InvalidOperationException("Source CNPG cluster not found.");
-
-        // The backup taken first is the way back if anything goes wrong, and it needs a bucket.
-        if (cnpg.StorageLink is null)
-        {
-            throw new InvalidOperationException(
-                "Major version upgrade requires backup storage. Assign an S3 bucket first.");
-        }
+            ?? throw new InvalidOperationException("CNPG cluster not found.");
 
         int currentMajor = ExtractMajorVersion(cnpg.PostgresVersion);
         int targetMajor = ExtractMajorVersion(targetVersion);
@@ -819,6 +816,13 @@ public class CnpgService(
         {
             throw new InvalidOperationException(
                 $"Target version ({targetVersion}) must be a higher major version than current ({cnpg.PostgresVersion}).");
+        }
+
+        // First the way back. Unless the operator has said to go ahead without one, there must be a
+        // completed backup from the last day; nothing has been written yet if there is not.
+        if (!withoutRecentBackup)
+        {
+            await RequireRecentBackupAsync(cnpg, ct);
         }
 
         // Asked before anything is written, so a cluster that cannot answer stops the upgrade
@@ -836,32 +840,14 @@ public class CnpgService(
         string? previousArchive = cnpg.ArchiveServerName;
         CnpgClusterStatus previousStatus = cnpg.Status;
 
-        cnpg.Status = CnpgClusterStatus.Upgrading;
-        await db.SaveChangesAsync(ct);
-
-        // Step 1: the backup, and the wait for it. Until it has completed it is not a way back, so
-        // a failure here puts the status back and changes nothing else.
-        string backupName = $"{cnpg.Name}-pre-upgrade-{DateTime.UtcNow:yyyyMMddHHmmss}";
-
-        try
-        {
-            await client.ApplyManifestAsync(BuildBackupManifest(backupName, cnpg.Name, cnpg.Namespace), ct);
-            await WaitForPreUpgradeBackupAsync(cnpg, backupName, ct);
-        }
-        catch
-        {
-            cnpg.Status = previousStatus;
-            await db.SaveChangesAsync(CancellationToken.None);
-            throw;
-        }
-
-        // Step 2: the same cluster, on the new image, archiving under a new name. Written before
-        // the record is saved, so a cluster that refuses it leaves the record as it was.
+        // The same cluster, on the new image, archiving under a new name. Written before the record
+        // is saved, so a cluster that refuses it leaves the record as it was.
         cnpg.PostgresVersion = targetVersion;
         cnpg.ArchiveServerName = $"{cnpg.Name}-pg{targetMajor}";
+        cnpg.Status = CnpgClusterStatus.Upgrading;
 
-        string manifest = BuildClusterManifest(
-            cnpg, cnpg.StorageLink, $"{cnpg.Name}-s3-credentials", enginesPodMonitorStands);
+        string? s3SecretName = cnpg.StorageLink is null ? null : $"{cnpg.Name}-s3-credentials";
+        string manifest = BuildClusterManifest(cnpg, cnpg.StorageLink, s3SecretName, enginesPodMonitorStands);
 
         try
         {
@@ -878,8 +864,7 @@ public class CnpgService(
 
             throw new InvalidOperationException(
                 $"The cluster did not accept PostgreSQL {targetVersion}, so {cnpg.Name} still runs {previousVersion} " +
-                $"as it did; the backup taken first ({backupName}) is kept. An in-place major upgrade needs " +
-                $"CloudNativePG 1.26 or later. The cluster said: {ex.Message}", ex);
+                $"as it did. An in-place major upgrade needs CloudNativePG 1.26 or later. The cluster said: {ex.Message}", ex);
         }
 
         await db.SaveChangesAsync(ct);
@@ -888,39 +873,42 @@ public class CnpgService(
     }
 
     /// <summary>
-    /// Waits for the backup a major upgrade takes first, reading the cluster's Backups every ten
-    /// seconds. Returns once it has completed; throws, saying nothing was changed, when it failed or
-    /// is still running after <see cref="PreUpgradeBackupLimit"/>.
+    /// Refuses, saying what to do, unless the cluster has a completed backup that finished within
+    /// <see cref="MajorUpgradeBackupWindow"/>. A cluster with no bucket has none; backups that cannot
+    /// be listed are not known to exist. Each refusal names the way to go ahead without one.
     /// </summary>
-    private async Task WaitForPreUpgradeBackupAsync(CnpgCluster cnpg, string backupName, CancellationToken ct)
+    private async Task RequireRecentBackupAsync(CnpgCluster cnpg, CancellationToken ct)
     {
-        System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+        const string GoAheadAnyway = "or upgrade without a recent backup if the data can be lost.";
 
-        while (true)
+        if (cnpg.StorageLink is null)
         {
-            CnpgBackup? backup = (await ListLiveBackupsAsync(cnpg, ct)).FirstOrDefault(b => b.Name == backupName);
+            throw new InvalidOperationException(
+                $"{cnpg.Name} has no backup storage, so there is no backup to go back to if the upgrade fails. " +
+                $"Assign an S3 bucket and take a backup first, {GoAheadAnyway}");
+        }
 
-            if (backup?.Status == CnpgBackupStatus.Completed)
-            {
-                return;
-            }
+        List<CnpgBackup> backups;
 
-            if (backup?.Status == CnpgBackupStatus.Failed)
-            {
-                throw new InvalidOperationException(
-                    $"The backup taken before the upgrade ({backupName}) failed, so nothing was changed: " +
-                    $"{cnpg.Name} still runs PostgreSQL {cnpg.PostgresVersion}. The Backup's status on the cluster says why.");
-            }
+        try
+        {
+            backups = await ListLiveBackupsAsync(cnpg, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The backups of {cnpg.Name} could not be listed, so it is not known whether there is one to go back to: " +
+                $"{ex.Message}. Try again, {GoAheadAnyway}", ex);
+        }
 
-            if (waited.Elapsed >= PreUpgradeBackupLimit)
-            {
-                throw new InvalidOperationException(
-                    $"The backup taken before the upgrade ({backupName}) did not complete within " +
-                    $"{PreUpgradeBackupLimit.TotalMinutes:F0} minutes, so nothing was changed: {cnpg.Name} still runs " +
-                    $"PostgreSQL {cnpg.PostgresVersion}. The backup goes on; upgrade again once it has completed.");
-            }
+        DateTime since = DateTime.UtcNow - MajorUpgradeBackupWindow;
+        bool recent = backups.Any(b => b.Status == CnpgBackupStatus.Completed && (b.CompletedAt ?? b.StartedAt) >= since);
 
-            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        if (!recent)
+        {
+            throw new InvalidOperationException(
+                $"{cnpg.Name} has no completed backup from the last 24 hours to go back to if the upgrade fails. " +
+                $"Take a backup and upgrade once it has completed, {GoAheadAnyway}");
         }
     }
 

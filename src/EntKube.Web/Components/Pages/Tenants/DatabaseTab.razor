@@ -2066,11 +2066,17 @@
                         </div>
                         @if (IsMajorVersionChange(upgradeCluster.PostgresVersion, upgradeVersion))
                         {
-                            @* What a major upgrade does, said before it is asked for: it waits, and then the database is offline. *@
+                            @* What a major upgrade does, said before it is asked for: what it needs, and that the database is offline. *@
                             <div class="form-text mt-2">
-                                A major upgrade first takes a backup and waits for it to complete. The cluster is then offline
-                                while CloudNativePG runs <code>pg_upgrade</code> on it, and backups go to a new folder in the bucket.
-                                Needs CloudNativePG 1.26 or later.
+                                A major upgrade needs a completed backup from the last 24 hours to go back to. The cluster is
+                                offline while CloudNativePG runs <code>pg_upgrade</code> on it, and backups then go to a new folder
+                                in the bucket. Needs CloudNativePG 1.26 or later.
+                            </div>
+                            <div class="form-check mt-1">
+                                <input class="form-check-input" type="checkbox" id="upgrade-without-backup" @bind="upgradeWithoutRecentBackup" />
+                                <label class="form-check-label small" for="upgrade-without-backup">
+                                    Upgrade without a recent backup (the data cannot be recovered if the upgrade fails)
+                                </label>
                             </div>
                         }
                         @if (!string.IsNullOrEmpty(upgradeError))
@@ -3872,6 +3878,9 @@
     // Upgrade form
     private CnpgCluster? upgradeCluster;
     private string upgradeVersion = "18";
+
+    /// <summary>Said outright on the form: go ahead with a major upgrade with no backup from the last 24 hours.</summary>
+    private bool upgradeWithoutRecentBackup;
     private bool upgrading;
     private string? upgradeError;
 
@@ -4885,6 +4894,7 @@
     {
         upgradeCluster = cluster;
         upgradeVersion = "18";
+        upgradeWithoutRecentBackup = false;
         upgradeError = null;
     }
 
@@ -4911,14 +4921,15 @@
         {
             // Determine whether this is a minor (rolling) or major (pg_upgrade) upgrade.
             // Minor: same major version, zero-downtime rolling update.
-            // Major: a backup first, waited for; then the same cluster, offline, upgraded in place.
+            // Major: the same cluster, offline, upgraded in place, once a recent backup is known to exist.
 
             int currentMajor = int.Parse(upgradeCluster!.PostgresVersion.Split('.')[0].Split('-')[0]);
             int targetMajor = int.Parse(upgradeVersion.Split('.')[0].Split('-')[0]);
 
             if (targetMajor != currentMajor)
             {
-                await CnpgService.MajorUpgradeAsync(TenantId, upgradeCluster.Id, upgradeVersion);
+                await CnpgService.MajorUpgradeAsync(
+                    TenantId, upgradeCluster.Id, upgradeVersion, withoutRecentBackup: upgradeWithoutRecentBackup);
             }
             else
             {
