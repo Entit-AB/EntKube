@@ -889,6 +889,77 @@ public class CnpgServiceTests : IDisposable
         removed.Should().Equal("orders-pg-older");
     }
 
+    // ──────── ListBackupsAsync ────────
+
+    /// <summary>
+    /// Asked for a cluster's backups, the service answers with all of them, newest first, and only
+    /// that cluster's: the namespace may hold another cluster's backups too.
+    /// </summary>
+    [Fact]
+    public async Task ListBackupsAsync_ReturnsEveryBackupOfThatClusterOnly_NewestFirst()
+    {
+        // Arrange — 25 backups of ours, one a day, and one of a neighbour in the same namespace.
+
+        (Guid tenantId, CnpgCluster cnpg, _) = await SeedClusterForCleanupAsync();
+
+        DateTime newest = new(2026, 12, 1, 2, 0, 0, DateTimeKind.Utc);
+        List<(string Name, string Phase, DateTime StartedAt)> ours =
+            [.. Enumerable.Range(0, 25).Select(day => ($"orders-pg-day-{day:00}", "completed", newest.AddDays(-day)))];
+
+        System.Text.Json.Nodes.JsonArray items = [];
+
+        foreach ((string name, string phase, DateTime startedAt) in ours.Append(("neighbour-pg-1", "completed", newest)))
+        {
+            string owner = name.StartsWith("neighbour", StringComparison.Ordinal) ? "neighbour-pg" : cnpg.Name;
+
+            items.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["metadata"] = new System.Text.Json.Nodes.JsonObject { ["name"] = name },
+                ["spec"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["cluster"] = new System.Text.Json.Nodes.JsonObject { ["name"] = owner }
+                },
+                ["status"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["phase"] = phase,
+                    ["startedAt"] = startedAt.ToString("O"),
+                    ["backupId"] = startedAt.ToString("yyyyMMdd'T'HHmmss")
+                }
+            });
+        }
+
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new System.Text.Json.Nodes.JsonObject { ["items"] = items }.ToJsonString());
+
+        // Act
+
+        List<CnpgBackup> backups = await sut.ListBackupsAsync(tenantId, cnpg.Id);
+
+        // Assert — all 25 of ours, the newest first, each with Barman's id for a restore.
+
+        backups.Should().HaveCount(25);
+        backups.Select(b => b.Name).Should().Equal(ours.Select(o => o.Name));
+        backups[0].BarmanId.Should().Be("20261201T020000");
+    }
+
+    /// <summary>When the backups cannot be listed, the answer says so and why; it is never an empty list.</summary>
+    [Fact]
+    public async Task ListBackupsAsync_WhenTheClusterCannotBeAsked_SaysWhy()
+    {
+        (Guid tenantId, CnpgCluster cnpg, _) = await SeedClusterForCleanupAsync();
+
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Unable to connect to the server: dial tcp: i/o timeout"));
+
+        Func<Task> list = () => sut.ListBackupsAsync(tenantId, cnpg.Id);
+
+        await list.Should().ThrowAsync<InvalidOperationException>().WithMessage("*could not be listed*i/o timeout*");
+    }
+
     // ──────── RestoreAsync ────────
 
     [Fact]

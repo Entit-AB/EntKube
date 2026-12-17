@@ -2436,6 +2436,58 @@ public sealed record OkResponse
     public bool Ok { get; init; }
 }
 
+/// <summary>The <c>PostgresBackupCleanupResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresBackupCleanupResponse
+{
+    [JsonPropertyName("removed")]
+    public int Removed { get; init; }
+
+    [JsonPropertyName("limit")]
+    public int Limit { get; init; }
+}
+
+/// <summary>The <c>PostgresBackupListResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresBackupListResponse
+{
+    [JsonPropertyName("backups")]
+    public IReadOnlyList<PostgresBackupResponse?>? Backups { get; init; }
+}
+
+/// <summary>The <c>PostgresBackupResponse</c> schema, as the document defines it.</summary>
+public sealed record PostgresBackupResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("startedAt")]
+    public DateTime StartedAt { get; init; }
+
+    [JsonPropertyName("completedAt")]
+    public DateTime? CompletedAt { get; init; }
+
+    [JsonPropertyName("backupId")]
+    public string? BackupId { get; init; }
+}
+
+/// <summary>The <c>PostgresBackupSettingsInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresBackupSettingsInput
+{
+    [JsonPropertyName("schedule")]
+    public string? Schedule { get; init; }
+
+    [JsonPropertyName("retentionDays")]
+    public int? RetentionDays { get; init; }
+
+    [JsonPropertyName("maxBackups")]
+    public int? MaxBackups { get; init; }
+}
+
 /// <summary>The <c>PostgresBindingAddedResponse</c> schema, as the document defines it.</summary>
 public sealed record PostgresBindingAddedResponse
 {
@@ -2742,6 +2794,19 @@ public sealed record PostgresReapplyResponse
     public string? Output { get; init; }
 }
 
+/// <summary>The <c>PostgresRestoreInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresRestoreInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("targetTime")]
+    public DateTime? TargetTime { get; init; }
+
+    [JsonPropertyName("backupId")]
+    public string? BackupId { get; init; }
+}
+
 /// <summary>The <c>PostgresStorageInput</c> schema, as the document defines it.</summary>
 public sealed record PostgresStorageInput
 {
@@ -2772,6 +2837,13 @@ public sealed record PostgresStorageResponse
 
     [JsonPropertyName("volumes")]
     public IReadOnlyList<PostgresVolumeResponse?>? Volumes { get; init; }
+}
+
+/// <summary>The <c>PostgresUpgradeInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresUpgradeInput
+{
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
 }
 
 /// <summary>The <c>PostgresVolumeResponse</c> schema, as the document defines it.</summary>
@@ -3581,6 +3653,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<GovernanceApplyResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/backups</c></summary>
+    public async Task<ApiResponse<PostgresBackupResponse>> BackUpPostgresClusterAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/backups";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<PostgresBackupResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/clusters/{clusterId}/bootstrap-runs</c></summary>
     public async Task<ApiResponse<BootstrapRunResponse>> BootstrapClusterAsync(
         Guid clusterId, BootstrapInput body, CancellationToken ct = default)
@@ -3619,6 +3701,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/backups/cleanup</c></summary>
+    public async Task<ApiResponse<PostgresBackupCleanupResponse>> CleanUpPostgresBackupsAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/backups/cleanup";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<PostgresBackupCleanupResponse>.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/tickets/{number}/reminder</c></summary>
@@ -4173,6 +4265,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyListResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}/backups</c></summary>
+    public async Task<ApiResponse<PostgresBackupListResponse>> ListPostgresBackupsAsync(
+        Guid postgresClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/backups";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<PostgresBackupListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/deployments/{deploymentId}/postgres-bindings</c></summary>
     public async Task<ApiResponse<PostgresBindingListResponse>> ListPostgresBindingsAsync(
         Guid deploymentId, CancellationToken ct = default)
@@ -4439,6 +4541,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<VirtualMachineActionResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/restore</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> RestorePostgresClusterAsync(
+        Guid postgresClusterId, PostgresRestoreInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/restore";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/clusters/{clusterId}/bootstrap-runs/{runId}/resume</c></summary>
     public async Task<ApiResponse<BootstrapRunResponse>> ResumeBootstrapRunAsync(
         Guid clusterId, Guid runId, CancellationToken ct = default)
@@ -4673,6 +4785,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyChangeResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/postgres-clusters/{postgresClusterId}/backup-settings</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> SetPostgresBackupSettingsAsync(
+        Guid postgresClusterId, PostgresBackupSettingsInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/backup-settings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse<OkResponse>> SetTicketReminderAsync(
         int number, TicketReminderInput body, CancellationToken ct = default)
@@ -4822,5 +4944,15 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/upgrade</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> UpgradePostgresClusterAsync(
+        Guid postgresClusterId, PostgresUpgradeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/upgrade";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
     }
 }

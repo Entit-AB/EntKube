@@ -110,6 +110,23 @@ public sealed record PostgresChange<T>(PostgresOutcome Outcome, string? Refusal,
 public sealed record PostgresBindingAdded(PostgresBindingView Binding, bool Delivered, string? DeliveryError);
 
 /// <summary>
+/// One backup of a Postgres cluster, as Kubernetes holds it. <c>BackupId</c> is Barman's name for
+/// it, known once the backup has run, and is what a restore from this particular backup names.
+/// </summary>
+public sealed record PostgresBackupView(
+    string Name, string Type, string Status, DateTime StartedAt, DateTime? CompletedAt, string? BackupId);
+
+/// <summary>What a cleanup removed, and the number of completed backups it keeps.</summary>
+public sealed record PostgresBackupCleanup(int Removed, int Limit);
+
+/// <summary>
+/// A restore into a new cluster beside the source. With neither a time nor a backup named it
+/// recovers to the latest point the archive holds; with <c>TargetTime</c>, to that moment; with
+/// <c>BackupId</c>, from that backup.
+/// </summary>
+public sealed record PostgresRestore(string? Name, DateTimeOffset? TargetTime, string? BackupId);
+
+/// <summary>
 /// The Databases tab's Postgres clusters, for a caller that has no page.
 ///
 /// <para>Every method takes the tenant first and answers <see cref="PostgresOutcome.NotFound"/> (or
@@ -158,4 +175,29 @@ public interface IPostgresOperations
         Guid tenantId, Guid deploymentId, Guid databaseId, string secretName, CancellationToken ct = default);
 
     Task<PostgresChange> RemoveBindingAsync(Guid tenantId, Guid deploymentId, Guid bindingId, CancellationToken ct = default);
+
+    // Backups, restore and upgrades. A major upgrade and a restore over the running cluster are not
+    // here: as written, both delete the running cluster before its replacement is known to hold the data.
+
+    /// <summary>Every backup the cluster has, newest first; refused when the cluster cannot be asked.</summary>
+    Task<PostgresChange<IReadOnlyList<PostgresBackupView>>> ListBackupsAsync(
+        Guid tenantId, Guid postgresClusterId, CancellationToken ct = default);
+
+    Task<PostgresChange<PostgresBackupView>> BackUpAsync(Guid tenantId, Guid postgresClusterId, CancellationToken ct = default);
+
+    /// <summary>
+    /// What is not sent stays as it is; an empty <paramref name="schedule"/> removes the schedule.
+    /// </summary>
+    Task<PostgresChange<PostgresClusterView>> SetBackupSettingsAsync(
+        Guid tenantId, Guid postgresClusterId, string? schedule, int? retentionDays, int? maxBackups, CancellationToken ct = default);
+
+    Task<PostgresChange<PostgresBackupCleanup>> CleanUpBackupsAsync(Guid tenantId, Guid postgresClusterId, CancellationToken ct = default);
+
+    /// <summary>The value is the new cluster, restoring beside the source.</summary>
+    Task<PostgresChange<PostgresClusterView>> RestoreAsync(
+        Guid tenantId, Guid postgresClusterId, PostgresRestore restore, CancellationToken ct = default);
+
+    /// <summary>A rolling upgrade within the cluster's major version.</summary>
+    Task<PostgresChange<PostgresClusterView>> UpgradeAsync(
+        Guid tenantId, Guid postgresClusterId, string version, CancellationToken ct = default);
 }

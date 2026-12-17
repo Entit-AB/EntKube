@@ -651,6 +651,215 @@ public sealed class PostgresApiTests : IDisposable
         db.Set<DatabaseBinding>().Any(b => b.Id == shopBindingId).Should().BeFalse();
     }
 
+    // ── Backups, restore and upgrades ──
+    //
+    // Major upgrades and restoring over a running cluster are not offered here: as written, both
+    // delete the running cluster before its replacement is known to hold the data. They stay on
+    // the page until that is fixed.
+
+    private (string? Schedule, int RetentionDays, int MaxBackups, string Version) StoredSettings(Guid id)
+    {
+        using ApplicationDbContext db = Db();
+        CnpgCluster c = db.CnpgClusters.AsNoTracking().Single(c => c.Id == id);
+        return (c.BackupSchedule, c.RetentionDays, c.MaxBackups, c.PostgresVersion);
+    }
+
+    /// <summary>
+    /// The backups are only known to the cluster itself. When it cannot be asked, the answer is
+    /// that it cannot, never an empty list that reads as "no backups".
+    /// </summary>
+    [Fact]
+    public async Task ListPostgresBackups_SaysWhyItCannotList_RatherThanAnsweringNone()
+    {
+        (HttpStatusCode ours, _, string raw) =
+            await CallAsync("GET", $"/api/v1/postgres-clusters/{ordersId}/backups", ApiScopes.DatabasesRead);
+        (HttpStatusCode theirs, _, _) =
+            await CallAsync("GET", $"/api/v1/postgres-clusters/{strangerPgId}/backups", ApiScopes.DatabasesRead);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// A backup goes to the cluster's backup storage. One without storage is refused as the page
+    /// refuses it (it offers no button); one with storage reaches the service, which cannot get in
+    /// and so records no backup that never started.
+    /// </summary>
+    [Fact]
+    public async Task BackUpPostgresCluster_ReachesTheService_AndRefusesAClusterWithNowhereToPutIt()
+    {
+        (HttpStatusCode ours, _, string raw) =
+            await CallAsync("POST", $"/api/v1/postgres-clusters/{ordersId}/backups", ApiScopes.DatabasesWrite);
+        (HttpStatusCode noStorage, _, string refusal) =
+            await CallAsync("POST", $"/api/v1/postgres-clusters/{legacyId}/backups", ApiScopes.DatabasesWrite);
+        (HttpStatusCode theirs, _, _) =
+            await CallAsync("POST", $"/api/v1/postgres-clusters/{strangerPgId}/backups", ApiScopes.DatabasesWrite);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        noStorage.Should().Be(HttpStatusCode.Conflict, refusal);
+        refusal.Should().Contain("storage");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+
+        using ApplicationDbContext db = Db();
+        db.CnpgBackups.Any(b => b.CnpgClusterId == ordersId).Should().BeFalse("a backup that never started is not a backup");
+    }
+
+    /// <summary>
+    /// The service saves new settings and then applies them to the cluster; on the page a failure
+    /// in between shows, and the next save tries again. Through the API that would leave settings
+    /// stored that the cluster never got, so a cluster EntKube cannot reach is refused first.
+    /// </summary>
+    [Fact]
+    public async Task SetPostgresBackupSettings_RefusesBeforeSavingWhatItCannotApply()
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("PUT",
+            $"/api/v1/postgres-clusters/{ordersId}/backup-settings", ApiScopes.DatabasesWrite,
+            """{"schedule":"0 0 3 * * *","retentionDays":14,"maxBackups":5}""");
+
+        status.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        StoredSettings(ordersId).Should().Be(("0 0 2 * * *", 30, 20, "18"), "nothing is saved that could not be applied");
+    }
+
+    /// <summary>
+    /// Without backup storage there is nothing on the cluster to apply, so the settings are simply
+    /// kept. What is not sent stays as it was.
+    /// </summary>
+    [Fact]
+    public async Task SetPostgresBackupSettings_OnAClusterWithoutBackupStorage_KeepsWhatWasSent()
+    {
+        (HttpStatusCode status, JsonElement body, string raw) = await CallAsync("PUT",
+            $"/api/v1/postgres-clusters/{legacyId}/backup-settings", ApiScopes.DatabasesWrite,
+            """{"maxBackups":5}""");
+
+        status.Should().Be(HttpStatusCode.OK, raw);
+        body.GetProperty("maxBackups").GetInt32().Should().Be(5);
+        body.GetProperty("retentionDays").GetInt32().Should().Be(30);
+        StoredSettings(legacyId).Should().Be((null, 30, 5, "16"));
+    }
+
+    [Theory]
+    [InlineData("""{"schedule":"0 2 * * *"}""")]
+    [InlineData("""{"retentionDays":0}""")]
+    [InlineData("""{"maxBackups":201}""")]
+    public async Task SetPostgresBackupSettings_RefusesWhatTheFormWouldRefuse(string json)
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("PUT",
+            $"/api/v1/postgres-clusters/{ordersId}/backup-settings", ApiScopes.DatabasesWrite, json);
+        (HttpStatusCode theirs, _, _) = await CallAsync("PUT",
+            $"/api/v1/postgres-clusters/{strangerPgId}/backup-settings", ApiScopes.DatabasesWrite, """{"maxBackups":5}""");
+
+        status.Should().Be(HttpStatusCode.BadRequest, raw);
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// Cleaning up deletes the oldest backups beyond the cluster's limit. On a cluster EntKube only
+    /// adopted, those backups were made by whoever runs it, so they are not EntKube's to delete.
+    /// </summary>
+    [Fact]
+    public async Task CleanUpPostgresBackups_LeavesAnAdoptedClusterAlone_AndSaysWhyItCannotList()
+    {
+        (HttpStatusCode ours, _, string raw) =
+            await CallAsync("POST", $"/api/v1/postgres-clusters/{ordersId}/backups/cleanup", ApiScopes.DatabasesManage);
+        (HttpStatusCode adopted, _, string refusal) =
+            await CallAsync("POST", $"/api/v1/postgres-clusters/{legacyId}/backups/cleanup", ApiScopes.DatabasesManage);
+        (HttpStatusCode theirs, _, _) =
+            await CallAsync("POST", $"/api/v1/postgres-clusters/{strangerPgId}/backups/cleanup", ApiScopes.DatabasesManage);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("could not be listed");
+        adopted.Should().Be(HttpStatusCode.Conflict, refusal);
+        refusal.Should().Contain("adopted");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// A restore brings a new cluster up from the source's backups, beside it, under a new name:
+    /// to the latest point, to a moment in the past, or from one named backup.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"name":"Orders_Copy"}""", HttpStatusCode.BadRequest)]
+    [InlineData("""{"name":"orders-copy","targetTime":"2999-01-01T00:00:00Z"}""", HttpStatusCode.BadRequest)]
+    [InlineData("""{"name":"orders-copy","targetTime":"2026-12-01T00:00:00Z","backupId":"20261201T020000"}""", HttpStatusCode.BadRequest)]
+    [InlineData("""{"name":"orders-copy","backupId":"20261201T020000\"\n  x: y"}""", HttpStatusCode.BadRequest)]
+    public async Task RestorePostgresCluster_RefusesWhatCannotBeRestored(string json, HttpStatusCode expected)
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/restore", ApiScopes.DatabasesManage, json);
+
+        status.Should().Be(expected, raw);
+    }
+
+    [Fact]
+    public async Task RestorePostgresCluster_RefusesATakenNameNoStorageAndStrangers()
+    {
+        string body(string name) => $$"""{"name":"{{name}}"}""";
+
+        (HttpStatusCode taken, _, string takenRaw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/restore", ApiScopes.DatabasesManage, body(Orders));
+        (HttpStatusCode noStorage, _, string refusal) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{legacyId}/restore", ApiScopes.DatabasesManage, body($"legacy-copy-{suffix}"));
+        (HttpStatusCode theirs, _, _) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{strangerPgId}/restore", ApiScopes.DatabasesManage, body($"theirs-copy-{suffix}"));
+
+        taken.Should().Be(HttpStatusCode.Conflict, takenRaw);
+        noStorage.Should().Be(HttpStatusCode.Conflict, refusal);
+        refusal.Should().Contain("storage");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("20261201T020000")]
+    public async Task RestorePostgresCluster_ReachesTheService_AndLeavesNoClusterBehindWhenItCannot(string? backupId)
+    {
+        string name = $"orders-copy-{suffix}";
+        string json = JsonSerializer.Serialize(new { name, backupId });
+
+        (HttpStatusCode status, _, string raw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/restore", ApiScopes.DatabasesManage, json);
+
+        status.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        using ApplicationDbContext db = Db();
+        db.CnpgClusters.Any(c => c.Name == name).Should().BeFalse("a restore that never started leaves no cluster to explain");
+    }
+
+    /// <summary>
+    /// A rolling upgrade within the cluster's major version: CloudNativePG replaces the replicas,
+    /// switches over, and replaces the old primary. Crossing a major version is not offered here,
+    /// and an adopted cluster's spec is not EntKube's to rewrite.
+    /// </summary>
+    [Fact]
+    public async Task UpgradePostgresCluster_RollsWithinItsMajorVersionOnly()
+    {
+        string body(string version) => $$"""{"version":"{{version}}"}""";
+        string url = $"/api/v1/postgres-clusters/{ordersId}/upgrade";
+
+        (HttpStatusCode minor, _, string minorRaw) = await CallAsync("POST", url, ApiScopes.DatabasesWrite, body("18.1"));
+        (HttpStatusCode major, _, string majorRaw) = await CallAsync("POST", url, ApiScopes.DatabasesWrite, body("17"));
+        (HttpStatusCode unknown, _, _) = await CallAsync("POST", url, ApiScopes.DatabasesWrite, body("19"));
+        (HttpStatusCode malformed, _, _) = await CallAsync("POST", url, ApiScopes.DatabasesWrite, body("18.1\\n  x: y"));
+        (HttpStatusCode adopted, _, string adoptedRaw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{legacyId}/upgrade", ApiScopes.DatabasesWrite, body("16.4"));
+        (HttpStatusCode theirs, _, _) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{strangerPgId}/upgrade", ApiScopes.DatabasesWrite, body("18.1"));
+
+        minor.Should().Be(HttpStatusCode.UnprocessableEntity, minorRaw);
+        minorRaw.Should().Contain("kubeconfig");
+        StoredSettings(ordersId).Version.Should().Be("18", "an upgrade that could not be applied is not recorded as done");
+        major.Should().Be(HttpStatusCode.Conflict, majorRaw);
+        majorRaw.Should().Contain("major");
+        unknown.Should().Be(HttpStatusCode.BadRequest);
+        malformed.Should().Be(HttpStatusCode.BadRequest);
+        adopted.Should().Be(HttpStatusCode.Conflict, adoptedRaw);
+        adoptedRaw.Should().Contain("adopted");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
     // ── Who may hand out each scope ──
 
     [Theory]

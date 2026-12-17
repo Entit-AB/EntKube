@@ -485,6 +485,242 @@ public sealed partial class PostgresOperationsApi(
         return PostgresChange.Done;
     }
 
+    // ── Backups, restore and upgrades ──
+    //
+    // ⚠️ A major upgrade and a restore over the running cluster are not offered. As written, both
+    // delete the running cluster and then write its replacement without waiting to see that the
+    // data arrived (the major upgrade's final cluster even starts empty). They stay on the page,
+    // in front of someone watching, until that is fixed.
+
+    public async Task<PostgresChange<IReadOnlyList<PostgresBackupView>>> ListBackupsAsync(
+        Guid tenantId, Guid postgresClusterId, CancellationToken ct = default)
+    {
+        if (await FindClusterAsync(tenantId, postgresClusterId, ct) is null)
+        {
+            return PostgresChange<IReadOnlyList<PostgresBackupView>>.NotFound;
+        }
+
+        // Only the cluster knows its backups. When it cannot be asked, the answer says so, and is
+        // never an empty list that would read as "there are none".
+        return await AttemptAsync(async () =>
+        {
+            List<CnpgBackup> backups = await cnpg.ListBackupsAsync(tenantId, postgresClusterId, ct);
+            IReadOnlyList<PostgresBackupView> views = [.. backups.Select(Backup)];
+            return views;
+        });
+    }
+
+    public async Task<PostgresChange<PostgresBackupView>> BackUpAsync(
+        Guid tenantId, Guid postgresClusterId, CancellationToken ct = default)
+    {
+        CnpgCluster? stored = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (stored is null)
+        {
+            return PostgresChange<PostgresBackupView>.NotFound;
+        }
+
+        // A backup goes to the cluster's backup storage; the page offers no button without one.
+        if (stored.StorageLinkId is null)
+        {
+            return new PostgresChange<PostgresBackupView>(PostgresOutcome.Refused,
+                $"{stored.Name} has no backup storage, so there is nowhere to put a backup.", null);
+        }
+
+        return await AttemptAsync(async () => Backup(await cnpg.BackupAsync(tenantId, postgresClusterId, ct)));
+    }
+
+    public async Task<PostgresChange<PostgresClusterView>> SetBackupSettingsAsync(
+        Guid tenantId, Guid postgresClusterId, string? schedule, int? retentionDays, int? maxBackups, CancellationToken ct = default)
+    {
+        CnpgCluster? stored = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (stored is null)
+        {
+            return PostgresChange<PostgresClusterView>.NotFound;
+        }
+
+        // What was not sent stays as it is. An empty schedule is a request to stop scheduled
+        // backups, which the service takes as an empty string.
+        string? newSchedule = schedule is null ? null : schedule.Trim();
+        int retention = retentionDays ?? stored.RetentionDays;
+        int limit = maxBackups ?? stored.MaxBackups;
+
+        string? wrong =
+            (newSchedule is { Length: > 0 } && newSchedule.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length != 6
+                ? "schedule is a six-field cron, seconds first: '0 0 2 * * *' is 02:00 every day. An empty schedule stops scheduled backups." : null)
+            ?? (retention is < 1 or > 365 ? "retentionDays is 1 to 365." : null)
+            ?? (limit is < 1 or > 200 ? "maxBackups is 1 to 200." : null);
+
+        if (wrong is not null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Invalid, wrong, null);
+        }
+
+        // ⚠️ The service saves first and applies after. On the page a failure in between shows and
+        // the next save tries again; here it would leave settings recorded that the cluster never
+        // got. So a cluster with backup storage, which the settings are applied to, must be one
+        // EntKube can reach before anything is saved.
+        if (stored.StorageLinkId is not null && await clusters.ForAsync(tenantId, stored.KubernetesClusterId, ct) is null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Failed,
+                $"EntKube has no stored kubeconfig for the Kubernetes cluster {stored.Name} runs on, so the settings "
+                + "could not be applied there. Nothing was saved.", null);
+        }
+
+        return await AttemptAsync(async () =>
+        {
+            await cnpg.UpdateBackupSettingsAsync(tenantId, postgresClusterId, newSchedule, retention, limit, ct);
+            return await ViewOfAsync(tenantId, postgresClusterId, ct);
+        });
+    }
+
+    public async Task<PostgresChange<PostgresBackupCleanup>> CleanUpBackupsAsync(
+        Guid tenantId, Guid postgresClusterId, CancellationToken ct = default)
+    {
+        CnpgCluster? stored = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (stored is null)
+        {
+            return PostgresChange<PostgresBackupCleanup>.NotFound;
+        }
+
+        // An adopted cluster's backups were made by whoever runs it. EntKube's limit is not theirs.
+        if (stored.IsExternal)
+        {
+            return new PostgresChange<PostgresBackupCleanup>(PostgresOutcome.Refused,
+                $"{stored.Name} was adopted, not created by EntKube: its backups were made by whoever runs it, "
+                + "and are not EntKube's to delete.", null);
+        }
+
+        // The service keeps the newest completed backups up to the limit, and says so when it
+        // could not list them rather than answering "none removed".
+        int limit = stored.MaxBackups > 0 ? stored.MaxBackups : 20;
+
+        return await AttemptAsync(async () =>
+            new PostgresBackupCleanup(await cnpg.CleanupOldBackupsAsync(tenantId, postgresClusterId, ct), limit));
+    }
+
+    public async Task<PostgresChange<PostgresClusterView>> RestoreAsync(
+        Guid tenantId, Guid postgresClusterId, PostgresRestore restore, CancellationToken ct = default)
+    {
+        CnpgCluster? source = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (source is null)
+        {
+            return PostgresChange<PostgresClusterView>.NotFound;
+        }
+
+        // The new cluster is named like any new one. The moment and the backup are written into its
+        // manifest, so they are held to what a restore can mean: a moment already past, and a
+        // backup named the way Barman names them.
+        string name = (restore.Name ?? "").Trim();
+        string? backupId = string.IsNullOrWhiteSpace(restore.BackupId) ? null : restore.BackupId.Trim();
+
+        string? wrong =
+            WhyNotANewClusterName(name)
+            ?? (restore.TargetTime is { } at && at > DateTimeOffset.UtcNow
+                ? "targetTime is in the future; a restore recovers to a moment that has passed." : null)
+            ?? (restore.TargetTime is not null && backupId is not null
+                ? "Name a targetTime or a backupId, not both: a backup is restored as it was taken." : null)
+            ?? (backupId is not null && !BarmanBackupId().IsMatch(backupId)
+                ? "backupId is a backup's `backupId` from ListPostgresBackups, such as 20261201T020000." : null);
+
+        if (wrong is not null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Invalid, wrong, null);
+        }
+
+        if (source.StorageLinkId is null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{source.Name} has no backup storage, so it has no backups to restore from.", null);
+        }
+
+        // The restored cluster runs beside the source, in its namespace.
+        if (await NameTakenAsync(source.KubernetesClusterId, source.Namespace, name, ct) is { } taken)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused, taken, null);
+        }
+
+        // A named backup must be one that finished: a restore from anything else never comes up,
+        // and nobody would be watching it not come up.
+        if (backupId is not null)
+        {
+            List<CnpgBackup> backups;
+
+            try
+            {
+                backups = await cnpg.ListBackupsAsync(tenantId, postgresClusterId, ct);
+            }
+            catch (InvalidOperationException unlisted)
+            {
+                return new PostgresChange<PostgresClusterView>(PostgresOutcome.Failed, unlisted.Message, null);
+            }
+
+            if (!backups.Any(b => b.BarmanId == backupId && b.Status == CnpgBackupStatus.Completed))
+            {
+                return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                    $"{source.Name} has no completed backup with backupId {backupId}. ListPostgresBackups shows them.", null);
+            }
+        }
+
+        return await AttemptAsync(async () =>
+        {
+            CnpgCluster restored = await cnpg.RestoreAsync(
+                tenantId, postgresClusterId, name, restore.TargetTime?.UtcDateTime, backupId, ct);
+
+            return await ViewOfAsync(tenantId, restored.Id, ct);
+        });
+    }
+
+    public async Task<PostgresChange<PostgresClusterView>> UpgradeAsync(
+        Guid tenantId, Guid postgresClusterId, string version, CancellationToken ct = default)
+    {
+        CnpgCluster? stored = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (stored is null)
+        {
+            return PostgresChange<PostgresClusterView>.NotFound;
+        }
+
+        // The version becomes the image tag the cluster runs, so it is one EntKube runs and nothing more.
+        string target = (version ?? "").Trim();
+
+        if (!PostgresImageVersion().IsMatch(target))
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Invalid,
+                "version is a PostgreSQL version EntKube runs: 14 to 18, optionally with a minor version such as 18.1.", null);
+        }
+
+        // An upgrade writes EntKube's own manifest over the cluster, which for an adopted cluster
+        // would replace however its owners set it up.
+        if (stored.IsExternal)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} was adopted, not created by EntKube: its spec is not EntKube's to rewrite.", null);
+        }
+
+        // A version whose major part cannot be read counts as crossing one, as on the page.
+        if (MajorOf(stored.PostgresVersion) is not { } current || current != MajorOf(target))
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} runs PostgreSQL {stored.PostgresVersion}, and {target} is another major version. "
+                + "Major upgrades are not offered through the API: as written they delete the running cluster "
+                + "before its replacement is known to hold the data.", null);
+        }
+
+        return await AttemptAsync(async () =>
+        {
+            await cnpg.UpgradeClusterAsync(tenantId, postgresClusterId, target, ct);
+            return await ViewOfAsync(tenantId, postgresClusterId, ct);
+        });
+    }
+
+    /// <summary>"18" of "18", "18.1" or "18-bookworm"; null when there is no number to read.</summary>
+    private static int? MajorOf(string version)
+        => int.TryParse(version.Split('.')[0].Split('-')[0], out int major) ? major : null;
+
     // ── What every request asks first ──
 
     private async Task<CnpgCluster?> FindClusterAsync(Guid tenantId, Guid postgresClusterId, CancellationToken ct)
@@ -586,6 +822,14 @@ public sealed partial class PostgresOperationsApi(
     [GeneratedRegex(@"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")]
     private static partial Regex SecretName();
 
+    /// <summary>Barman's name for a backup: the moment it started, as <c>20261201T020000</c>.</summary>
+    [GeneratedRegex(@"^[0-9]{8}T[0-9]{6}$")]
+    private static partial Regex BarmanBackupId();
+
+    /// <summary>A major version EntKube runs, with an optional minor: an image tag of the PostgreSQL images.</summary>
+    [GeneratedRegex(@"^1[4-8](\.[0-9]{1,2})?$")]
+    private static partial Regex PostgresImageVersion();
+
     // ── Views: the entities never leave this class ──
 
     private static PostgresClusterView View(CnpgCluster c, Dictionary<Guid, EntKube.Contracts.Fleet.ClusterSummary> kubernetes)
@@ -602,6 +846,9 @@ public sealed partial class PostgresOperationsApi(
 
     private static PostgresDatabaseView View(CnpgCluster cluster, CnpgDatabase d)
         => new(d.Id, d.Name, d.Owner, d.Status.ToString(), $"{cluster.Name}-{d.Name}-credentials", d.CreatedAt);
+
+    private static PostgresBackupView Backup(CnpgBackup b)
+        => new(b.Name, b.Type.ToString(), b.Status.ToString(), b.StartedAt, b.CompletedAt, b.BarmanId);
 
     private static PostgresBindingView View(DatabaseBinding b)
         => new(b.Id, b.CnpgDatabaseId!.Value, b.CnpgDatabase!.Name, b.CnpgDatabase.CnpgClusterId,

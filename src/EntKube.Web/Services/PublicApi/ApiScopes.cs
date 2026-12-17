@@ -191,20 +191,23 @@ public static class ApiScopes
 
     /// <summary>
     /// The tenant's Postgres clusters (CloudNativePG), their databases and live state, and which
-    /// deployments each database is bound to. Names and Secret names only: never a password.
+    /// deployments each database is bound to, and each cluster's backups. Names and Secret names
+    /// only: never a password.
     /// </summary>
     public const string DatabasesRead = "databases:read";
 
     /// <summary>
     /// The everyday work on a Postgres cluster, as the Databases tab's Edit: grow its storage,
     /// restart or re-apply it, add and import databases, rotate their passwords and deliver their
-    /// credentials, and bind them to a deployment.
+    /// credentials, bind them to a deployment, back it up now, set its backup schedule and limits,
+    /// and roll it to a new minor version.
     /// </summary>
     public const string DatabasesWrite = "databases:write";
 
     /// <summary>
-    /// Create, import, delete and unregister Postgres clusters, and delete a database — what the tab
-    /// keeps at Databases: Manage, because each either starts something that costs or ends data.
+    /// Create, import, restore, delete and unregister Postgres clusters, delete a database, and
+    /// clean up old backups — what the tab keeps at Databases: Manage, because each either starts
+    /// something that costs or ends data.
     /// </summary>
     public const string DatabasesManage = "databases:manage";
 
@@ -486,6 +489,7 @@ public static class ApiScopes
                 ["GET /postgres-clusters", "GET /postgres-clusters/{}"]),
             new("which Postgres databases a deployment is bound to, and the Secret each is delivered in",
                 ["GET /deployments/{}/postgres-bindings"]),
+            new("a Postgres cluster's backups, as the cluster holds them", ["GET /postgres-clusters/{}/backups"]),
         ]),
 
         // ⚠️ Rotating and syncing write database credentials into live Secrets, and binding sends
@@ -505,9 +509,13 @@ public static class ApiScopes
                 ]),
             new("a deployment's bindings to Postgres databases, which put the credentials in its namespace",
                 ["POST /deployments/{}/postgres-bindings", "DELETE /deployments/{}/postgres-bindings/{}"]),
+            new("a backup of a Postgres cluster taken now, and its backup schedule and how many backups it keeps",
+                ["POST /postgres-clusters/{}/backups", "PUT /postgres-clusters/{}/backup-settings"]),
+            new("a rolling upgrade of a Postgres cluster within its major version",
+                ["POST /postgres-clusters/{}/upgrade"]),
         ]),
 
-        [DatabasesManage] = new("Create, import, delete and unregister", [
+        [DatabasesManage] = new("Create, import, restore, delete and unregister", [
             new("Postgres clusters, deleting one with all its databases and data",
                 [
                     "POST /postgres-clusters", "POST /postgres-clusters/import",
@@ -515,6 +523,10 @@ public static class ApiScopes
                 ]),
             new("a Postgres database, dropping it and its owner on the server",
                 ["DELETE /postgres-clusters/{}/databases/{}"]),
+            new("a Postgres cluster's oldest backups deleted beyond its limit, after which they cannot be restored from",
+                ["POST /postgres-clusters/{}/backups/cleanup"]),
+            new("a new Postgres cluster restored from another's backups",
+                ["POST /postgres-clusters/{}/restore"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

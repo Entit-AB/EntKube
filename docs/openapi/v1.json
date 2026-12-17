@@ -1458,6 +1458,525 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/postgres-clusters/{postgresClusterId}/backups": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List a Postgres cluster's backups as the cluster holds them, newest first, with each one's `backupId` for a restore.",
+        "description": "Read from the cluster itself. When it cannot be asked the answer is 422 with the reason, never an empty list.\n\nRequires the `databases:read` scope.",
+        "operationId": "ListPostgresBackups",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresBackupListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Back up a Postgres cluster now, to its backup storage. The backup runs on; `ListPostgresBackups` shows when it completes.",
+        "description": "Refused (409) for a cluster without backup storage.\n\nRequires the `databases:write` scope.",
+        "operationId": "BackUpPostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresBackupResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/backup-settings": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Set a Postgres cluster's backup schedule, how many days of backups to keep, and how many completed backups a cleanup keeps.",
+        "description": "What is not sent stays as it is; an empty `schedule` stops scheduled backups. `schedule` is a six-field cron, seconds first. Applied to the cluster at once when it has backup storage; refused (422) before anything is saved when EntKube cannot reach it.\n\nRequires the `databases:write` scope.",
+        "operationId": "SetPostgresBackupSettings",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresBackupSettingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/backups/cleanup": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a Postgres cluster's oldest completed backups beyond its `maxBackups`; running and failed backups are kept.",
+        "description": "A deleted backup can no longer be restored from. Refused (409) for an adopted cluster, whose backups are not EntKube's, and (422) when the backups cannot be listed.\n\nRequires the `databases:manage` scope.",
+        "operationId": "CleanUpPostgresBackups",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresBackupCleanupResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "it deletes backups, and a deleted backup can no longer be restored from"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/restore": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Restore a Postgres cluster's backups into a new cluster beside it, under a new name; the source runs on untouched.",
+        "description": "With neither `targetTime` nor `backupId` it recovers to the latest point the archive holds; with `targetTime`, to that moment; with `backupId` (from `ListPostgresBackups`), from that completed backup. The answer is the new cluster, `Restoring` until it is up. Restoring over the running cluster is not offered here.\n\nRequires the `databases:manage` scope.",
+        "operationId": "RestorePostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresRestoreInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/upgrade": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Upgrade a Postgres cluster within its major version, such as 18 to 18.1: CloudNativePG replaces the replicas, switches over, then replaces the old primary.",
+        "description": "A different major version is refused (409): major upgrades are not offered through the API. So is an adopted cluster, whose spec is not EntKube's to rewrite.\n\nRequires the `databases:write` scope.",
+        "operationId": "UpgradePostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresUpgradeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/postgres-clusters/{postgresClusterId}/databases": {
       "post": {
         "tags": [
@@ -14670,6 +15189,118 @@
           }
         }
       },
+      "PostgresBackupCleanupResponse": {
+        "required": [
+          "removed",
+          "limit"
+        ],
+        "type": "object",
+        "properties": {
+          "removed": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "limit": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PostgresBackupListResponse": {
+        "required": [
+          "backups"
+        ],
+        "type": "object",
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostgresBackupResponse"
+            }
+          }
+        }
+      },
+      "PostgresBackupResponse": {
+        "required": [
+          "name",
+          "type",
+          "status",
+          "startedAt",
+          "completedAt",
+          "backupId"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "backupId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PostgresBackupSettingsInput": {
+        "required": [
+          "schedule",
+          "retentionDays",
+          "maxBackups"
+        ],
+        "type": "object",
+        "properties": {
+          "schedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxBackups": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "PostgresBindingAddedResponse": {
         "required": [
           "binding",
@@ -15273,6 +15904,35 @@
           }
         }
       },
+      "PostgresRestoreInput": {
+        "required": [
+          "name",
+          "targetTime",
+          "backupId"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "targetTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "backupId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "PostgresStorageInput": {
         "required": [
           "size"
@@ -15337,6 +15997,20 @@
             "items": {
               "$ref": "#/components/schemas/PostgresVolumeResponse"
             }
+          }
+        }
+      },
+      "PostgresUpgradeInput": {
+        "required": [
+          "version"
+        ],
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

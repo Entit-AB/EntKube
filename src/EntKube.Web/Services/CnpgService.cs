@@ -989,6 +989,31 @@ public class CnpgService(
     }
 
     /// <summary>
+    /// Every backup the cluster has, newest first, as Kubernetes holds them right now. For a caller
+    /// that acts on the answer: unlike the detail view's list it is not cut to the newest twenty,
+    /// and when the cluster cannot be asked it says so instead of answering with none.
+    /// </summary>
+    public async Task<List<CnpgBackup>> ListBackupsAsync(
+        Guid tenantId, Guid cnpgClusterId, CancellationToken ct = default)
+    {
+        using DataServicesDbContext db = dbFactory.CreateDbContext();
+
+        CnpgCluster cnpg = await db.CnpgClusters.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == cnpgClusterId && c.TenantId == tenantId, ct)
+            ?? throw new InvalidOperationException("CNPG cluster not found.");
+
+        try
+        {
+            return await ListLiveBackupsAsync(cnpg, ct);
+        }
+        catch (Exception unlisted) when (unlisted is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The backups of {cnpg.Name} could not be listed: {unlisted.Message}", unlisted);
+        }
+    }
+
+    /// <summary>
     /// Deletes completed Backup CRs (and their DB records) that exceed the cluster's
     /// MaxBackups limit. The oldest completed backups are removed first. Running and
     /// failed backups are never deleted. Best-effort — individual failures are logged

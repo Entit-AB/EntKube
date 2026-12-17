@@ -2629,6 +2629,24 @@ public sealed record PostgresClusterDetailResponse(
 /// <summary>What Kubernetes said when the cluster's configuration was re-applied.</summary>
 public sealed record PostgresReapplyResponse(string Output);
 
+/// <summary>
+/// One backup of a Postgres cluster. <c>type</c> is OnDemand or Scheduled; <c>status</c> is Running,
+/// Completed or Failed. <c>backupId</c> is Barman's name for it, known once it has run, and is what
+/// <c>RestorePostgresCluster</c> takes to restore from this backup.
+/// </summary>
+public sealed record PostgresBackupResponse(
+    string Name, string Type, string Status, DateTime StartedAt, DateTime? CompletedAt, string? BackupId)
+{
+    public static PostgresBackupResponse From(EntKube.Contracts.DataServices.PostgresBackupView b) =>
+        new(b.Name, b.Type, b.Status, b.StartedAt, b.CompletedAt, b.BackupId);
+}
+
+/// <summary>A Postgres cluster's backups, newest first.</summary>
+public sealed record PostgresBackupListResponse(IReadOnlyList<PostgresBackupResponse> Backups);
+
+/// <summary>How many backups a cleanup deleted, and how many completed ones it keeps.</summary>
+public sealed record PostgresBackupCleanupResponse(int Removed, int Limit);
+
 /// <summary>A deployment's binding to a Postgres database: the Secret in its namespace that carries the credentials.</summary>
 public sealed record PostgresBindingResponse(
     Guid Id,
