@@ -43,6 +43,44 @@ public class ComponentFormField
     /// </summary>
     public bool IsPseudoPath => YamlPath.Contains(':');
 
+    /// <summary>
+    /// The subchart a "subchart:" field belongs to. Two kinds of field carry the prefix, and both are kept
+    /// as a <c># {YamlPath}={value}</c> marker in the parent component's stored values:
+    /// <list type="bullet">
+    /// <item><c>subchart:istiod</c> — whether the subchart is installed at all (a toggle);</item>
+    /// <item><c>subchart:istiod:global:hub</c> — a value set in that subchart's own values (here
+    /// <c>global.hub</c>), on top of <see cref="SubchartDefaultValues"/>, on every install. Written with
+    /// colons, never dots: a pseudo-path must not look like a Helm values path.</item>
+    /// </list>
+    /// Null for every other field.
+    /// </summary>
+    public string? Subchart => YamlPath.StartsWith("subchart:", StringComparison.Ordinal)
+        ? YamlPath["subchart:".Length..].Split(':')[0]
+        : null;
+
+    /// <summary>
+    /// For a <c>subchart:{name}:{path}</c> field, the dot-notation path it sets in that subchart's values —
+    /// <c>global.hub</c> for <c>subchart:istiod:global:hub</c>. Null for the subchart's toggle and for every
+    /// other field.
+    /// </summary>
+    public string? SubchartValuePath
+    {
+        get
+        {
+            if (Subchart is null)
+            {
+                return null;
+            }
+
+            string afterName = YamlPath[("subchart:".Length + Subchart.Length)..];
+
+            return afterName.StartsWith(':') ? afterName[1..].Replace(':', '.') : null;
+        }
+    }
+
+    /// <summary>True for the field that says whether a subchart is installed — a release of its own.</summary>
+    public bool IsSubchartToggle => Subchart is not null && SubchartValuePath is null;
+
     /// <summary>Default value for the field (shown when the form first renders).</summary>
     public string? DefaultValue { get; init; }
 
