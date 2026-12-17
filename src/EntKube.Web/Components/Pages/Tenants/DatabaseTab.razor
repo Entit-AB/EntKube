@@ -2064,6 +2064,15 @@
                                 <button class="btn btn-sm btn-outline-secondary" @onclick="() => upgradeCluster = null">Cancel</button>
                             </div>
                         </div>
+                        @if (IsMajorVersionChange(upgradeCluster.PostgresVersion, upgradeVersion))
+                        {
+                            @* What a major upgrade does, said before it is asked for: it waits, and then the database is offline. *@
+                            <div class="form-text mt-2">
+                                A major upgrade first takes a backup and waits for it to complete. The cluster is then offline
+                                while CloudNativePG runs <code>pg_upgrade</code> on it, and backups go to a new folder in the bucket.
+                                Needs CloudNativePG 1.26 or later.
+                            </div>
+                        }
                         @if (!string.IsNullOrEmpty(upgradeError))
                         {
                             <div class="alert alert-danger small py-1 mt-2 mb-0">@upgradeError</div>
@@ -4882,8 +4891,8 @@
     private async Task ExecuteUpgrade()
     {
         // How much this asks for depends on the jump. A minor upgrade is a rolling update of the
-        // running cluster: day-to-day operation. A MAJOR one restores into a new cluster, swaps the
-        // names and removes the old one, with downtime and no way back, so it takes the top level.
+        // running cluster: day-to-day operation. A MAJOR one takes the cluster offline while
+        // pg_upgrade rewrites its data for the new version, so it takes the top level.
         // A version that cannot be read is treated as the major case: the larger question is asked.
         bool isMajorUpgrade = IsMajorVersionChange(upgradeCluster?.PostgresVersion, upgradeVersion);
 
@@ -4900,9 +4909,9 @@
 
         try
         {
-            // Determine whether this is a minor (rolling) or major (restore-based) upgrade.
+            // Determine whether this is a minor (rolling) or major (pg_upgrade) upgrade.
             // Minor: same major version, zero-downtime rolling update.
-            // Major: restore to new cluster, swap name, remove old (~10-30s downtime).
+            // Major: a backup first, waited for; then the same cluster, offline, upgraded in place.
 
             int currentMajor = int.Parse(upgradeCluster!.PostgresVersion.Split('.')[0].Split('-')[0]);
             int targetMajor = int.Parse(upgradeVersion.Split('.')[0].Split('-')[0]);

@@ -78,6 +78,14 @@ public class CnpgCluster
     public string? BackupSchedule { get; set; }
 
     /// <summary>
+    /// The name this cluster's backups and WAL are filed under in the bucket (Barman's server name),
+    /// when it is not the cluster's own name. Null until a major upgrade: pg_upgrade starts a new
+    /// database system, which cannot share an archive with the one before it, so from the upgrade on
+    /// the cluster writes under "{name}-pg{major}" and the old archive stays as it was.
+    /// </summary>
+    public string? ArchiveServerName { get; set; }
+
+    /// <summary>
     /// Number of days to retain backups. The Barman Cloud Plugin uses this as the
     /// recovery window (e.g. "30d"). Expired backups are cleaned up automatically.
     /// </summary>

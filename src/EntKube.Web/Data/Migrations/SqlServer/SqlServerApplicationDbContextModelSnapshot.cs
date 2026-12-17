@@ -2558,6 +2558,9 @@ namespace EntKube.Web.Data.Migrations.SqlServer
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ArchiveServerName")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("BackupSchedule")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");

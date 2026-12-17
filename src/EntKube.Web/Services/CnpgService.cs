@@ -31,6 +31,12 @@ public class CnpgService(
         logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CnpgService>.Instance;
 
     /// <summary>
+    /// How long a major upgrade waits for the backup it takes first. A backup still running then is
+    /// not yet a way back, so the upgrade stops there and changes nothing.
+    /// </summary>
+    public TimeSpan PreUpgradeBackupLimit { get; init; } = TimeSpan.FromHours(2);
+
+    /// <summary>
     /// A client for one of the tenant's clusters, or a refusal that says why.
     ///
     /// <para>Everything here used to read the cluster row's stored credential and hand it to
@@ -703,9 +709,8 @@ public class CnpgService(
             ?? throw new InvalidOperationException("CNPG cluster not found.");
 
         // CloudNativePG supports zero-downtime rolling updates for minor version
-        // changes (e.g. 16.2 → 16.4). Major version upgrades (e.g. 16 → 17) require
-        // a new cluster + restore because PostgreSQL data formats are incompatible.
-        // We block major version jumps here—use restore-to-new-cluster instead.
+        // changes (e.g. 16.2 → 16.4). A major version (e.g. 16 → 17) changes the data
+        // format and needs pg_upgrade, with the cluster offline: that is MajorUpgradeAsync.
 
         int currentMajor = ExtractMajorVersion(cnpg.PostgresVersion);
         int targetMajor = ExtractMajorVersion(targetVersion);
@@ -713,8 +718,8 @@ public class CnpgService(
         if (targetMajor != currentMajor)
         {
             throw new InvalidOperationException(
-                $"Major version upgrades ({currentMajor} → {targetMajor}) are not supported in-place. " +
-                "Use point-in-time restore to create a new cluster with the target version.");
+                $"{currentMajor} → {targetMajor} is a major version upgrade, which takes the cluster offline " +
+                "while pg_upgrade runs. Use the major upgrade for it.");
         }
 
         Clusters.IClusterClient client = await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct);
@@ -763,170 +768,160 @@ public class CnpgService(
     }
 
     /// <summary>
-    /// Performs a major version upgrade by restoring to a new cluster with the target
-    /// PostgreSQL version, then swapping the service name so existing clients reconnect
-    /// automatically, and finally removing the old cluster.
+    /// Upgrades a cluster to a new major PostgreSQL version in place, the way CloudNativePG itself
+    /// does it (operator 1.26 and later): the same cluster is given the new major's image, and the
+    /// operator shuts it down and runs pg_upgrade on its own volumes. Nothing is deleted, restored
+    /// or renamed. If pg_upgrade fails, setting the image back returns the cluster to the old
+    /// version: it uses hard links and leaves the old data as it was.
     ///
-    /// The flow is:
-    /// 1. Take a fresh backup of the source cluster (ensures we have the latest WALs).
-    /// 2. Create a new cluster with the target version bootstrapping from that backup.
-    /// 3. Once the new cluster is ready, rename it to take over the original name.
-    ///    K8s services like "{name}-rw" will then point to the new cluster—zero DNS changes needed.
-    /// 4. Delete the old cluster resources from Kubernetes.
-    /// 5. Transfer all database records and vault secrets to the new cluster.
+    /// <para>This replaced an upgrade that restored a backup into a new cluster, renamed it and
+    /// deleted the old one. It could never work: a physical backup of one major cannot be started by
+    /// the next, and the steps were not waited for, so the final cluster was made from nothing and
+    /// came up empty (reproduced on kind, see CnpgLiveTests).</para>
     ///
-    /// NOTE: There is a brief window of downtime (~10-30s) between deleting the old cluster
-    /// and the new cluster's services becoming available under the original name. For true
-    /// zero-downtime major upgrades, use logical replication instead.
+    /// <para>The way it goes:</para>
+    /// <list type="number">
+    /// <item>A backup is taken and waited for. CloudNativePG strongly recommends one before an
+    /// in-place upgrade; if it fails or does not complete in time, nothing else happens.</item>
+    /// <item>The cluster is written with the new image and a new archive name ("{name}-pg{major}").
+    /// pg_upgrade starts a new database system on timeline 1, which the Barman plugin will not
+    /// archive beside the old one, and the old archive stays whole for a recovery to before the
+    /// upgrade.</item>
+    /// <item>The cluster is Upgrading until the operator reports it healthy; the status check that
+    /// runs when the cluster is viewed then moves it to Running.</item>
+    /// </list>
+    ///
+    /// <para>The database is offline while pg_upgrade runs. The images must be built on the same
+    /// operating system distribution, which the default tags of one image line are.</para>
     /// </summary>
     public async Task<CnpgCluster> MajorUpgradeAsync(
-        Guid tenantId, Guid sourceCnpgClusterId, string targetVersion,
-        CancellationToken ct = default)
+        Guid tenantId, Guid cnpgClusterId, string targetVersion, CancellationToken ct = default)
     {
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
-        CnpgCluster source = await db.CnpgClusters
+        CnpgCluster cnpg = await db.CnpgClusters
             .Include(c => c.KubernetesCluster)
             .Include(c => c.StorageLink)
-            .Include(c => c.Databases)
-            .FirstOrDefaultAsync(c => c.Id == sourceCnpgClusterId && c.TenantId == tenantId, ct)
+            .FirstOrDefaultAsync(c => c.Id == cnpgClusterId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("Source CNPG cluster not found.");
 
-        if (source.StorageLink is null)
+        // The backup taken first is the way back if anything goes wrong, and it needs a bucket.
+        if (cnpg.StorageLink is null)
         {
             throw new InvalidOperationException(
                 "Major version upgrade requires backup storage. Assign an S3 bucket first.");
         }
 
-        int sourceMajor = ExtractMajorVersion(source.PostgresVersion);
+        int currentMajor = ExtractMajorVersion(cnpg.PostgresVersion);
         int targetMajor = ExtractMajorVersion(targetVersion);
 
-        if (targetMajor <= sourceMajor)
+        if (targetMajor <= currentMajor)
         {
             throw new InvalidOperationException(
-                $"Target version ({targetVersion}) must be a higher major version than current ({source.PostgresVersion}).");
+                $"Target version ({targetVersion}) must be a higher major version than current ({cnpg.PostgresVersion}).");
         }
 
-        // Before the first write: this upgrade deletes the source, and must not get that far for a
-        // replacement it cannot write. Two names, two answers: the engine's monitor for the source selects the
-        // source's pods only, so the temporary cluster keeps the operator's until it is renamed back. The source's
-        // answer is asked here so an unknown stops the upgrade before it deletes anything, and again just before
-        // the final cluster is written (below).
-        string tempName = $"{source.Name}-v{targetMajor}";
-        Clusters.IClusterClient upgradeClient = await ClusterFor(tenantId, source.KubernetesClusterId, ct);
-        bool enginesTempPodMonitorStands = await EnginesPodMonitorStandsAsync(
-            upgradeClient, tempName, source.Namespace, ct);
-        bool enginesPodMonitorStands = await EnginesPodMonitorStandsAsync(
-            upgradeClient, source.Name, source.Namespace, ct);
+        // Asked before anything is written, so a cluster that cannot answer stops the upgrade
+        // before it starts. The cluster keeps its name throughout, so the answer stays good.
+        Clusters.IClusterClient client = await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct);
+        bool enginesPodMonitorStands = await EnginesPodMonitorStandsAsync(client, cnpg.Name, cnpg.Namespace, ct);
 
-        // The new cluster is created with the source's size, and must hold all of its data.
-        await AlignStorageSizeAsync(
-            db, source, await ClusterFor(tenantId, source.KubernetesClusterId, ct), ct);
+        // The manifest carries spec.storage.size; a stale stored size would ask CNPG to shrink.
+        await AlignStorageSizeAsync(db, cnpg, client, ct);
 
-        // Step 1: Take a fresh backup so the restore includes the latest data.
-
-        source.Status = CnpgClusterStatus.Upgrading;
-        await db.SaveChangesAsync(ct);
-
-        string backupName = $"{source.Name}-pre-upgrade-{DateTime.UtcNow:yyyyMMddHHmmss}";
-        string backupManifest = BuildBackupManifest(backupName, source.Name, source.Namespace);
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable operation = gate.BeginOperation("major-upgrade a Postgres cluster");
 
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(backupManifest, ct);
+        string previousVersion = cnpg.PostgresVersion;
+        string? previousArchive = cnpg.ArchiveServerName;
+        CnpgClusterStatus previousStatus = cnpg.Status;
 
-        // Step 2: Create the new cluster with a temporary name, targeting the new major version.
-        // It bootstraps from the source's Barman backup (latest point in time).
-
-        CnpgCluster upgraded = new()
-        {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            KubernetesClusterId = source.KubernetesClusterId,
-            Name = tempName,
-            Namespace = source.Namespace,
-            PostgresVersion = targetVersion,
-            Instances = source.Instances,
-            StorageSize = source.StorageSize,
-            StorageLinkId = source.StorageLinkId,
-            BackupSchedule = source.BackupSchedule,
-            Status = CnpgClusterStatus.Restoring
-        };
-
-        db.CnpgClusters.Add(upgraded);
+        cnpg.Status = CnpgClusterStatus.Upgrading;
         await db.SaveChangesAsync(ct);
 
-        string s3SecretName = $"{tempName}-s3-credentials";
-        await EnsureStorageSecretsInK8sAsync(
-            tenantId, source.StorageLink, s3SecretName, source.Namespace,
-            await ClusterFor(tenantId, source.KubernetesClusterId, ct), ct);
+        // Step 1: the backup, and the wait for it. Until it has completed it is not a way back, so
+        // a failure here puts the status back and changes nothing else.
+        string backupName = $"{cnpg.Name}-pre-upgrade-{DateTime.UtcNow:yyyyMMddHHmmss}";
 
-        // Use current time as recovery target — we want the very latest state.
-
-        string restoreManifest = BuildRestoreManifest(
-            upgraded, source, DateTime.UtcNow, s3SecretName, enginesTempPodMonitorStands);
-        restoreManifest += "\n---\n" + BuildObjectStoreManifest(tempName, source.Namespace, source.StorageLink, s3SecretName, source.RetentionDays);
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(restoreManifest, ct);
-
-        // Step 3: Delete the old cluster from Kubernetes to free the name.
-
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).DeleteManifestAsync(
-            "Cluster", source.Name, source.Namespace, ct);
-
-        // Step 4: Transfer databases and remove the old cluster record from the DB.
-        // Must happen before renaming the new cluster, because the unique index
-        // (KubernetesClusterId, Name, Namespace) would conflict otherwise.
-
-        foreach (CnpgDatabase database in source.Databases)
-        {
-            database.CnpgClusterId = upgraded.Id;
-        }
-
-        db.CnpgClusters.Remove(source);
-        await db.SaveChangesAsync(ct);
-
-        // Step 5: Rename the new cluster to the original name so that the K8s services
-        // ({name}-rw, {name}-ro, {name}-r) resolve to the upgraded cluster.
-        // CNPG doesn't support renaming a running cluster, so we delete the temp
-        // and re-apply with the original name.
-
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).DeleteManifestAsync(
-            "Cluster", tempName, source.Namespace, ct);
-
-        upgraded.Name = source.Name;
-        upgraded.Status = CnpgClusterStatus.Running;
-        await db.SaveChangesAsync(ct);
-
-        // Asked again, now: the answer above is as old as the restore. In between, the database had no row under
-        // its own name, so a planner pass may have pruned ours (or, once the row was back, made it). The final
-        // cluster is written with what stands as it is written.
-        //
-        // If the cluster cannot answer now, the source and the temporary cluster are both gone already, and failing
-        // here would leave no database at all. So the answer from before the first write is used: a real read, at
-        // worst one pass old, and either way the planner's next pass ends it (it makes ours where nothing scrapes,
-        // and prunes ours where the operator's is scraped).
         try
         {
-            enginesPodMonitorStands = await EnginesPodMonitorStandsAsync(
-                await ClusterFor(tenantId, source.KubernetesClusterId, ct), source.Name, source.Namespace, ct);
+            await client.ApplyManifestAsync(BuildBackupManifest(backupName, cnpg.Name, cnpg.Namespace), ct);
+            await WaitForPreUpgradeBackupAsync(cnpg, backupName, ct);
+        }
+        catch
+        {
+            cnpg.Status = previousStatus;
+            await db.SaveChangesAsync(CancellationToken.None);
+            throw;
+        }
+
+        // Step 2: the same cluster, on the new image, archiving under a new name. Written before
+        // the record is saved, so a cluster that refuses it leaves the record as it was.
+        cnpg.PostgresVersion = targetVersion;
+        cnpg.ArchiveServerName = $"{cnpg.Name}-pg{targetMajor}";
+
+        string manifest = BuildClusterManifest(
+            cnpg, cnpg.StorageLink, $"{cnpg.Name}-s3-credentials", enginesPodMonitorStands);
+
+        try
+        {
+            await client.ApplyManifestAsync(manifest, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Kept: enginesPodMonitorStands as read before the first write. Said, because the database is then
-            // written on an answer that may be a pass old.
-            log.LogWarning(ex,
-                "Major upgrade of {Cluster} in {Namespace}: whether the monitor engine's own PodMonitor stands could "
-                + "not be asked again before the final cluster was written, so the answer from before the upgrade "
-                + "began was used (enablePodMonitor: {EnablePodMonitor}). The next monitor pass corrects either way.",
-                source.Name, source.Namespace, !enginesPodMonitorStands);
+            // Refused whole: an apply changes the Cluster or does not. An operator older than 1.26
+            // refuses a new major in the image, and that is the likeliest reason.
+            cnpg.PostgresVersion = previousVersion;
+            cnpg.ArchiveServerName = previousArchive;
+            cnpg.Status = previousStatus;
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            throw new InvalidOperationException(
+                $"The cluster did not accept PostgreSQL {targetVersion}, so {cnpg.Name} still runs {previousVersion} " +
+                $"as it did; the backup taken first ({backupName}) is kept. An in-place major upgrade needs " +
+                $"CloudNativePG 1.26 or later. The cluster said: {ex.Message}", ex);
         }
 
-        string s3SecretFinal = $"{source.Name}-s3-credentials";
-        string finalManifest = BuildClusterManifest(upgraded, source.StorageLink, s3SecretFinal, enginesPodMonitorStands);
-        finalManifest += "\n---\n" + BuildObjectStoreManifest(source.Name, source.Namespace, source.StorageLink, s3SecretFinal, source.RetentionDays);
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(finalManifest, ct);
+        await db.SaveChangesAsync(ct);
 
-        return upgraded;
+        return cnpg;
+    }
+
+    /// <summary>
+    /// Waits for the backup a major upgrade takes first, reading the cluster's Backups every ten
+    /// seconds. Returns once it has completed; throws, saying nothing was changed, when it failed or
+    /// is still running after <see cref="PreUpgradeBackupLimit"/>.
+    /// </summary>
+    private async Task WaitForPreUpgradeBackupAsync(CnpgCluster cnpg, string backupName, CancellationToken ct)
+    {
+        System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            CnpgBackup? backup = (await ListLiveBackupsAsync(cnpg, ct)).FirstOrDefault(b => b.Name == backupName);
+
+            if (backup?.Status == CnpgBackupStatus.Completed)
+            {
+                return;
+            }
+
+            if (backup?.Status == CnpgBackupStatus.Failed)
+            {
+                throw new InvalidOperationException(
+                    $"The backup taken before the upgrade ({backupName}) failed, so nothing was changed: " +
+                    $"{cnpg.Name} still runs PostgreSQL {cnpg.PostgresVersion}. The Backup's status on the cluster says why.");
+            }
+
+            if (waited.Elapsed >= PreUpgradeBackupLimit)
+            {
+                throw new InvalidOperationException(
+                    $"The backup taken before the upgrade ({backupName}) did not complete within " +
+                    $"{PreUpgradeBackupLimit.TotalMinutes:F0} minutes, so nothing was changed: {cnpg.Name} still runs " +
+                    $"PostgreSQL {cnpg.PostgresVersion}. The backup goes on; upgrade again once it has completed.");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        }
     }
 
     // ──────── Backup & Restore ────────
@@ -2739,6 +2734,14 @@ public class CnpgService(
             sb.AppendLine("    - name: barman-cloud.cloudnative-pg.io");
             sb.AppendLine("      parameters:");
             sb.AppendLine($"        barmanObjectName: {cnpg.Name}-object-store");
+
+            // After a major upgrade the cluster files its backups and WAL under a name of its own, and
+            // every write of it must say so: left out, the cluster would point back at the archive of
+            // the major before, which the Barman plugin refuses to write to ("Expected empty archive").
+            if (cnpg.ArchiveServerName is not null)
+            {
+                sb.AppendLine($"        serverName: {cnpg.ArchiveServerName}");
+            }
         }
 
         return sb.ToString();
@@ -2904,8 +2907,9 @@ public class CnpgService(
         sb.AppendLine($"          barmanObjectName: {source.Name}-object-store");
         // serverName tells the plugin which sub-directory of destinationPath holds the
         // source backups. Without it the plugin defaults to the NEW cluster's name and
-        // finds an empty catalog because the backups live under the source cluster's name.
-        sb.AppendLine($"          serverName: {source.Name}");
+        // finds an empty catalog because the backups live under the source cluster's name,
+        // or, once the source has had a major upgrade, under the archive name it has since.
+        sb.AppendLine($"          serverName: {source.ArchiveServerName ?? source.Name}");
 
         return sb.ToString();
     }

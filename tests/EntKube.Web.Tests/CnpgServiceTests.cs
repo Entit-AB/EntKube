@@ -511,7 +511,7 @@ public class CnpgServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task UpgradeClusterAsync_MajorVersion_ThrowsWithRestoreGuidance()
+    public async Task UpgradeClusterAsync_MajorVersion_PointsToTheMajorUpgrade()
     {
         // Arrange
 
@@ -537,16 +537,17 @@ public class CnpgServiceTests : IDisposable
         Func<Task> act = () => sut.UpgradeClusterAsync(tenant.Id, cnpg.Id, "18");
 
         await act.Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("*Major version upgrades*restore*");
+            .WithMessage("*major version upgrade*offline*Use the major upgrade*");
     }
 
     // ──────── MajorUpgradeAsync ────────
 
-    [Fact]
-    public async Task MajorUpgradeAsync_RestoresNewClusterAndRemovesOld()
+    /// <summary>
+    /// A Postgres 17 cluster named prod-db with one database and backup storage, as a tenant has it
+    /// before pressing "Upgrade to 18".
+    /// </summary>
+    private async Task<(Tenant Tenant, CnpgCluster Cnpg, CnpgDatabase Database)> SeedClusterForMajorUpgradeAsync()
     {
-        // Arrange — a v17 cluster with a database and backup storage
-
         (Tenant tenant, KubernetesCluster cluster, StorageLink storageLink) = await SeedTenantWithClusterAsync();
 
         CnpgCluster cnpg = new()
@@ -576,49 +577,228 @@ public class CnpgServiceTests : IDisposable
         db.CnpgDatabases.Add(database);
         await db.SaveChangesAsync();
 
+        return (tenant, cnpg, database);
+    }
+
+    /// <summary>
+    /// The cluster takes every manifest it is given, and the list says which, in order. Every Backup it
+    /// was asked for is then listed in <paramref name="backupPhase"/>, the way <c>kubectl get backups</c>
+    /// would show it.
+    /// </summary>
+    private List<string> TheClusterAcceptsEverything(string backupPhase)
+    {
+        List<string> written = [];
+
         k8sFactory.Setup(f => f.ApplyManifestAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, CancellationToken>((m, _, _) => written.Add(m))
             .ReturnsAsync(string.Empty);
 
-        k8sFactory.Setup(f => f.DeleteManifestAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => TheBackupsAskedFor(written, backupPhase));
 
-        // Act
+        return written;
+    }
+
+    /// <summary>
+    /// Every Backup among <paramref name="written"/>, as <c>kubectl get backups -o json</c> lists them,
+    /// each in <paramref name="phase"/>.
+    /// </summary>
+    private static string TheBackupsAskedFor(IEnumerable<string> written, string phase)
+    {
+        System.Text.Json.Nodes.JsonArray items = [];
+
+        foreach (string manifest in written.Where(m => m.Contains("kind: Backup\n", StringComparison.Ordinal)))
+        {
+            string name = System.Text.RegularExpressions.Regex.Match(manifest, @"metadata:\n  name: (\S+)").Groups[1].Value;
+            string cluster = System.Text.RegularExpressions.Regex.Match(manifest, @"  cluster:\n    name: (\S+)").Groups[1].Value;
+
+            items.Add(new System.Text.Json.Nodes.JsonObject
+            {
+                ["metadata"] = new System.Text.Json.Nodes.JsonObject { ["name"] = name },
+                ["spec"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["cluster"] = new System.Text.Json.Nodes.JsonObject { ["name"] = cluster }
+                },
+                ["status"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["phase"] = phase,
+                    ["startedAt"] = DateTime.UtcNow.ToString("O")
+                }
+            });
+        }
+
+        return new System.Text.Json.Nodes.JsonObject { ["items"] = items }.ToJsonString();
+    }
+
+    /// <summary>The cluster as it is stored once the action is over, with nothing cached.</summary>
+    private async Task<CnpgCluster> StoredAsync(Guid id)
+    {
+        using ApplicationDbContext verifyDb = dbFactory.CreateDbContext();
+        return await verifyDb.CnpgClusters.SingleAsync(c => c.Id == id);
+    }
+
+    /// <summary>
+    /// The upgrade CloudNativePG itself offers (operator 1.26 and later): the same cluster, given the
+    /// new major's image, runs pg_upgrade on its own volumes. Nothing is deleted, nothing is restored,
+    /// nothing is renamed, and so nothing can come back empty, which the delete-restore-rename this
+    /// replaces did every time (reproduced on kind: CnpgLiveTests).
+    ///
+    /// <para>Before it, a backup, completed: CloudNativePG strongly recommends one, as a way back that
+    /// does not depend on the upgrade. And the cluster writes its archive under a new server name from
+    /// then on: pg_upgrade starts a new system on timeline 1, which the Barman plugin refuses to archive
+    /// beside the old one ("Expected empty archive"), and which would overwrite it if it did not.</para>
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradeAsync_UpgradesTheSameClusterInPlace_OnceItsBackupHasCompleted()
+    {
+        (Tenant tenant, CnpgCluster cnpg, CnpgDatabase database) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = TheClusterAcceptsEverything("completed");
 
         CnpgCluster result = await sut.MajorUpgradeAsync(tenant.Id, cnpg.Id, "18");
 
-        // Assert — new cluster takes the original name and version
+        // The backup is asked for first, and the cluster changed only after it completed.
+        int backup = written.FindIndex(m => m.Contains("kind: Backup\n", StringComparison.Ordinal));
+        int upgrade = written.FindIndex(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal));
+        backup.Should().BeGreaterThanOrEqualTo(0, "a backup is taken before the upgrade");
+        upgrade.Should().BeGreaterThan(backup, "the cluster is changed only once the backup is there");
 
-        result.Name.Should().Be("prod-db");
-        result.PostgresVersion.Should().Be("18");
-        result.Status.Should().Be(CnpgClusterStatus.Running);
+        // One Cluster, the same one: its own name, the new image, a new archive, and no bootstrap,
+        // because a bootstrap is what makes a new, empty database.
+        string manifest = written.Should().ContainSingle(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal)).Subject;
+        manifest.Should().Contain("metadata:\n  name: prod-db\n")
+            .And.Contain("  imageName: ghcr.io/cloudnative-pg/postgresql:18\n")
+            .And.Contain("        serverName: prod-db-pg18\n")
+            .And.NotContain("bootstrap");
 
-        // Assert — old cluster record is removed
+        k8sFactory.Verify(f => f.DeleteManifestAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never, "nothing is deleted: the data stays on the volumes it is on");
+
+        // The record is the same one, on the new version, and says where its archive now is.
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        result.Id.Should().Be(cnpg.Id);
+        stored.PostgresVersion.Should().Be("18");
+        stored.ArchiveServerName.Should().Be("prod-db-pg18");
+        stored.Status.Should().Be(CnpgClusterStatus.Upgrading, "the operator is upgrading it; the status check moves it on");
 
         using ApplicationDbContext verifyDb = dbFactory.CreateDbContext();
-        bool oldExists = await verifyDb.CnpgClusters.AnyAsync(c => c.Id == cnpg.Id);
-        oldExists.Should().BeFalse();
+        (await verifyDb.CnpgClusters.CountAsync(c => c.TenantId == tenant.Id)).Should().Be(1, "no second cluster is made");
+        (await verifyDb.CnpgDatabases.SingleAsync(d => d.Id == database.Id)).CnpgClusterId.Should().Be(cnpg.Id);
+    }
 
-        // Assert — databases transferred to the new cluster
+    /// <summary>A backup that fails stops the upgrade before the cluster is touched, and says so.</summary>
+    [Fact]
+    public async Task MajorUpgradeAsync_WhenItsBackupFails_LeavesTheClusterAsItWas()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = TheClusterAcceptsEverything("failed");
 
-        CnpgDatabase? movedDb = await verifyDb.CnpgDatabases.FindAsync(database.Id);
-        movedDb!.CnpgClusterId.Should().Be(result.Id);
+        Func<Task> act = () => sut.MajorUpgradeAsync(tenant.Id, cnpg.Id, "18");
 
-        // Assert — K8s operations: backup applied, old deleted, temp deleted, final applied
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*backup*failed*nothing was changed*");
 
-        k8sFactory.Verify(f => f.ApplyManifestAsync(
-            It.Is<string>(m => m.Contains("kind: Backup")),
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        written.Should().NotContain(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal));
 
-        k8sFactory.Verify(f => f.DeleteManifestAsync(
-            "Cluster", "prod-db", "databases",
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.PostgresVersion.Should().Be("17");
+        stored.ArchiveServerName.Should().BeNull();
+        stored.Status.Should().Be(CnpgClusterStatus.Running);
+    }
 
-        k8sFactory.Verify(f => f.DeleteManifestAsync(
-            "Cluster", "prod-db-v18", "databases",
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    /// <summary>
+    /// A backup still running when the wait is over stops the upgrade too: it is not known to be a way
+    /// back yet, so the cluster is left as it was.
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradeAsync_WhenItsBackupDoesNotCompleteInTime_LeavesTheClusterAsItWas()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = TheClusterAcceptsEverything("running");
+        CnpgService impatient = new CnpgService(dbFactory, vaultService,
+            new EntKube.Web.Services.Clusters.ClusterClientFactory(dbFactory, k8sFactory.Object),
+            new EntKube.Web.Modules.Api.CatalogApi(dbFactory),
+            new EntKube.Web.Modules.Api.DeliveryApi(dbFactory), gate, logged)
+        {
+            PreUpgradeBackupLimit = TimeSpan.Zero
+        };
+
+        Func<Task> act = () => impatient.MajorUpgradeAsync(tenant.Id, cnpg.Id, "18");
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*backup*did not complete*nothing was changed*");
+
+        written.Should().NotContain(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal));
+
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.PostgresVersion.Should().Be("17");
+        stored.Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
+    /// An operator older than 1.26 refuses a new major in the image. The cluster then still runs the old
+    /// one, untouched, and the record goes back to saying so; the message says what is needed.
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradeAsync_WhenTheOperatorRefusesTheNewImage_PutsTheRecordBackAndSaysWhy()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = TheClusterAcceptsEverything("completed");
+        k8sFactory.Setup(f => f.ApplyManifestAsync(
+                It.Is<string>(m => m.Contains("kind: Cluster\n")), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("admission webhook denied the request: can't upgrade between majors"));
+
+        Func<Task> act = () => sut.MajorUpgradeAsync(tenant.Id, cnpg.Id, "18");
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*1.26*can't upgrade between majors*");
+
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.PostgresVersion.Should().Be("17");
+        stored.ArchiveServerName.Should().BeNull();
+        stored.Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
+    /// After a major upgrade every write of the cluster keeps the new archive. A minor upgrade that
+    /// left it out would point the cluster back at the old one, which it cannot archive to.
+    /// </summary>
+    [Fact]
+    public async Task UpgradeClusterAsync_AfterAMajorUpgrade_KeepsWritingToTheNewArchive()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        cnpg.PostgresVersion = "18";
+        cnpg.ArchiveServerName = "prod-db-pg18";
+        await db.SaveChangesAsync();
+        List<string> written = TheClusterAcceptsEverything("completed");
+
+        await sut.UpgradeClusterAsync(tenant.Id, cnpg.Id, "18.1");
+
+        written.Should().ContainSingle(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal))
+            .Which.Should().Contain("        serverName: prod-db-pg18\n");
+    }
+
+    /// <summary>
+    /// A restore from an upgraded cluster reads its backups where it now writes them. The old archive
+    /// holds the previous major's, which the new major's image cannot start from.
+    /// </summary>
+    [Fact]
+    public async Task RestoreAsync_FromAnUpgradedCluster_ReadsTheArchiveItNowWritesTo()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        cnpg.PostgresVersion = "18";
+        cnpg.ArchiveServerName = "prod-db-pg18";
+        await db.SaveChangesAsync();
+        List<string> written = TheClusterAcceptsEverything("completed");
+
+        await sut.RestoreAsync(tenant.Id, cnpg.Id, "prod-db-copy");
+
+        written.Should().ContainSingle(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal))
+            .Which.Should().Contain("  externalClusters:\n")
+            .And.Contain("          serverName: prod-db-pg18\n");
     }
 
     [Fact]
@@ -1573,6 +1753,11 @@ public class CnpgServiceTests : IDisposable
                 It.Is<string>(r => r != PodMonitors), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync("{}");
+        // A backup asked for has completed: a major upgrade waits for its own before it writes the Cluster.
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                "backups.postgresql.cnpg.io", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => TheBackupsAskedFor(written, "completed"));
 
         DateTime at = new(2026, 5, 17, 10, 30, 0, DateTimeKind.Utc);
         switch (operation)
@@ -1682,7 +1867,7 @@ public class CnpgServiceTests : IDisposable
 
     /// <summary>The engine's PodMonitor for every database name these paths write.</summary>
     private static string[] OursForEveryName(KubernetesCluster cluster)
-        => [.. new[] { "pg", "fresh-pg", "restored-pg", "pg-v18" }.Select(n => PodMonitor($"entkube-cnpg-{n}", cluster: cluster.Id))];
+        => [.. new[] { "pg", "fresh-pg", "restored-pg" }.Select(n => PodMonitor($"entkube-cnpg-{n}", cluster: cluster.Id))];
 
     /// <summary>
     /// Where the monitor engine's own PodMonitor for the database already stands, the operator's is switched off:
@@ -1791,112 +1976,6 @@ public class CnpgServiceTests : IDisposable
         List<string> clusters = await ClusterDocumentsWrittenByAsync("create", tenant, cluster, storageLink);
 
         clusters.Should().ContainSingle().Which.Should().Contain("    enablePodMonitor: true\n");
-    }
-
-    /// <summary>
-    /// A major upgrade writes two clusters. Ours selects the source's pods by name, so the temporary
-    /// <c>pg-v18</c> is nobody's but the operator's until it is renamed back; only the final one hands over.
-    /// </summary>
-    [Fact]
-    public async Task AMajorUpgradesTemporaryClusterKeepsTheOperatorsMonitorAndTheFinalOneHandsOver()
-    {
-        (Tenant tenant, KubernetesCluster cluster, StorageLink storageLink) = await SeedTenantWithClusterAsync();
-        PodMonitorsOnTheCluster(kindServed: true, [PodMonitor("entkube-cnpg-pg", cluster: cluster.Id)]);
-
-        List<string> clusters = await ClusterDocumentsWrittenByAsync("major-upgrade", tenant, cluster, storageLink);
-
-        clusters.Should().HaveCount(2);
-        clusters[0].Should().Contain("  name: pg-v18\n").And.Contain("    enablePodMonitor: true\n");
-        clusters[1].Should().Contain("  name: pg\n").And.Contain("    enablePodMonitor: false\n");
-    }
-
-    /// <summary>
-    /// A major upgrade runs for as long as a restore takes, and in the middle of it the database has no row under its
-    /// own name: a planner pass then finds ours without an owner and prunes it, or (once the row is back) makes it.
-    /// The final cluster is written with the answer of the moment it is written, not the one from the start.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AMajorUpgradeAsksAgainJustBeforeItWritesTheFinalCluster(bool oursAtTheStart)
-    {
-        (Tenant tenant, KubernetesCluster cluster, StorageLink storageLink) = await SeedTenantWithClusterAsync();
-        string ours = PodMonitor("entkube-cnpg-pg", cluster: cluster.Id);
-        List<string> standing = oursAtTheStart ? [ours] : [];
-        PodMonitorsOnTheCluster(kindServed: true, standing);
-        // Between the source going and the rename: a planner pass over a list with no "pg" in it, or with it again.
-        k8sFactory.Setup(f => f.DeleteManifestAsync(
-                "Cluster", "pg-v18", "databases", It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Callback(() =>
-            {
-                standing.Clear();
-                if (!oursAtTheStart) standing.Add(ours);
-            })
-            .Returns(Task.CompletedTask);
-
-        List<string> clusters = await ClusterDocumentsWrittenByAsync("major-upgrade", tenant, cluster, storageLink);
-
-        clusters.Should().HaveCount(2);
-        clusters[1].Should().Contain("  name: pg\n").And.Contain(
-            oursAtTheStart ? "    enablePodMonitor: true\n" : "    enablePodMonitor: false\n",
-            "ours was {0} by the time the final cluster was written", oursAtTheStart ? "pruned" : "made");
-    }
-
-    /// <summary>
-    /// The last question of a major upgrade comes after the source and the temporary cluster are both deleted. If the
-    /// cluster cannot answer it then, failing would leave the tenant with no database at all, so the final cluster is
-    /// written with the answer the upgrade had before its first write: a known answer, at worst a pass old, which the
-    /// planner corrects on its next pass either way.
-    /// </summary>
-    [Fact]
-    public async Task AMajorUpgradeWhoseLastQuestionCannotBeAnsweredStillWritesTheDatabase()
-    {
-        (Tenant tenant, KubernetesCluster cluster, StorageLink storageLink) = await SeedTenantWithClusterAsync();
-        PodMonitorsOnTheCluster(kindServed: true, [PodMonitor("entkube-cnpg-pg", cluster: cluster.Id)]);
-        k8sFactory.Setup(f => f.DeleteManifestAsync(
-                "Cluster", "pg-v18", "databases", It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Callback(() => TheClusterCannotSay("list"))
-            .Returns(Task.CompletedTask);
-
-        List<string> clusters = await ClusterDocumentsWrittenByAsync("major-upgrade", tenant, cluster, storageLink);
-
-        clusters.Should().HaveCount(2);
-        clusters[1].Should().Contain("  name: pg\n").And.Contain("    enablePodMonitor: false\n");
-        TheFallbackWasLogged("enablePodMonitor: False");
-    }
-
-    /// <summary>
-    /// upgrade-fallback: the other side of the test above. Nothing of ours stood when the upgrade began, so the
-    /// operator's own PodMonitor is the database's one scrape; when the last question cannot be answered the final
-    /// cluster keeps it on, with the answer from the start, and does not guess that ours stands (that guess ends the
-    /// only scrape there is). That the early answer was used is said in the log, with why the last read failed.
-    /// </summary>
-    [Fact]
-    public async Task AMajorUpgradeWithNothingOfOursWhoseLastQuestionCannotBeAnsweredKeepsTheOperatorsMonitor()
-    {
-        (Tenant tenant, KubernetesCluster cluster, StorageLink storageLink) = await SeedTenantWithClusterAsync();
-        PodMonitorsOnTheCluster(kindServed: true, []);
-        k8sFactory.Setup(f => f.DeleteManifestAsync(
-                "Cluster", "pg-v18", "databases", It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Callback(() => TheClusterCannotSay("list"))
-            .Returns(Task.CompletedTask);
-
-        List<string> clusters = await ClusterDocumentsWrittenByAsync("major-upgrade", tenant, cluster, storageLink);
-
-        clusters.Should().HaveCount(2);
-        clusters[1].Should().Contain("  name: pg\n").And.Contain("    enablePodMonitor: true\n");
-        TheFallbackWasLogged("enablePodMonitor: True");
-    }
-
-    /// <summary>The warning a major upgrade leaves when its last question could not be answered, with why.</summary>
-    private void TheFallbackWasLogged(string answer)
-    {
-        CapturingLogger<CnpgService>.Entry warning = logged.Entries.Should()
-            .ContainSingle(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).Subject;
-        warning.Message.Should().Contain("pg").And.Contain("databases").And.Contain(answer)
-            .And.Contain("answer from before the upgrade began");
-        warning.Exception.Should().NotBeNull();
-        warning.Exception!.Message.Should().Contain("cluster unreachable");
     }
 
     /// <summary>

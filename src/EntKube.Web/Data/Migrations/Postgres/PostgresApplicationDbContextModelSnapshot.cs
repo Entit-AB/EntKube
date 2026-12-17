@@ -2557,6 +2557,9 @@ namespace EntKube.Web.Data.Migrations.Postgres
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ArchiveServerName")
+                        .HasColumnType("text");
+
                     b.Property<string>("BackupSchedule")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
