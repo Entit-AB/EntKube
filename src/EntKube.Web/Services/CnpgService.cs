@@ -1004,8 +1004,20 @@ public class CnpgService(
             .FirstOrDefaultAsync(c => c.Id == cnpgClusterId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("CNPG cluster not found.");
 
-        // Fetch the live backup list from K8s so we operate on current state.
-        List<CnpgBackup> liveBackups = await FetchBackupsFromK8sAsync(cnpg, ct);
+        // Fetch the live backup list from K8s so we operate on current state: every backup of the
+        // cluster, because the oldest are the ones to go, and not the page's newest twenty. If the
+        // list cannot be had we say so: "nothing to clean up" would be a claim about backups nobody saw.
+        List<CnpgBackup> liveBackups;
+
+        try
+        {
+            liveBackups = await ListLiveBackupsAsync(cnpg, ct);
+        }
+        catch (Exception unlisted) when (unlisted is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The backups of {cnpg.Name} could not be listed, so none were removed: {unlisted.Message}", unlisted);
+        }
 
         int limit = cnpg.MaxBackups > 0 ? cnpg.MaxBackups : 20;
 
@@ -2328,102 +2340,113 @@ public class CnpgService(
     /// Queries K8s for all Backup CRs in the cluster's namespace and returns them as
     /// in-memory CnpgBackup objects (not yet persisted). This is the display-time source
     /// of truth — the UI always shows what K8s has, regardless of DB state.
-    /// Returns an empty list if the query fails (K8s unreachable, CRD missing, etc.).
+    /// Returns an empty list if the query fails (K8s unreachable, CRD missing, etc.), and at most
+    /// the 20 newest: a list to look at, not to act on. Cleanup uses <see cref="ListLiveBackupsAsync"/>.
     /// </summary>
     private async Task<List<CnpgBackup>> FetchBackupsFromK8sAsync(
         CnpgCluster cluster, CancellationToken ct)
     {
         try
         {
-            // Query all Backup CRs in the namespace without a label selector so we are
-            // not sensitive to label differences across CNPG versions or plugin configurations.
-            string backupsJson = await (await ClusterFor(cluster.TenantId, cluster.KubernetesClusterId, ct)).GetJsonAsync(
-                "backups.postgresql.cnpg.io",
-                cluster.Namespace,
-                ct: ct);
-
-            using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(backupsJson);
-            System.Text.Json.JsonElement root = doc.RootElement;
-
-            if (!root.TryGetProperty("items", out System.Text.Json.JsonElement items))
-                return [];
-
-            List<CnpgBackup> result = [];
-
-            foreach (System.Text.Json.JsonElement item in items.EnumerateArray())
-            {
-                if (!item.TryGetProperty("metadata", out System.Text.Json.JsonElement meta))
-                    continue;
-
-                string? name = meta.TryGetProperty("name", out System.Text.Json.JsonElement nameEl)
-                    ? nameEl.GetString() : null;
-                if (string.IsNullOrEmpty(name))
-                    continue;
-
-                // Filter to backups belonging to this cluster via spec.cluster.name.
-                if (!item.TryGetProperty("spec", out System.Text.Json.JsonElement spec)
-                    || !spec.TryGetProperty("cluster", out System.Text.Json.JsonElement clusterEl)
-                    || !clusterEl.TryGetProperty("name", out System.Text.Json.JsonElement clusterNameEl)
-                    || clusterNameEl.GetString() != cluster.Name)
-                    continue;
-
-                string phase = "";
-                string? barmanId = null;
-                DateTime? startedAt = null;
-                DateTime? stoppedAt = null;
-
-                if (item.TryGetProperty("status", out System.Text.Json.JsonElement status))
-                {
-                    if (status.TryGetProperty("phase", out System.Text.Json.JsonElement phaseEl))
-                        phase = phaseEl.GetString() ?? "";
-
-                    if (status.TryGetProperty("backupId", out System.Text.Json.JsonElement barmanIdEl))
-                        barmanId = barmanIdEl.GetString();
-
-                    if (status.TryGetProperty("startedAt", out System.Text.Json.JsonElement startEl)
-                        && DateTime.TryParse(startEl.GetString(), null,
-                            System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedStart))
-                        startedAt = parsedStart;
-
-                    if (status.TryGetProperty("stoppedAt", out System.Text.Json.JsonElement stopEl)
-                        && DateTime.TryParse(stopEl.GetString(), null,
-                            System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedStop))
-                        stoppedAt = parsedStop;
-                }
-
-                CnpgBackupStatus backupStatus = phase.ToLowerInvariant() switch
-                {
-                    "completed" => CnpgBackupStatus.Completed,
-                    "failed" => CnpgBackupStatus.Failed,
-                    _ => CnpgBackupStatus.Running
-                };
-
-                // A backup not created by our BackupAsync is from the ScheduledBackup CR.
-                CnpgBackupType backupType = name.StartsWith($"{cluster.Name}-")
-                    && name.Length > cluster.Name.Length + 1
-                    && !meta.TryGetProperty("ownerReferences", out _)
-                    ? CnpgBackupType.OnDemand
-                    : CnpgBackupType.Scheduled;
-
-                result.Add(new CnpgBackup
-                {
-                    Id = Guid.Empty,
-                    CnpgClusterId = cluster.Id,
-                    Name = name,
-                    Type = backupType,
-                    Status = backupStatus,
-                    StartedAt = startedAt ?? DateTime.UtcNow,
-                    CompletedAt = backupStatus != CnpgBackupStatus.Running ? stoppedAt : null,
-                    BarmanId = barmanId
-                });
-            }
-
-            return [.. result.OrderByDescending(b => b.StartedAt).Take(20)];
+            return [.. (await ListLiveBackupsAsync(cluster, ct)).Take(20)];
         }
         catch
         {
             return [];
         }
+    }
+
+    /// <summary>
+    /// Every Backup resource of the cluster, newest first, as Kubernetes has them right now. Unlike
+    /// the display list above it is neither cut short nor quiet: a cluster that cannot be asked
+    /// throws, so a caller about to act on the list never mistakes "could not look" for "none".
+    /// </summary>
+    private async Task<List<CnpgBackup>> ListLiveBackupsAsync(CnpgCluster cluster, CancellationToken ct)
+    {
+        // Query all Backup CRs in the namespace without a label selector so we are
+        // not sensitive to label differences across CNPG versions or plugin configurations.
+        string backupsJson = await (await ClusterFor(cluster.TenantId, cluster.KubernetesClusterId, ct)).GetJsonAsync(
+            "backups.postgresql.cnpg.io",
+            cluster.Namespace,
+            ct: ct);
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(backupsJson);
+        System.Text.Json.JsonElement root = doc.RootElement;
+
+        if (!root.TryGetProperty("items", out System.Text.Json.JsonElement items))
+            return [];
+
+        List<CnpgBackup> result = [];
+
+        foreach (System.Text.Json.JsonElement item in items.EnumerateArray())
+        {
+            if (!item.TryGetProperty("metadata", out System.Text.Json.JsonElement meta))
+                continue;
+
+            string? name = meta.TryGetProperty("name", out System.Text.Json.JsonElement nameEl)
+                ? nameEl.GetString() : null;
+            if (string.IsNullOrEmpty(name))
+                continue;
+
+            // Filter to backups belonging to this cluster via spec.cluster.name.
+            if (!item.TryGetProperty("spec", out System.Text.Json.JsonElement spec)
+                || !spec.TryGetProperty("cluster", out System.Text.Json.JsonElement clusterEl)
+                || !clusterEl.TryGetProperty("name", out System.Text.Json.JsonElement clusterNameEl)
+                || clusterNameEl.GetString() != cluster.Name)
+                continue;
+
+            string phase = "";
+            string? barmanId = null;
+            DateTime? startedAt = null;
+            DateTime? stoppedAt = null;
+
+            if (item.TryGetProperty("status", out System.Text.Json.JsonElement status))
+            {
+                if (status.TryGetProperty("phase", out System.Text.Json.JsonElement phaseEl))
+                    phase = phaseEl.GetString() ?? "";
+
+                if (status.TryGetProperty("backupId", out System.Text.Json.JsonElement barmanIdEl))
+                    barmanId = barmanIdEl.GetString();
+
+                if (status.TryGetProperty("startedAt", out System.Text.Json.JsonElement startEl)
+                    && DateTime.TryParse(startEl.GetString(), null,
+                        System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedStart))
+                    startedAt = parsedStart;
+
+                if (status.TryGetProperty("stoppedAt", out System.Text.Json.JsonElement stopEl)
+                    && DateTime.TryParse(stopEl.GetString(), null,
+                        System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedStop))
+                    stoppedAt = parsedStop;
+            }
+
+            CnpgBackupStatus backupStatus = phase.ToLowerInvariant() switch
+            {
+                "completed" => CnpgBackupStatus.Completed,
+                "failed" => CnpgBackupStatus.Failed,
+                _ => CnpgBackupStatus.Running
+            };
+
+            // A backup not created by our BackupAsync is from the ScheduledBackup CR.
+            CnpgBackupType backupType = name.StartsWith($"{cluster.Name}-")
+                && name.Length > cluster.Name.Length + 1
+                && !meta.TryGetProperty("ownerReferences", out _)
+                ? CnpgBackupType.OnDemand
+                : CnpgBackupType.Scheduled;
+
+            result.Add(new CnpgBackup
+            {
+                Id = Guid.Empty,
+                CnpgClusterId = cluster.Id,
+                Name = name,
+                Type = backupType,
+                Status = backupStatus,
+                StartedAt = startedAt ?? DateTime.UtcNow,
+                CompletedAt = backupStatus != CnpgBackupStatus.Running ? stoppedAt : null,
+                BarmanId = barmanId
+            });
+        }
+
+        return [.. result.OrderByDescending(b => b.StartedAt)];
     }
 
     /// <summary>
