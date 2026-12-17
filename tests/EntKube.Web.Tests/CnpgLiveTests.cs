@@ -171,14 +171,14 @@ public sealed class CnpgLiveTests(ITestOutputHelper output) : IDisposable
         // What is left once the operator has settled: the same cluster, as it was at the moment.
         await WaitForHealthyAsync(cluster, ns, name, "17", TimeSpan.FromMinutes(10));
 
-        // Given a minute to archive again, so the conditions below say whether the restored cluster
-        // can be backed up, which a cluster that writes into its predecessor's archive may not be.
-        await Task.Delay(TimeSpan.FromSeconds(60));
         await DescribeAsync(cluster, ns);
 
         string after = await ListRowsAsync(cluster, name, ns);
         output.WriteLine($"rows after the restore: {after}");
         after.Should().Be("1,2,3", "the restore must bring back the rows as they were at the moment asked for");
+
+        // A restored cluster that cannot be backed up has lost its way back: it must archive again.
+        await WaitForArchivingAsync(cluster, ns, name, TimeSpan.FromMinutes(5));
     }
 
     /// <summary>

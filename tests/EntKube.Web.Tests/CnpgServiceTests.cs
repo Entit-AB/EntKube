@@ -818,6 +818,245 @@ public class CnpgServiceTests : IDisposable
         (await StoredAsync(cnpg.Id)).PostgresVersion.Should().Be("18");
     }
 
+    // ──────── RestoreInPlaceAsync ────────
+
+    /// <summary>
+    /// The world an in-place restore of prod-db runs in. The cluster takes every manifest it is given
+    /// (listed in order, deletes included as "delete {kind}/{name}"), and has one backup, completed at
+    /// <paramref name="backupCompletedAt"/>. Once prod-db is deleted, its pods and volumes go after
+    /// <paramref name="listingsBeforeTheVolumesGo"/> more listings: garbage collection takes its time.
+    /// </summary>
+    private List<string> AnInPlaceRestoreWorld(DateTime backupCompletedAt, int listingsBeforeTheVolumesGo = 0)
+    {
+        List<string> written = [];
+        bool deleted = false;
+        int listingsSinceTheDelete = 0;
+
+        k8sFactory.Setup(f => f.ApplyManifestAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, CancellationToken>((m, _, _) => written.Add(m))
+            .ReturnsAsync(string.Empty);
+
+        k8sFactory.Setup(f => f.DeleteManifestAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, string, CancellationToken>((kind, name, _, _, _) =>
+            {
+                written.Add($"delete {kind}/{name}");
+                deleted = true;
+            })
+            .Returns(Task.CompletedTask);
+
+        // BackupsOnTheCluster has each backup stop five minutes after it starts.
+        BackupsOnTheCluster("prod-db", [("prod-db-nightly", "completed", backupCompletedAt.AddMinutes(-5))]);
+
+        k8sFactory.Setup(f => f.GetJsonAsync(
+                It.Is<string>(r => r == "persistentvolumeclaims" || r == "pods"), "databases",
+                It.IsAny<string>(), "cnpg.io/cluster=prod-db", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string resource, string _, string _, string _, CancellationToken _) =>
+            {
+                if (!deleted)
+                {
+                    return "{}";
+                }
+
+                listingsSinceTheDelete++;
+
+                return listingsSinceTheDelete <= listingsBeforeTheVolumesGo
+                    ? """{"items":[{"metadata":{"name":"prod-db-1"}}]}"""
+                    : """{"items":[]}""";
+            });
+
+        return written;
+    }
+
+    /// <summary>
+    /// A restore in place deletes the cluster and recovers it under the same name, so that every
+    /// application keeps its connection string. It recovers from the archive the cluster had and
+    /// writes to a new one, because the Barman plugin will not let a recovered cluster archive where
+    /// the backups it came from lie ("Expected empty archive"): the reason this restore left no
+    /// database at all before (reproduced on kind: CnpgLiveTests).
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_RecoversFromTheArchiveItHadIntoANewOne()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(backupCompletedAt: DateTime.UtcNow.AddHours(-3));
+        DateTime moment = DateTime.UtcNow.AddHours(-1);
+
+        await sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, moment);
+
+        // The cluster is deleted first, then recovered under its own name.
+        int delete = written.IndexOf("delete clusters.postgresql.cnpg.io/prod-db");
+        int recovery = written.FindIndex(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal));
+        delete.Should().BeGreaterThanOrEqualTo(0);
+        recovery.Should().BeGreaterThan(delete);
+
+        string manifest = written[recovery];
+        manifest.Should().Contain("metadata:\n  name: prod-db\n").And.Contain("  bootstrap:\n    recovery:\n");
+
+        // Read from the archive it had (named after the cluster), written to a new one.
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.ArchiveServerName.Should().StartWith("prod-db-restore-");
+        manifest.Should().Contain("          serverName: prod-db\n")
+            .And.Contain($"        serverName: {stored.ArchiveServerName}\n");
+        stored.Status.Should().Be(CnpgClusterStatus.Restoring);
+    }
+
+    /// <summary>
+    /// A cluster recovered from the archive an upgrade gave it reads from that archive: the one under
+    /// its plain name holds the major before, which the image it runs cannot start.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_AfterAMajorUpgrade_RecoversFromTheArchiveTheUpgradeGaveIt()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        cnpg.PostgresVersion = "18";
+        cnpg.ArchiveServerName = "prod-db-pg18";
+        await db.SaveChangesAsync();
+        List<string> written = AnInPlaceRestoreWorld(backupCompletedAt: DateTime.UtcNow.AddHours(-3));
+
+        await sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        written.Single(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal))
+            .Should().Contain("          serverName: prod-db-pg18\n");
+        (await StoredAsync(cnpg.Id)).ArchiveServerName.Should().StartWith("prod-db-restore-");
+    }
+
+    /// <summary>
+    /// Deleting the Cluster leaves its pods and volumes to garbage collection. A recovery applied
+    /// while they are still there races them for the same names, so it waits until they are gone.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WaitsForTheOldVolumesToGoBeforeRecovering()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(DateTime.UtcNow.AddHours(-3), listingsBeforeTheVolumesGo: 3);
+        CnpgService patient = new CnpgService(dbFactory, vaultService,
+            new EntKube.Web.Services.Clusters.ClusterClientFactory(dbFactory, k8sFactory.Object),
+            new EntKube.Web.Modules.Api.CatalogApi(dbFactory),
+            new EntKube.Web.Modules.Api.DeliveryApi(dbFactory), gate, logged)
+        {
+            InPlaceRestorePoll = TimeSpan.Zero
+        };
+
+        await patient.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        written.Should().ContainSingle(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal));
+        k8sFactory.Verify(f => f.GetJsonAsync(
+            It.Is<string>(r => r == "persistentvolumeclaims" || r == "pods"), "databases",
+            It.IsAny<string>(), "cnpg.io/cluster=prod-db", It.IsAny<CancellationToken>()),
+            Times.AtLeast(4), "it listed until the old volumes were gone");
+    }
+
+    /// <summary>
+    /// Volumes that do not go stop the restore before a recovery is applied. The cluster is already
+    /// deleted then, so the record says Failed, and the message says the backups are untouched and
+    /// that restoring again carries on from here.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheOldVolumesDoNotGo_SaysSoAndRecoversNothing()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(DateTime.UtcNow.AddHours(-3), listingsBeforeTheVolumesGo: int.MaxValue);
+        CnpgService impatient = new CnpgService(dbFactory, vaultService,
+            new EntKube.Web.Services.Clusters.ClusterClientFactory(dbFactory, k8sFactory.Object),
+            new EntKube.Web.Modules.Api.CatalogApi(dbFactory),
+            new EntKube.Web.Modules.Api.DeliveryApi(dbFactory), gate, logged)
+        {
+            InPlaceRestorePoll = TimeSpan.Zero,
+            InPlaceRestoreClearLimit = TimeSpan.Zero
+        };
+
+        Func<Task> act = () => impatient.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*prod-db-1*still*backups*untouched*Restore again*");
+
+        written.Should().NotContain(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal));
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.Status.Should().Be(CnpgClusterStatus.Failed);
+        stored.ArchiveServerName.Should().BeNull("the cluster still has the archive it had");
+    }
+
+    /// <summary>
+    /// A recovery needs a backup that finished before the moment asked for. Without one the cluster
+    /// would be deleted for a recovery that cannot run, so nothing is done and the message says why.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WithoutABackupFromBeforeTheMoment_DeletesNothing()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(backupCompletedAt: DateTime.UtcNow.AddHours(-1));
+
+        Func<Task> act = () => sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-2));
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no completed backup*before*nothing was changed*");
+
+        written.Should().BeEmpty("nothing is deleted and nothing applied");
+        (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>A moment that has not happened yet cannot be recovered to, so nothing is done.</summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_ToAMomentInTheFuture_DeletesNothing()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(backupCompletedAt: DateTime.UtcNow.AddHours(-3));
+
+        Func<Task> act = () => sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*future*nothing was changed*");
+
+        written.Should().BeEmpty();
+        (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
+    /// A delete the cluster refuses is said, not swallowed: applying a recovery over a cluster that is
+    /// still there changes nothing, and would leave the record saying Restoring for ever.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheDeleteFails_SaysSoAndRecoversNothing()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(backupCompletedAt: DateTime.UtcNow.AddHours(-3));
+        k8sFactory.Setup(f => f.DeleteManifestAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("clusters.postgresql.cnpg.io \"prod-db\" is forbidden"));
+
+        Func<Task> act = () => sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*forbidden*");
+
+        written.Should().BeEmpty();
+        (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
+    /// A recovery the cluster refuses, after the old cluster has gone, leaves the record saying Failed
+    /// with the archive it had, and the message says that the backups are untouched.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheRecoveryIsRefused_SaysTheBackupsAreUntouched()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        AnInPlaceRestoreWorld(backupCompletedAt: DateTime.UtcNow.AddHours(-3));
+        k8sFactory.Setup(f => f.ApplyManifestAsync(
+                It.Is<string>(m => m.Contains("kind: Cluster\n")), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("admission webhook denied the request"));
+
+        Func<Task> act = () => sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*admission webhook denied*backups*untouched*Restore again*");
+
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.Status.Should().Be(CnpgClusterStatus.Failed);
+        stored.ArchiveServerName.Should().BeNull();
+    }
+
     // ──────── BackupAsync ────────
 
     [Fact]
@@ -1743,7 +1982,8 @@ public class CnpgServiceTests : IDisposable
         // A completed backup from an hour ago: a major upgrade goes ahead only with one from the last day.
         BackupsOnTheCluster("pg", [("pg-recent", "completed", DateTime.UtcNow.AddHours(-1))]);
 
-        DateTime at = new(2026, 5, 17, 10, 30, 0, DateTimeKind.Utc);
+        // Ten minutes ago: after the backup from an hour ago, so a restore in place has one to recover from.
+        DateTime at = DateTime.UtcNow.AddMinutes(-10);
         switch (operation)
         {
             case "create":
@@ -2825,6 +3065,7 @@ public class CnpgServiceTests : IDisposable
             .Callback(() => deleted = true)
             .Returns(Task.CompletedTask);
         List<string> applied = CaptureApplies();
+        BackupsOnTheCluster("postgres", [("postgres-nightly", "completed", DateTime.UtcNow.AddHours(-2))]);
 
         await sut.RestoreInPlaceAsync(tenant.Id, pg.Id, DateTime.UtcNow);
 
