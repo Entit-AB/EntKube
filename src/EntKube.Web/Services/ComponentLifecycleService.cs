@@ -1809,6 +1809,13 @@ public class ComponentLifecycleService(
         // multi-container pod — and both are seam operations now, so the credential does not
         // enter this method at all.
 
+        // Every install, upgrade, re-apply and subchart of a component reaches the cluster through here, so
+        // this is where a location Istio has retired gives way to its replacement: the chart from Istio's new
+        // repository, istiod's images from Docker Hub. A component registered before the move still remembers
+        // the old bucket, and without this its next apply would fail to fetch the chart — or bring istiod
+        // back up without a hub, pulling from a registry that answers 403. See IstioReleaseLocations.
+        IstioReleaseLocations.MoveOffRetiredLocations(command);
+
         // Route to the appropriate executor based on operation type.
 
         if (command.Operation == "noop")

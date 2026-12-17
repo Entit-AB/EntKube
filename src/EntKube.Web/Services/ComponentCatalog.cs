@@ -514,7 +514,8 @@ public static class ComponentCatalog
             Description = "Internet-facing ingress gateway with Gateway API support. Provides a public LoadBalancer for external traffic entering the cluster.",
             Icon = "bi-diagram-3",
             Category = "Ingress",
-            HelmRepoUrl = "https://istio-release.storage.googleapis.com/charts",
+            // Istio's own chart repository since 2026-12-16 — see IstioReleaseLocations.
+            HelmRepoUrl = IstioReleaseLocations.ChartRepositoryUrl,
             HelmChartName = "gateway",
             DefaultNamespace = "istio-system",
             DefaultReleaseName = "istio-ingress-external",
@@ -596,7 +597,8 @@ public static class ComponentCatalog
             Description = "Internal ingress gateway for private/mesh-internal traffic. Provides a private LoadBalancer only reachable from within the network (VPC/VNET).",
             Icon = "bi-diagram-3",
             Category = "Ingress",
-            HelmRepoUrl = "https://istio-release.storage.googleapis.com/charts",
+            // Istio's own chart repository since 2026-12-16 — see IstioReleaseLocations.
+            HelmRepoUrl = IstioReleaseLocations.ChartRepositoryUrl,
             HelmChartName = "gateway",
             DefaultNamespace = "istio-system",
             DefaultReleaseName = "istio-ingress-internal",
@@ -666,7 +668,8 @@ public static class ComponentCatalog
             Description = "Installs Istio CRDs (base) and the istiod control plane in one step. Required foundation for Istio service mesh — manages proxies, certificates, and Gateway API routing.",
             Icon = "bi-diagram-3",
             Category = "Ingress",
-            HelmRepoUrl = "https://istio-release.storage.googleapis.com/charts",
+            // Istio's own chart repository since 2026-12-16 — see IstioReleaseLocations.
+            HelmRepoUrl = IstioReleaseLocations.ChartRepositoryUrl,
             HelmChartName = "base",
             DefaultNamespace = "istio-system",
             DefaultReleaseName = "istio-base",
@@ -679,6 +682,19 @@ public static class ComponentCatalog
                     DefaultValue = "true",
                     HelpText = "Install the Istio control plane (istiod) alongside the base CRDs",
                     SubchartDefaultValues = """
+                        # Where every Istio image comes from: istiod's own, and — through injection —
+                        # the proxy of every gateway and sidecar on the cluster (the gateways say
+                        # `image: auto`, so this one line decides them too).
+                        #
+                        # Written down because the chart's own default stopped working. Istio shut
+                        # its Google-hosted registries for good on 2026-12-16 at 15:00 UTC (they are
+                        # named in IstioReleaseLocations), and publishes images on Docker Hub only.
+                        # With no hub set, istiod fell back to the retired registry, and the next time
+                        # production's pods moved to fresh nodes istiod and both ingress gateways sat in
+                        # ImagePullBackOff for nine hours.
+                        global:
+                          hub: docker.io/istio
+
                         # Enable Gateway API support in istiod
                         pilot:
                           env:

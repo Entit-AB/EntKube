@@ -128,7 +128,10 @@ public class ComponentUpgradeService(
 
             CatalogEntry? catalog = ComponentCatalog.ResolveForComponent(component.Name, component.HelmChartName);
 
-            string? repoUrl = component.HelmRepoUrl ?? catalog?.HelmRepoUrl;
+            // A component registered before Istio retired its chart bucket still remembers it. Its new
+            // versions are published at the replacement, so that is where they are looked for — otherwise
+            // every older cluster would show Istio as unreachable and never be offered an upgrade.
+            string? repoUrl = IstioReleaseLocations.ChartRepository(component.HelmRepoUrl ?? catalog?.HelmRepoUrl);
             string? chartName = component.HelmChartName ?? catalog?.HelmChartName;
 
             ChartIndexResult index = await indexClient.GetChartVersionsAsync(repoUrl, chartName, now, ct);
