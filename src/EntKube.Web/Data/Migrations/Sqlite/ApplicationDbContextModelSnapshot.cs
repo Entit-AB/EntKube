@@ -2552,6 +2552,9 @@ namespace EntKube.Web.Data.Migrations.Sqlite
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ArchiveServerName")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("BackupSchedule")
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
