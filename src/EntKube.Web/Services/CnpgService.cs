@@ -767,6 +767,15 @@ public class CnpgService(
     /// </summary>
     public static readonly TimeSpan MajorUpgradeBackupWindow = TimeSpan.FromHours(24);
 
+    /// <summary>How often an in-place restore looks whether the deleted cluster's pods and volumes have gone.</summary>
+    public TimeSpan InPlaceRestorePoll { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long an in-place restore waits for them. Still there then, the restore stops before it
+    /// applies a recovery that would race them, and says which are left.
+    /// </summary>
+    public TimeSpan InPlaceRestoreClearLimit { get; init; } = TimeSpan.FromMinutes(10);
+
     /// <summary>
     /// Upgrades a cluster to a new major PostgreSQL version in place, the way CloudNativePG itself
     /// does it (operator 1.26 and later): the same cluster is given the new major's image, and the
@@ -1265,73 +1274,195 @@ public class CnpgService(
     }
 
     /// <summary>
-    /// Restores a CNPG cluster in-place from its own Barman backup. Deletes the current
-    /// Kubernetes Cluster resource (preserving the ObjectStore and S3 data), then
-    /// recreates it with a recovery bootstrap so CNPG recovers WALs up to targetTime.
-    /// The database record is reused — only the status changes to Restoring.
+    /// Restores a cluster to an earlier moment under its own name, so that every application keeps its
+    /// connection string: the Cluster is deleted and recovered from its backups up to
+    /// <paramref name="targetTime"/>. The database record is the same one throughout.
+    ///
+    /// <para>This used to delete the cluster and apply the recovery at once, under the same archive.
+    /// The recovery then refused to start ("Expected empty archive": a recovered cluster may not archive
+    /// where the backups it came from lie), and the tenant was left with no database at all
+    /// (reproduced on kind, see CnpgLiveTests). The way it goes now:</para>
+    /// <list type="number">
+    /// <item>Before anything is deleted, the moment must have passed and a backup must have finished
+    /// before it; otherwise there is nothing to recover to, and nothing is changed.</item>
+    /// <item>The Cluster is deleted, and a refusal to delete it is said, not swallowed.</item>
+    /// <item>Its pods and volumes go by garbage collection, after the Cluster. The recovery waits for
+    /// them, since a recovery under the same name would race them.</item>
+    /// <item>The recovery reads the archive the cluster had and writes to a new one,
+    /// "{name}-restore-{time}", which <see cref="CnpgCluster.ArchiveServerName"/> then names.</item>
+    /// </list>
+    ///
+    /// <para>Anything that fails after the delete leaves the record Failed and says that the backups
+    /// are untouched: restoring again carries on from there.</para>
     /// </summary>
     public async Task<CnpgCluster> RestoreInPlaceAsync(
         Guid tenantId, Guid cnpgClusterId, DateTime targetTime, CancellationToken ct = default)
     {
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
-        CnpgCluster source = await db.CnpgClusters
+        CnpgCluster cnpg = await db.CnpgClusters
             .Include(c => c.KubernetesCluster)
             .Include(c => c.StorageLink)
             .FirstOrDefaultAsync(c => c.Id == cnpgClusterId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("CNPG cluster not found.");
 
-        if (source.StorageLink is null)
+        if (cnpg.StorageLink is null)
         {
             throw new InvalidOperationException(
                 "Cluster has no backup storage configured. Cannot restore without backups.");
         }
 
+        // First, whether there is anything to recover to. A moment that has not happened yet cannot
+        // be reached, and a recovery starts from a backup that finished before the moment.
+        DateTime moment = targetTime.ToUniversalTime();
+
+        if (moment > DateTime.UtcNow)
+        {
+            throw new InvalidOperationException(
+                $"{moment:u} is in the future, and a cluster can only be returned to a moment that has passed, " +
+                "so nothing was changed.");
+        }
+
+        List<CnpgBackup> backups = await ListLiveBackupsAsync(cnpg, ct);
+
+        if (!backups.Any(b => b.Status == CnpgBackupStatus.Completed && b.CompletedAt is DateTime done && done <= moment))
+        {
+            throw new InvalidOperationException(
+                $"{cnpg.Name} has no completed backup that finished before {moment:u}, so there is nothing to " +
+                "recover from, and nothing was changed.");
+        }
+
         // Before the delete too: a cluster deleted for a recovery that cannot be written stays deleted.
-        bool enginesPodMonitorStands = await EnginesPodMonitorStandsAsync(
-            await ClusterFor(tenantId, source.KubernetesClusterId, ct), source.Name, source.Namespace, ct);
+        Clusters.IClusterClient client = await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct);
+        bool enginesPodMonitorStands = await EnginesPodMonitorStandsAsync(client, cnpg.Name, cnpg.Namespace, ct);
 
         // ⚠️ Read the real size BEFORE the delete. Deleting the Cluster resource takes its claims
         // with it, and the recovery recreates them from StorageSize — so a stale value here
         // means restoring 300GB onto 50Gi volumes, and afterwards nothing is left to read.
-        await AlignStorageSizeAsync(
-            db, source, await ClusterFor(tenantId, source.KubernetesClusterId, ct), ct);
+        await AlignStorageSizeAsync(db, cnpg, client, ct);
 
-        // Delete only the Cluster CRD, not the ObjectStore — the recovery bootstrap
-        // references the existing ObjectStore to locate WAL archives in S3.
+        // The cluster as it was, to read the backups from: its archive is the one they lie in.
+        CnpgCluster before = new()
+        {
+            Id = cnpg.Id,
+            TenantId = cnpg.TenantId,
+            KubernetesClusterId = cnpg.KubernetesClusterId,
+            Name = cnpg.Name,
+            Namespace = cnpg.Namespace,
+            PostgresVersion = cnpg.PostgresVersion,
+            StorageSize = cnpg.StorageSize,
+            Instances = cnpg.Instances,
+            ArchiveServerName = cnpg.ArchiveServerName
+        };
+
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable operation = gate.BeginOperation("restore a Postgres cluster in place");
 
-        try
-        {
-            await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).DeleteManifestAsync(
-                "clusters.postgresql.cnpg.io", source.Name, source.Namespace, ct);
-        }
-        catch { }
+        // Only the Cluster goes, not the ObjectStore: the recovery reads the backups through it.
+        await client.DeleteManifestAsync("clusters.postgresql.cnpg.io", cnpg.Name, cnpg.Namespace, ct);
 
-        source.Status = CnpgClusterStatus.Restoring;
+        cnpg.Status = CnpgClusterStatus.Restoring;
         await db.SaveChangesAsync(ct);
 
-        string s3SecretName = $"{source.Name}-s3-credentials";
-        await EnsureStorageSecretsInK8sAsync(
-            tenantId, source.StorageLink, s3SecretName, source.Namespace,
-            await ClusterFor(tenantId, source.KubernetesClusterId, ct), ct);
+        try
+        {
+            await WaitForTheOldInstancesToGoAsync(client, cnpg, ct);
 
-        // Re-apply the ObjectStore before the Cluster so CNPG finds it immediately.
-        // The source ObjectStore already exists, so this is effectively a no-op update,
-        // but applying it first ensures the Cluster CRD is never processed without it.
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(
-            BuildObjectStoreManifest(source.Name, source.Namespace, source.StorageLink, s3SecretName, source.RetentionDays),
-             ct);
+            string s3SecretName = $"{cnpg.Name}-s3-credentials";
+            await EnsureStorageSecretsInK8sAsync(tenantId, cnpg.StorageLink, s3SecretName, cnpg.Namespace, client, ct);
 
-        // Use "backup-source" as the external cluster alias so the manifest does not
-        // reference the cluster by its own name (CNPG rejects self-referential bootstraps).
-        await (await ClusterFor(tenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(
-            BuildRestoreManifest(
-                source, source, targetTime, s3SecretName, enginesPodMonitorStands, sourceAlias: "backup-source"),
-             ct);
+            // Re-applied before the Cluster so CNPG finds it at once; it already stands, so this is
+            // effectively a no-op update.
+            await client.ApplyManifestAsync(
+                BuildObjectStoreManifest(cnpg.Name, cnpg.Namespace, cnpg.StorageLink, s3SecretName, cnpg.RetentionDays), ct);
 
-        return source;
+            // Recovered from the archive it had, written to a new one. "backup-source" is the alias for
+            // the archive, because CNPG rejects a bootstrap that names the cluster itself.
+            cnpg.ArchiveServerName = $"{cnpg.Name}-restore-{DateTime.UtcNow:yyyyMMddHHmmss}";
+
+            await client.ApplyManifestAsync(
+                BuildRestoreManifest(cnpg, before, moment, s3SecretName, enginesPodMonitorStands, sourceAlias: "backup-source"),
+                ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cnpg.ArchiveServerName = before.ArchiveServerName;
+            cnpg.Status = CnpgClusterStatus.Failed;
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            throw new InvalidOperationException(
+                $"{cnpg.Name} was deleted for the restore and could not be recovered: {ex.Message} " +
+                "Its backups are untouched in the bucket: Restore again to carry on, once the cause is fixed.", ex);
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        return cnpg;
+    }
+
+    /// <summary>
+    /// Waits until the deleted cluster's pods and volumes are gone, listing them every
+    /// <see cref="InPlaceRestorePoll"/>, and says which are left if they are still there after
+    /// <see cref="InPlaceRestoreClearLimit"/>.
+    /// </summary>
+    private async Task WaitForTheOldInstancesToGoAsync(Clusters.IClusterClient client, CnpgCluster cnpg, CancellationToken ct)
+    {
+        System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            List<string> left = [];
+
+            foreach (string kind in new[] { "persistentvolumeclaims", "pods" })
+            {
+                string json = await client.GetJsonAsync(kind, cnpg.Namespace, $"cnpg.io/cluster={cnpg.Name}", ct);
+                left.AddRange(NamesOfItems(json));
+            }
+
+            if (left.Count == 0)
+            {
+                return;
+            }
+
+            if (waited.Elapsed >= InPlaceRestoreClearLimit)
+            {
+                throw new InvalidOperationException(
+                    $"The old cluster's volumes and pods ({string.Join(", ", left.Distinct())}) were still there after " +
+                    $"{InPlaceRestoreClearLimit.TotalMinutes:F0} minutes, and a recovery under the same name would race them.");
+            }
+
+            await Task.Delay(InPlaceRestorePoll, ct);
+        }
+    }
+
+    /// <summary>The metadata.name of every item in a <c>kubectl get -o json</c> list; none for an empty answer.</summary>
+    private static List<string> NamesOfItems(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(json);
+
+        if (!doc.RootElement.TryGetProperty("items", out System.Text.Json.JsonElement items))
+        {
+            return [];
+        }
+
+        List<string> names = [];
+
+        foreach (System.Text.Json.JsonElement item in items.EnumerateArray())
+        {
+            if (item.TryGetProperty("metadata", out System.Text.Json.JsonElement meta)
+                && meta.TryGetProperty("name", out System.Text.Json.JsonElement name)
+                && name.GetString() is string text)
+            {
+                names.Add(text);
+            }
+        }
+
+        return names;
     }
 
     // ──────── Database Management ────────
@@ -2870,6 +3001,14 @@ public class CnpgService(
         sb.AppendLine("    - name: barman-cloud.cloudnative-pg.io");
         sb.AppendLine("      parameters:");
         sb.AppendLine($"        barmanObjectName: {restored.Name}-object-store");
+
+        // A cluster recovered in place archives under a new name: the plugin will not let it write
+        // where the backups it is recovered from lie. See CnpgCluster.ArchiveServerName.
+        if (restored.ArchiveServerName is not null)
+        {
+            sb.AppendLine($"        serverName: {restored.ArchiveServerName}");
+        }
+
         sb.AppendLine("  bootstrap:");
         sb.AppendLine("    recovery:");
         sb.AppendLine($"      source: {alias}");
