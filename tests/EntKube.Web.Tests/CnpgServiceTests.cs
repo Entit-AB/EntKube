@@ -743,6 +743,39 @@ public class CnpgServiceTests : IDisposable
     }
 
     /// <summary>
+    /// Once the new image is on its way to the cluster, the record has to say so, whether or not
+    /// whoever asked is still there. An API client that times out, or a script that is stopped,
+    /// would otherwise cut the write off halfway, or leave a cluster upgrading to 18 behind a
+    /// record that still says 17 and the old archive. So the write and the record that follows it
+    /// are finished regardless.
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradeAsync_WhenTheCallerGoesAwayDuringTheWrite_StillRecordsWhatTheClusterWasGiven()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        TheClusterAcceptsEverything(("completed", TimeSpan.FromHours(2)));
+        using CancellationTokenSource caller = new();
+
+        // The caller gives up while the cluster is being written.
+        k8sFactory.Setup(f => f.ApplyManifestAsync(
+                It.Is<string>(m => m.Contains("kind: Cluster\n")), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback(() => caller.Cancel())
+            .ReturnsAsync(string.Empty);
+
+        await sut.MajorUpgradeAsync(tenant.Id, cnpg.Id, "18", ct: caller.Token);
+
+        // The write itself was not one the caller could cut off.
+        k8sFactory.Verify(f => f.ApplyManifestAsync(
+            It.Is<string>(m => m.Contains("kind: Cluster\n")), It.IsAny<string>(),
+            It.Is<CancellationToken>(t => !t.CanBeCanceled)), Times.Once);
+
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.PostgresVersion.Should().Be("18");
+        stored.ArchiveServerName.Should().Be("prod-db-pg18");
+        stored.Status.Should().Be(CnpgClusterStatus.Upgrading);
+    }
+
+    /// <summary>
     /// After a major upgrade every write of the cluster keeps the new archive. A minor upgrade that
     /// left it out would point the cluster back at the old one, which it cannot archive to.
     /// </summary>
@@ -825,8 +858,10 @@ public class CnpgServiceTests : IDisposable
     /// (listed in order, deletes included as "delete {kind}/{name}"), and has one backup, completed at
     /// <paramref name="backupCompletedAt"/>. Once prod-db is deleted, its pods and volumes go after
     /// <paramref name="listingsBeforeTheVolumesGo"/> more listings: garbage collection takes its time.
+    /// <paramref name="whenDeleted"/> is whatever else happens at the moment of the delete.
     /// </summary>
-    private List<string> AnInPlaceRestoreWorld(DateTime backupCompletedAt, int listingsBeforeTheVolumesGo = 0)
+    private List<string> AnInPlaceRestoreWorld(
+        DateTime backupCompletedAt, int listingsBeforeTheVolumesGo = 0, Action? whenDeleted = null)
     {
         List<string> written = [];
         bool deleted = false;
@@ -843,6 +878,7 @@ public class CnpgServiceTests : IDisposable
             {
                 written.Add($"delete {kind}/{name}");
                 deleted = true;
+                whenDeleted?.Invoke();
             })
             .Returns(Task.CompletedTask);
 
@@ -976,6 +1012,66 @@ public class CnpgServiceTests : IDisposable
         CnpgCluster stored = await StoredAsync(cnpg.Id);
         stored.Status.Should().Be(CnpgClusterStatus.Failed);
         stored.ArchiveServerName.Should().BeNull("the cluster still has the archive it had");
+    }
+
+    /// <summary>
+    /// The delete is the point of no return. A caller that goes away then (an API client that times
+    /// out while the old volumes go, a script that is stopped) must not leave the cluster deleted, no
+    /// recovery on its way, and the record saying Restoring for ever. From the delete on, the restore
+    /// carries on whether or not anyone is still waiting for it.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheCallerGoesAwayAtTheDelete_RecoversAnyway()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        using CancellationTokenSource caller = new();
+        List<string> written = AnInPlaceRestoreWorld(
+            DateTime.UtcNow.AddHours(-3), listingsBeforeTheVolumesGo: 2, whenDeleted: caller.Cancel);
+        CnpgService patient = new CnpgService(dbFactory, vaultService,
+            new EntKube.Web.Services.Clusters.ClusterClientFactory(dbFactory, k8sFactory.Object),
+            new EntKube.Web.Modules.Api.CatalogApi(dbFactory),
+            new EntKube.Web.Modules.Api.DeliveryApi(dbFactory), gate, logged)
+        {
+            InPlaceRestorePoll = TimeSpan.Zero
+        };
+
+        await patient.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1), caller.Token);
+
+        // Neither the delete nor the recovery was a call the caller could cut off.
+        k8sFactory.Verify(f => f.DeleteManifestAsync(
+            "clusters.postgresql.cnpg.io", "prod-db", It.IsAny<string>(), It.IsAny<string>(),
+            It.Is<CancellationToken>(t => !t.CanBeCanceled)), Times.Once);
+        k8sFactory.Verify(f => f.ApplyManifestAsync(
+            It.Is<string>(m => m.Contains("kind: Cluster\n")), It.IsAny<string>(),
+            It.Is<CancellationToken>(t => !t.CanBeCanceled)), Times.Once);
+
+        written.Should().ContainSingle(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal))
+            .Which.Should().Contain("  bootstrap:\n    recovery:\n");
+        CnpgCluster stored = await StoredAsync(cnpg.Id);
+        stored.Status.Should().Be(CnpgClusterStatus.Restoring);
+        stored.ArchiveServerName.Should().StartWith("prod-db-restore-");
+    }
+
+    /// <summary>
+    /// Nothing the caller does cancels a restore once the cluster is deleted, so a cancellation that
+    /// still arrives is the cluster client giving up on a call: a timeout. That is a failure like any
+    /// other, and the record says Failed and the message says how to carry on, rather than the
+    /// record saying Restoring for ever.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheRecoveryTimesOut_SaysSoAndLeavesTheRecordFailed()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        AnInPlaceRestoreWorld(DateTime.UtcNow.AddHours(-3));
+        k8sFactory.Setup(f => f.ApplyManifestAsync(
+                It.Is<string>(m => m.Contains("kind: Cluster\n")), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TaskCanceledException("kubectl apply timed out after 100 seconds"));
+
+        Func<Task> act = () => sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*timed out*backups*untouched*Restore again*");
+        (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Failed);
     }
 
     /// <summary>

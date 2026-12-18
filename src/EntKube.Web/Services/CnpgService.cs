@@ -858,9 +858,15 @@ public class CnpgService(
         string? s3SecretName = cnpg.StorageLink is null ? null : $"{cnpg.Name}-s3-credentials";
         string manifest = BuildClusterManifest(cnpg, cnpg.StorageLink, s3SecretName, enginesPodMonitorStands);
 
+        // From here the cluster is being changed, and a change half made is worse than one finished.
+        // A caller that goes away now (an API client that times out, a script that is stopped) must
+        // not cut the write off, nor leave the record saying the old version while the cluster gets
+        // the new one. So the rest runs to its end whether or not anyone is still waiting.
+        CancellationToken toTheEnd = CancellationToken.None;
+
         try
         {
-            await client.ApplyManifestAsync(manifest, ct);
+            await client.ApplyManifestAsync(manifest, toTheEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -876,7 +882,7 @@ public class CnpgService(
                 $"as it did. An in-place major upgrade needs CloudNativePG 1.26 or later. The cluster said: {ex.Message}", ex);
         }
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(toTheEnd);
 
         return cnpg;
     }
@@ -1358,23 +1364,29 @@ public class CnpgService(
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable operation = gate.BeginOperation("restore a Postgres cluster in place");
 
+        // The delete is the point of no return. A caller that goes away from here on (an API client
+        // that times out while the old volumes go, a script that is stopped) must not leave the
+        // cluster deleted with no recovery on its way and the record saying Restoring for ever. So
+        // from the delete on, the restore runs to its end whether or not anyone is still waiting.
+        CancellationToken toTheEnd = CancellationToken.None;
+
         // Only the Cluster goes, not the ObjectStore: the recovery reads the backups through it.
-        await client.DeleteManifestAsync("clusters.postgresql.cnpg.io", cnpg.Name, cnpg.Namespace, ct);
+        await client.DeleteManifestAsync("clusters.postgresql.cnpg.io", cnpg.Name, cnpg.Namespace, toTheEnd);
 
         cnpg.Status = CnpgClusterStatus.Restoring;
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(toTheEnd);
 
         try
         {
-            await WaitForTheOldInstancesToGoAsync(client, cnpg, ct);
+            await WaitForTheOldInstancesToGoAsync(client, cnpg, toTheEnd);
 
             string s3SecretName = $"{cnpg.Name}-s3-credentials";
-            await EnsureStorageSecretsInK8sAsync(tenantId, cnpg.StorageLink, s3SecretName, cnpg.Namespace, client, ct);
+            await EnsureStorageSecretsInK8sAsync(tenantId, cnpg.StorageLink, s3SecretName, cnpg.Namespace, client, toTheEnd);
 
             // Re-applied before the Cluster so CNPG finds it at once; it already stands, so this is
             // effectively a no-op update.
             await client.ApplyManifestAsync(
-                BuildObjectStoreManifest(cnpg.Name, cnpg.Namespace, cnpg.StorageLink, s3SecretName, cnpg.RetentionDays), ct);
+                BuildObjectStoreManifest(cnpg.Name, cnpg.Namespace, cnpg.StorageLink, s3SecretName, cnpg.RetentionDays), toTheEnd);
 
             // Recovered from the archive it had, written to a new one. "backup-source" is the alias for
             // the archive, because CNPG rejects a bootstrap that names the cluster itself.
@@ -1382,10 +1394,12 @@ public class CnpgService(
 
             await client.ApplyManifestAsync(
                 BuildRestoreManifest(cnpg, before, moment, s3SecretName, enginesPodMonitorStands, sourceAlias: "backup-source"),
-                ct);
+                toTheEnd);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
+            // Every failure lands here, a cancellation too: nothing the caller does cancels the
+            // restore any more, so one that still arrives is a call to the cluster timing out.
             cnpg.ArchiveServerName = before.ArchiveServerName;
             cnpg.Status = CnpgClusterStatus.Failed;
             await db.SaveChangesAsync(CancellationToken.None);
@@ -1395,7 +1409,7 @@ public class CnpgService(
                 "Its backups are untouched in the bucket: Restore again to carry on, once the cause is fixed.", ex);
         }
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(toTheEnd);
 
         return cnpg;
     }
