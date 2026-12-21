@@ -8,6 +8,7 @@ using EntKube.Web.Services.Clusters;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit.Abstractions;
 
 namespace EntKube.Web.Tests;
@@ -45,7 +46,11 @@ public sealed class CnpgLiveTests(ITestOutputHelper output) : IDisposable
     }
 
     /// <summary>Everything a test needs once the Postgres cluster stands with rows 1, 2 and 3 in it.</summary>
-    private sealed record Stage(CnpgService Sut, IClusterClient Cluster, Guid TenantId, CnpgCluster Created, string Name, string Ns);
+    private sealed record Stage(CnpgService Sut, IClusterClient Cluster, Guid TenantId, CnpgCluster Created, string Name, string Ns)
+    {
+        /// <summary>The way into the Kubernetes cluster, for what is built on the service.</summary>
+        public ClusterClientFactory Clients { get; init; } = null!;
+    }
 
     [Fact]
     public async Task A_major_upgrade_keeps_the_rows_the_cluster_held()
@@ -259,6 +264,82 @@ public sealed class CnpgLiveTests(ITestOutputHelper output) : IDisposable
         await WaitForArchivingAsync(cluster, ns, name, TimeSpan.FromMinutes(5));
     }
 
+    /// <summary>
+    /// The restore in place as the API offers it: the operator names a backup from
+    /// ListPostgresBackups, and the cluster goes back to the moment that backup finished, which is
+    /// how the Databases tab restores too. A row deleted and one added after the backup must be
+    /// undone, and the cluster must archive again afterwards.
+    /// </summary>
+    [Fact]
+    public async Task A_restore_in_place_through_the_api_returns_to_when_the_named_backup_finished()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpClusterWithRowsAsync("pg-api-restore");
+        (CnpgService sut, IClusterClient cluster, Guid tenantId, CnpgCluster created, string name, string ns) = stage;
+
+        // The API's own layer, on the same service and the same way into the cluster. Which
+        // Kubernetes cluster it is called is only for the answer's display, so the fleet is a stand-in.
+        Mock<EntKube.Contracts.Fleet.IFleetApi> fleet = new Mock<EntKube.Contracts.Fleet.IFleetApi>();
+        fleet.Setup(f => f.GetClustersAsync(tenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<EntKube.Contracts.Fleet.ClusterSummary>());
+        EntKube.Contracts.DataServices.IPostgresOperations api = new EntKube.Web.Modules.Api.PostgresOperationsApi(
+            testDb.Factory, sut, stage.Clients, fleet.Object,
+            new EntKube.Web.Modules.Api.CatalogApi(testDb.Factory),
+            new EntKube.Web.Modules.Api.DataServicesApi(testDb.Factory),
+            new EntKube.Web.Modules.Api.DeliveryApi(testDb.Factory));
+
+        // A backup with rows 1, 2 and 3 in it, named the way ListPostgresBackups names it.
+        await BackUpAndArchiveAsync(stage);
+
+        EntKube.Contracts.DataServices.PostgresChange<IReadOnlyList<EntKube.Contracts.DataServices.PostgresBackupView>> listed =
+            await api.ListBackupsAsync(tenantId, created.Id);
+        listed.Outcome.Should().Be(EntKube.Contracts.DataServices.PostgresOutcome.Done, listed.Refusal);
+        EntKube.Contracts.DataServices.PostgresBackupView backup =
+            listed.Value!.First(b => b.Status == "Completed" && b.BackupId is not null);
+        output.WriteLine($"the backup to return to: {backup.BackupId}, finished {backup.CompletedAt:O}");
+
+        await Task.Delay(TimeSpan.FromSeconds(3));
+
+        // The mistake, after the backup finished, switched out of the WAL and archived.
+        await cluster.ExecuteSqlInCnpgDatabaseWithOutputAsync(name, ns, "shop", """
+            DELETE FROM marker WHERE id = 3;
+            INSERT INTO marker VALUES (4, 'after the backup');
+            """, ChangeIntent.Change);
+        await cluster.ExecuteSqlInCnpgDatabaseWithOutputAsync(name, ns, "postgres", "SELECT pg_switch_wal();", ChangeIntent.Change);
+        await Task.Delay(TimeSpan.FromSeconds(30));
+
+        string damaged = await ListRowsAsync(cluster, name, ns);
+        output.WriteLine($"rows after the mistake: {damaged}");
+        damaged.Should().Be("1,2,4", "the mistake was just made; without it the test proves nothing");
+
+        Stopwatch restore = Stopwatch.StartNew();
+        EntKube.Contracts.DataServices.PostgresChange<EntKube.Contracts.DataServices.PostgresClusterView> restored =
+            await api.RestoreInPlaceAsync(tenantId, created.Id,
+                new EntKube.Contracts.DataServices.PostgresRestoreInPlace(null, backup.BackupId));
+        output.WriteLine($"RestorePostgresClusterInPlace answered {restored.Outcome} after {restore.Elapsed.TotalSeconds:F0}s "
+            + $"({restored.Value?.Status}) {restored.Refusal}");
+
+        if (restored.Outcome != EntKube.Contracts.DataServices.PostgresOutcome.Done)
+        {
+            await DescribeAsync(cluster, ns);
+        }
+
+        restored.Outcome.Should().Be(EntKube.Contracts.DataServices.PostgresOutcome.Done, restored.Refusal);
+
+        await WaitForHealthyAsync(cluster, ns, name, "17", TimeSpan.FromMinutes(10));
+        await DescribeAsync(cluster, ns);
+
+        string after = await ListRowsAsync(cluster, name, ns);
+        output.WriteLine($"rows after the restore: {after}");
+        after.Should().Be("1,2,3", "the cluster must be back as it was when the backup finished");
+
+        await WaitForArchivingAsync(cluster, ns, name, TimeSpan.FromMinutes(5));
+    }
+
     /// <summary>Restores in place through the service, saying how long it took, and what the cluster says if it fails.</summary>
     private async Task RestoreInPlaceAndWatchAsync(Stage stage, DateTime moment)
     {
@@ -355,7 +436,7 @@ public sealed class CnpgLiveTests(ITestOutputHelper output) : IDisposable
         output.WriteLine($"rows written: {before}");
         before.Should().Be("1,2,3", "the rows were just written; without them the test proves nothing");
 
-        return new Stage(sut, cluster, tenantId, created, name, ns);
+        return new Stage(sut, cluster, tenantId, created, name, ns) { Clients = clients };
     }
 
     /// <summary>

@@ -486,11 +486,6 @@ public sealed partial class PostgresOperationsApi(
     }
 
     // ── Backups, restore and upgrades ──
-    //
-    // ⚠️ A major upgrade and a restore over the running cluster are not offered. As written, both
-    // delete the running cluster and then write its replacement without waiting to see that the
-    // data arrived (the major upgrade's final cluster even starts empty). They stay on the page,
-    // in front of someone watching, until that is fixed.
 
     public async Task<PostgresChange<IReadOnlyList<PostgresBackupView>>> ListBackupsAsync(
         Guid tenantId, Guid postgresClusterId, CancellationToken ct = default)
@@ -706,13 +701,152 @@ public sealed partial class PostgresOperationsApi(
         {
             return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
                 $"{stored.Name} runs PostgreSQL {stored.PostgresVersion}, and {target} is another major version. "
-                + "Major upgrades are not offered through the API: as written they delete the running cluster "
-                + "before its replacement is known to hold the data.", null);
+                + "MajorUpgradePostgresCluster does that, with the cluster offline while pg_upgrade runs.", null);
         }
 
         return await AttemptAsync(async () =>
         {
             await cnpg.UpgradeClusterAsync(tenantId, postgresClusterId, target, ct);
+            return await ViewOfAsync(tenantId, postgresClusterId, ct);
+        });
+    }
+
+    public async Task<PostgresChange<PostgresClusterView>> MajorUpgradeAsync(
+        Guid tenantId, Guid postgresClusterId, string version, bool withoutRecentBackup, CancellationToken ct = default)
+    {
+        CnpgCluster? stored = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (stored is null)
+        {
+            return PostgresChange<PostgresClusterView>.NotFound;
+        }
+
+        // The version becomes the image the cluster runs, so it is one EntKube runs and nothing more.
+        string target = (version ?? "").Trim();
+
+        if (!PostgresImageVersion().IsMatch(target))
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Invalid,
+                "version is a PostgreSQL version EntKube runs: 14 to 18, optionally with a minor version such as 18.1.", null);
+        }
+
+        // The upgrade writes EntKube's own manifest over the cluster, which for an adopted cluster
+        // would replace however its owners set it up.
+        if (stored.IsExternal)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} was adopted, not created by EntKube: its spec is not EntKube's to rewrite.", null);
+        }
+
+        // pg_upgrade goes forward only. Within one major the rolling upgrade does the work, with the
+        // cluster up throughout; a version whose major cannot be read is not one to upgrade from.
+        if (MajorOf(stored.PostgresVersion) is not { } current || MajorOf(target) is not { } next || next <= current)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} runs PostgreSQL {stored.PostgresVersion}, and a major upgrade goes to a later major "
+                + $"version than that. Within one major version, UpgradePostgresCluster rolls the cluster to {target} "
+                + "with it up throughout.", null);
+        }
+
+        // The way back is a completed backup from the last 24 hours. A cluster without a bucket has
+        // none, which is known without asking the cluster; whether one with a bucket has a recent
+        // backup is the cluster's to say, and the service asks it before anything is written.
+        if (!withoutRecentBackup && stored.StorageLinkId is null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} has no backup storage, so there is no backup to go back to if the upgrade fails. "
+                + "Assign an S3 bucket and take a backup first, or send withoutRecentBackup: true if the data can be lost.", null);
+        }
+
+        // From here the service upgrades the cluster, and once it starts writing it finishes, whether
+        // or not this request is still waiting.
+        return await AttemptAsync(async () =>
+        {
+            await cnpg.MajorUpgradeAsync(tenantId, postgresClusterId, target, withoutRecentBackup, ct);
+            return await ViewOfAsync(tenantId, postgresClusterId, ct);
+        });
+    }
+
+    public async Task<PostgresChange<PostgresClusterView>> RestoreInPlaceAsync(
+        Guid tenantId, Guid postgresClusterId, PostgresRestoreInPlace restore, CancellationToken ct = default)
+    {
+        CnpgCluster? stored = await FindClusterAsync(tenantId, postgresClusterId, ct);
+
+        if (stored is null)
+        {
+            return PostgresChange<PostgresClusterView>.NotFound;
+        }
+
+        // One moment to return to: a time that has passed, or the moment a named backup finished.
+        // The backup is named the way Barman names them, as it is looked up among the cluster's.
+        string? backupId = string.IsNullOrWhiteSpace(restore.BackupId) ? null : restore.BackupId.Trim();
+
+        string? wrong =
+            (restore.TargetTime is null && backupId is null
+                ? "Name the moment to return to: a targetTime, or the backupId of a completed backup to return to the moment it finished." : null)
+            ?? (restore.TargetTime is not null && backupId is not null
+                ? "Name a targetTime or a backupId, not both." : null)
+            ?? (restore.TargetTime is { } at && at > DateTimeOffset.UtcNow
+                ? "targetTime is in the future; a restore returns the cluster to a moment that has passed." : null)
+            ?? (backupId is not null && !BarmanBackupId().IsMatch(backupId)
+                ? "backupId is a backup's `backupId` from ListPostgresBackups, such as 20261201T020000." : null);
+
+        if (wrong is not null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Invalid, wrong, null);
+        }
+
+        // The restore deletes the cluster first. An adopted one is not EntKube's to delete, and one
+        // without a bucket has nothing to recover from.
+        if (stored.IsExternal)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} was adopted, not created by EntKube: it is not EntKube's to delete and recreate.", null);
+        }
+
+        if (stored.StorageLinkId is null)
+        {
+            return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                $"{stored.Name} has no backup storage, so it has no backups to restore from.", null);
+        }
+
+        // A named backup is a moment: the one it finished at, as the page restores it. It must be one
+        // that completed, or there is nothing to return to.
+        DateTime moment;
+
+        if (backupId is not null)
+        {
+            List<CnpgBackup> backups;
+
+            try
+            {
+                backups = await cnpg.ListBackupsAsync(tenantId, postgresClusterId, ct);
+            }
+            catch (InvalidOperationException unlisted)
+            {
+                return new PostgresChange<PostgresClusterView>(PostgresOutcome.Failed, unlisted.Message, null);
+            }
+
+            if (backups.FirstOrDefault(b => b.BarmanId == backupId && b.Status == CnpgBackupStatus.Completed)
+                is not { CompletedAt: DateTime finished })
+            {
+                return new PostgresChange<PostgresClusterView>(PostgresOutcome.Refused,
+                    $"{stored.Name} has no completed backup with backupId {backupId}. ListPostgresBackups shows them.", null);
+            }
+
+            moment = finished;
+        }
+        else
+        {
+            moment = restore.TargetTime!.Value.UtcDateTime;
+        }
+
+        // The service checks again that a backup finished before the moment, asking the cluster,
+        // before it deletes anything; once it has deleted, it finishes, whether or not this request
+        // is still waiting. A failure after the delete says the backups are untouched.
+        return await AttemptAsync(async () =>
+        {
+            await cnpg.RestoreInPlaceAsync(tenantId, postgresClusterId, moment, ct);
             return await ViewOfAsync(tenantId, postgresClusterId, ct);
         });
     }

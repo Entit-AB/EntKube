@@ -1783,7 +1783,7 @@
           "EntKube.Web"
         ],
         "summary": "Restore a Postgres cluster's backups into a new cluster beside it, under a new name; the source runs on untouched.",
-        "description": "With neither `targetTime` nor `backupId` it recovers to the latest point the archive holds; with `targetTime`, to that moment; with `backupId` (from `ListPostgresBackups`), from that completed backup. The answer is the new cluster, `Restoring` until it is up. Restoring over the running cluster is not offered here.\n\nRequires the `databases:manage` scope.",
+        "description": "With neither `targetTime` nor `backupId` it recovers to the latest point the archive holds; with `targetTime`, to that moment; with `backupId` (from `ListPostgresBackups`), from that completed backup. The answer is the new cluster, `Restoring` until it is up. `RestorePostgresClusterInPlace` returns the running cluster itself to an earlier moment instead.\n\nRequires the `databases:manage` scope.",
         "operationId": "RestorePostgresCluster",
         "parameters": [
           {
@@ -1883,7 +1883,7 @@
           "EntKube.Web"
         ],
         "summary": "Upgrade a Postgres cluster within its major version, such as 18 to 18.1: CloudNativePG replaces the replicas, switches over, then replaces the old primary.",
-        "description": "A different major version is refused (409): major upgrades are not offered through the API. So is an adopted cluster, whose spec is not EntKube's to rewrite.\n\nRequires the `databases:write` scope.",
+        "description": "A different major version is refused (409): `MajorUpgradePostgresCluster` does that. So is an adopted cluster, whose spec is not EntKube's to rewrite.\n\nRequires the `databases:write` scope.",
         "operationId": "UpgradePostgresCluster",
         "parameters": [
           {
@@ -1975,6 +1975,208 @@
           { }
         ],
         "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/major-upgrade": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Upgrade a Postgres cluster to a later major version, such as 17 to 18, in place: CloudNativePG takes it offline and runs pg_upgrade on its own volumes.",
+        "description": "Needs a completed backup from the last 24 hours to go back to, unless `withoutRecentBackup` is true; without backup storage it is refused (409), and when the cluster has no recent backup or its backups cannot be read the answer is 422 with the reason. Backups then go to a new folder in the bucket. The answer is the cluster, `Upgrading` until the operator reports it healthy. Refused (409) for an adopted cluster and for a version that is not a later major. Needs CloudNativePG 1.26 or later.\n\nRequires the `databases:manage` scope.",
+        "operationId": "MajorUpgradePostgresCluster",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresMajorUpgradeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "it takes the cluster offline while pg_upgrade runs, and afterwards the old version is reached again only from a backup"
+      }
+    },
+    "/api/v1/postgres-clusters/{postgresClusterId}/restore-in-place": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Return a running Postgres cluster to an earlier moment under its own name, so applications keep their connection strings: it is deleted and recovered from its backups.",
+        "description": "Name exactly one of `targetTime`, a moment that has passed, or `backupId` (from `ListPostgresBackups`), to return to the moment that backup finished. Everything written after that moment is gone. Nothing is deleted unless a completed backup finished before the moment: refused (409) without backup storage or for an adopted cluster, and 422 with the reason when the cluster has no such backup, cannot be asked, or cannot commit and archive its latest changes, which the recovery needs to find the moment (a restore into a new cluster needs nothing from the running one). The cluster is offline until the recovery is up; the answer comes once the old volumes are gone and the recovery is written, which can take minutes, and is the cluster, `Restoring` until it is up. A failure after the delete leaves it `Failed`, its backups untouched: restoring again carries on.\n\nRequires the `databases:manage` scope.",
+        "operationId": "RestorePostgresClusterInPlace",
+        "parameters": [
+          {
+            "name": "postgresClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostgresRestoreInPlaceInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostgresClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "it deletes the running cluster, and everything written after the moment it returns to is gone"
       }
     },
     "/api/v1/postgres-clusters/{postgresClusterId}/databases": {
@@ -15836,6 +16038,27 @@
           }
         }
       },
+      "PostgresMajorUpgradeInput": {
+        "required": [
+          "version",
+          "withoutRecentBackup"
+        ],
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "withoutRecentBackup": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
       "PostgresPodResponse": {
         "required": [
           "name",
@@ -15901,6 +16124,28 @@
         "properties": {
           "output": {
             "type": "string"
+          }
+        }
+      },
+      "PostgresRestoreInPlaceInput": {
+        "required": [
+          "targetTime",
+          "backupId"
+        ],
+        "type": "object",
+        "properties": {
+          "targetTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "backupId": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
