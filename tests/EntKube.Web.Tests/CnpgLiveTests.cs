@@ -182,6 +182,102 @@ public sealed class CnpgLiveTests(ITestOutputHelper output) : IDisposable
     }
 
     /// <summary>
+    /// The page's "restore from this backup" over the running cluster: the cluster goes back to the
+    /// moment the backup finished, as the cluster reports it. The cluster reports it to the whole
+    /// second, while the backup ended a fraction of a second later, and a recovery to before a
+    /// backup ended cannot start from it.
+    /// </summary>
+    [Fact]
+    public async Task A_restore_in_place_to_when_a_backup_finished_comes_back_as_the_backup_left_it()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpClusterWithRowsAsync("pg-to-backup");
+        (CnpgService sut, IClusterClient cluster, Guid tenantId, CnpgCluster created, string name, string ns) = stage;
+
+        await BackUpAndArchiveAsync(stage);
+        CnpgBackup backup = (await sut.ListBackupsAsync(tenantId, created.Id))
+            .First(b => b.Status == CnpgBackupStatus.Completed && b.CompletedAt is not null);
+        output.WriteLine($"the backup to return to finished {backup.CompletedAt:O}");
+
+        // The mistake, after the backup, switched out of the WAL and archived.
+        await cluster.ExecuteSqlInCnpgDatabaseWithOutputAsync(name, ns, "shop", """
+            DELETE FROM marker WHERE id = 3;
+            INSERT INTO marker VALUES (4, 'after the backup');
+            """, ChangeIntent.Change);
+        await cluster.ExecuteSqlInCnpgDatabaseWithOutputAsync(name, ns, "postgres", "SELECT pg_switch_wal();", ChangeIntent.Change);
+        await Task.Delay(TimeSpan.FromSeconds(30));
+        (await ListRowsAsync(cluster, name, ns)).Should().Be("1,2,4", "the mistake was just made");
+
+        // Exactly as the page calls it: the moment is the backup's.
+        await RestoreInPlaceAndWatchAsync(stage, backup.CompletedAt!.Value);
+
+        await WaitForHealthyAsync(cluster, ns, name, "17", TimeSpan.FromMinutes(6));
+        string after = await ListRowsAsync(cluster, name, ns);
+        output.WriteLine($"rows after the restore: {after}");
+        after.Should().Be("1,2,3", "the cluster must be back as the backup left it");
+        await WaitForArchivingAsync(cluster, ns, name, TimeSpan.FromMinutes(5));
+    }
+
+    /// <summary>
+    /// A restore in place to a moment after which nobody wrote anything. A recovery to a time stops
+    /// at the first commit after that time; with none in the archive, PostgreSQL ends the recovery
+    /// as failed ("recovery ended before configured recovery target was reached"), and the cluster
+    /// it was meant to bring back is already deleted.
+    /// </summary>
+    [Fact]
+    public async Task A_restore_in_place_of_a_cluster_nobody_wrote_to_since_comes_back()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpClusterWithRowsAsync("pg-idle-restore");
+        (CnpgService sut, IClusterClient cluster, Guid tenantId, CnpgCluster created, string name, string ns) = stage;
+
+        await BackUpAndArchiveAsync(stage);
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        // The moment, from the database's own clock, and nothing written after it.
+        string clock = await cluster.ExecuteSqlInCnpgDatabaseWithOutputAsync(
+            name, ns, "postgres", """SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS');""", ChangeIntent.Read);
+        DateTime moment = DateTime.SpecifyKind(
+            DateTime.ParseExact(clock.Trim(), "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), DateTimeKind.Utc);
+        output.WriteLine($"the moment to return to: {moment:O}; nothing is written after it");
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        await RestoreInPlaceAndWatchAsync(stage, moment);
+
+        await WaitForHealthyAsync(cluster, ns, name, "17", TimeSpan.FromMinutes(6));
+        string after = await ListRowsAsync(cluster, name, ns);
+        output.WriteLine($"rows after the restore: {after}");
+        after.Should().Be("1,2,3");
+        await WaitForArchivingAsync(cluster, ns, name, TimeSpan.FromMinutes(5));
+    }
+
+    /// <summary>Restores in place through the service, saying how long it took, and what the cluster says if it fails.</summary>
+    private async Task RestoreInPlaceAndWatchAsync(Stage stage, DateTime moment)
+    {
+        Stopwatch restore = Stopwatch.StartNew();
+
+        try
+        {
+            await stage.Sut.RestoreInPlaceAsync(stage.TenantId, stage.Created.Id, moment);
+            output.WriteLine($"RestoreInPlaceAsync returned after {restore.Elapsed.TotalSeconds:F0}s");
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"RestoreInPlaceAsync threw after {restore.Elapsed.TotalSeconds:F0}s: {ex.Message}");
+            await DescribeAsync(stage.Cluster, stage.Ns);
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Seeds a tenant with a Kubernetes cluster that runs the operator and an S3 bucket to back up to,
     /// creates a Postgres 17 cluster the way the page does, and writes rows 1, 2 and 3 into a database.
     /// </summary>

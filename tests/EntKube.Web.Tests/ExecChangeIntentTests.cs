@@ -53,7 +53,7 @@ public class ExecChangeIntentTests
     /// <summary>
     /// ⚠️ <b>Every site claiming <see cref="ChangeIntent.Read"/>, which is the list to actually
     /// read.</b> A wrong <c>Read</c> is the one way this design fails: it produces an unasked,
-    /// unrecorded change while appearing to have been checked. Fourteen is short enough for a human
+    /// unrecorded change while appearing to have been checked. Fifteen is short enough for a human
     /// to audit, which is the whole reason the declaration is explicit rather than inferred.
     ///
     /// <para>What each one is, verified by reading the statement at the call site:</para>
@@ -61,8 +61,10 @@ public class ExecChangeIntentTests
     ///   <item><c>RegisteredPostgresService</c> ×4 — <c>SELECT datname FROM pg_database</c>;
     ///     <c>pg_dump</c> twice (it reads and writes to stdout, taking a shared lock and modifying
     ///     nothing); and <c>SELECT 1;</c>, the credential probe.</item>
-    ///   <item><c>CnpgService</c> ×3 — <c>SELECT</c> over <c>pg_database</c>, <c>pg_tables</c> and
-    ///     <c>schema_migrations</c>.</item>
+    ///   <item><c>CnpgService</c> ×4 — <c>SELECT</c> over <c>pg_database</c>, <c>pg_tables</c> and
+    ///     <c>schema_migrations</c>; and <c>SELECT COALESCE(last_archived_wal, '') FROM pg_stat_archiver;</c>,
+    ///     which a restore in place polls to see its WAL archived before it deletes anything. The
+    ///     commit and WAL switch before it claim <c>Change</c>.</item>
     ///   <item><c>MongoService</c> ×1 — <c>db.adminCommand({listDatabases:1})</c>.</item>
     ///   <item><c>RabbitMQService</c> ×2 — <c>export_definitions</c> (to stdout), and
     ///     <c>RunCtlListAsync</c>, which appends <c>--formatter json</c> and is a listing by
@@ -82,7 +84,7 @@ public class ExecChangeIntentTests
     /// this file cannot make; what it does is keep the list short enough that the question can be
     /// asked of every member of it.</para>
     /// </summary>
-    private const int BaselineReadClaims = 14;
+    private const int BaselineReadClaims = 15;
 
     [Fact]
     public void Every_listed_verb_still_exists_on_the_factory()
