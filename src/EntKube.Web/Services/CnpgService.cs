@@ -777,6 +777,12 @@ public class CnpgService(
     public TimeSpan InPlaceRestoreClearLimit { get; init; } = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// How long an in-place restore waits, before it deletes anything, for the running cluster's
+    /// latest changes to reach the archive. Not there by then, nothing is deleted.
+    /// </summary>
+    public TimeSpan InPlaceRestoreArchiveLimit { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
     /// Upgrades a cluster to a new major PostgreSQL version in place, the way CloudNativePG itself
     /// does it (operator 1.26 and later): the same cluster is given the new major's image, and the
     /// operator shuts it down and runs pg_upgrade on its own volumes. Nothing is deleted, restored
@@ -1331,12 +1337,27 @@ public class CnpgService(
 
         List<CnpgBackup> backups = await ListLiveBackupsAsync(cnpg, ct);
 
-        if (!backups.Any(b => b.Status == CnpgBackupStatus.Completed && b.CompletedAt is DateTime done && done <= moment))
+        List<DateTime> finishedBefore = [.. backups
+            .Where(b => b.Status == CnpgBackupStatus.Completed && b.CompletedAt is DateTime done && done <= moment)
+            .Select(b => WholeSecond(b.CompletedAt!.Value.ToUniversalTime()))];
+
+        if (finishedBefore.Count == 0)
         {
             throw new InvalidOperationException(
                 $"{cnpg.Name} has no completed backup that finished before {moment:u}, so there is nothing to " +
                 "recover from, and nothing was changed.");
         }
+
+        // Then the moment the recovery is actually given, which is written to the whole second. The
+        // cluster reports when a backup finished to the whole second too, while Barman knows it to the
+        // fraction: a backup reported as finished at 16:07:55 may have ended at 16:07:55.4, and a
+        // recovery to 16:07:55 cannot start from it ("no target backup found"). So when the moment
+        // asked for falls in the same second as the backup it needs, the recovery goes to the next
+        // second, the first moment that backup can reach. Restoring "to this backup" asks exactly that.
+        DateTime asked = WholeSecond(moment);
+        DateTime target = finishedBefore.Any(finished => finished.AddSeconds(1) <= asked)
+            ? asked
+            : finishedBefore.Max().AddSeconds(1);
 
         // Before the delete too: a cluster deleted for a recovery that cannot be written stays deleted.
         Clusters.IClusterClient client = await ClusterFor(tenantId, cnpg.KubernetesClusterId, ct);
@@ -1363,6 +1384,13 @@ public class CnpgService(
 
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable operation = gate.BeginOperation("restore a Postgres cluster in place");
+
+        // Last before the delete, while the cluster still runs: make sure the recovery can find the
+        // moment. A recovery to a time stops at the first commit after it; with none in the archive,
+        // PostgreSQL ends the recovery as failed, and by then the cluster is gone. A cluster nobody
+        // wrote to after the moment has no such commit, so it is given one, and the restore waits
+        // until it is archived. Anything that goes wrong here leaves the cluster as it was.
+        await MakeTheMomentReachableAsync(client, cnpg, target, ct);
 
         // The delete is the point of no return. A caller that goes away from here on (an API client
         // that times out while the old volumes go, a script that is stopped) must not leave the
@@ -1393,7 +1421,7 @@ public class CnpgService(
             cnpg.ArchiveServerName = $"{cnpg.Name}-restore-{DateTime.UtcNow:yyyyMMddHHmmss}";
 
             await client.ApplyManifestAsync(
-                BuildRestoreManifest(cnpg, before, moment, s3SecretName, enginesPodMonitorStands, sourceAlias: "backup-source"),
+                BuildRestoreManifest(cnpg, before, target, s3SecretName, enginesPodMonitorStands, sourceAlias: "backup-source"),
                 toTheEnd);
         }
         catch (Exception ex)
@@ -1448,6 +1476,71 @@ public class CnpgService(
             await Task.Delay(InPlaceRestorePoll, ct);
         }
     }
+
+    /// <summary>
+    /// Commits a transaction on the running cluster once its own clock has passed <paramref name="target"/>,
+    /// switches the WAL that holds it out to the archive, and waits until the archiver reports it
+    /// archived, listing every <see cref="InPlaceRestorePoll"/> for up to <see cref="InPlaceRestoreArchiveLimit"/>.
+    /// Refuses, with nothing changed, when the cluster cannot do it.
+    /// </summary>
+    private async Task MakeTheMomentReachableAsync(Clusters.IClusterClient client, CnpgCluster cnpg, DateTime target, CancellationToken ct)
+    {
+        string segment;
+
+        try
+        {
+            // The commit waits on the cluster's clock, not ours, until the moment has passed: it is
+            // the clock the recovery compares against. ON_ERROR_STOP makes a failed statement an
+            // error, where psql would otherwise report it on stderr and succeed.
+            await client.ExecuteSqlInCnpgDatabaseWithOutputAsync(cnpg.Name, cnpg.Namespace, "postgres", $"""
+                \set ON_ERROR_STOP on
+                SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (TIMESTAMPTZ '{target:yyyy-MM-ddTHH:mm:ssZ}' - clock_timestamp())) + 1)), txid_current();
+                """, ChangeIntent.Change, ct);
+
+            // The WAL segment the commit is in, closed now rather than at the next archive_timeout.
+            string switched = await client.ExecuteSqlInCnpgDatabaseWithOutputAsync(cnpg.Name, cnpg.Namespace, "postgres", """
+                \set ON_ERROR_STOP on
+                SELECT pg_walfile_name(pg_switch_wal());
+                """, ChangeIntent.Change, ct);
+
+            segment = switched.Trim();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"{cnpg.Name} could not commit and archive its latest changes, which a restore over it needs before " +
+                $"it is deleted: {ex.Message} So nothing was changed. A restore into a new cluster beside it needs " +
+                "nothing from the running cluster.", ex);
+        }
+
+        // Archived once the archiver has reached that segment. Names on one timeline sort in order;
+        // the first 24 characters are the segment, whatever suffix a backup's history file adds.
+        System.Diagnostics.Stopwatch waited = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            string archived = (await client.ExecuteSqlInCnpgDatabaseWithOutputAsync(cnpg.Name, cnpg.Namespace, "postgres",
+                "SELECT COALESCE(last_archived_wal, '') FROM pg_stat_archiver;", ChangeIntent.Read, ct)).Trim();
+
+            if (archived.Length >= 24 && segment.Length >= 24 && string.CompareOrdinal(archived[..24], segment[..24]) >= 0)
+            {
+                return;
+            }
+
+            if (waited.Elapsed >= InPlaceRestoreArchiveLimit)
+            {
+                throw new InvalidOperationException(
+                    $"{cnpg.Name}'s latest changes (WAL segment {segment}) were not archived within " +
+                    $"{InPlaceRestoreArchiveLimit.TotalMinutes:F0} minutes, so the moment may not be reachable from its " +
+                    "backups, and nothing was changed. Check that the cluster's continuous archiving works, then restore again.");
+            }
+
+            await Task.Delay(InPlaceRestorePoll, ct);
+        }
+    }
+
+    /// <summary>A time cut to the whole second, as the cluster reports a backup's and a recovery target is written.</summary>
+    private static DateTime WholeSecond(DateTime t) => new(t.Ticks - t.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 
     /// <summary>The metadata.name of every item in a <c>kubectl get -o json</c> list; none for an empty answer.</summary>
     private static List<string> NamesOfItems(string? json)

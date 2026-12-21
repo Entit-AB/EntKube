@@ -859,13 +859,38 @@ public class CnpgServiceTests : IDisposable
     /// <paramref name="backupCompletedAt"/>. Once prod-db is deleted, its pods and volumes go after
     /// <paramref name="listingsBeforeTheVolumesGo"/> more listings: garbage collection takes its time.
     /// <paramref name="whenDeleted"/> is whatever else happens at the moment of the delete.
+    ///
+    /// <para>The running cluster answers SQL too, listed as "sql: {the SQL}": it switches WAL out to
+    /// segment 000000010000000000000007, and its archiver reports that segment archived unless
+    /// <paramref name="archives"/> is false.</para>
     /// </summary>
     private List<string> AnInPlaceRestoreWorld(
-        DateTime backupCompletedAt, int listingsBeforeTheVolumesGo = 0, Action? whenDeleted = null)
+        DateTime backupCompletedAt, int listingsBeforeTheVolumesGo = 0, Action? whenDeleted = null, bool archives = true)
     {
         List<string> written = [];
         bool deleted = false;
         int listingsSinceTheDelete = 0;
+
+        k8sFactory.Setup(f => f.ExecuteSqlInCnpgDatabaseWithOutputAsync(
+                "prod-db", "databases", "postgres", It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<EntKube.Web.Services.ClusterChanges.ChangeIntent>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string _, string sql, string _,
+                EntKube.Web.Services.ClusterChanges.ChangeIntent _, CancellationToken _) =>
+            {
+                written.Add($"sql: {sql}");
+
+                if (sql.Contains("pg_switch_wal", StringComparison.Ordinal))
+                {
+                    return "000000010000000000000007\n";
+                }
+
+                if (sql.Contains("pg_stat_archiver", StringComparison.Ordinal))
+                {
+                    return archives ? "000000010000000000000007\n" : "000000010000000000000006\n";
+                }
+
+                return "\n";
+            });
 
         k8sFactory.Setup(f => f.ApplyManifestAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -1075,6 +1100,137 @@ public class CnpgServiceTests : IDisposable
     }
 
     /// <summary>
+    /// Any running cluster commits what it is asked to, switches WAL out to segment
+    /// 000000010000000000000007, and reports that segment archived: what a restore in place asks of
+    /// it before the delete.
+    /// </summary>
+    private void TheRunningClusterArchivesWhatItCommits()
+    {
+        k8sFactory.Setup(f => f.ExecuteSqlInCnpgDatabaseWithOutputAsync(
+                It.IsAny<string>(), It.IsAny<string>(), "postgres", It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<ChangeIntent>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string _, string sql, string _, ChangeIntent _, CancellationToken _) =>
+                sql.Contains("pg_switch_wal", StringComparison.Ordinal) || sql.Contains("pg_stat_archiver", StringComparison.Ordinal)
+                    ? "000000010000000000000007\n"
+                    : "\n");
+    }
+
+    /// <summary>A time as the cluster reports a backup's: to the whole second.</summary>
+    private static DateTime WholeSecond(DateTime t) => new(t.Ticks - t.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+
+    /// <summary>
+    /// The cluster reports when a backup finished to the whole second; Barman knows it to the
+    /// fraction, and a backup that ended at 16:07:55.4 is not one a recovery to 16:07:55 can start
+    /// from ("no target backup found", reproduced on kind). Restoring to the moment a backup
+    /// finished, as the page's "restore from this backup" does, recovers to the next whole second.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_ToTheSecondABackupFinished_RecoversToTheNextSecond()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        DateTime finished = WholeSecond(DateTime.UtcNow.AddHours(-3));
+        List<string> written = AnInPlaceRestoreWorld(finished);
+
+        await sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, finished);
+
+        written.Single(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal))
+            .Should().Contain($"targetTime: \"{finished.AddSeconds(1):yyyy-MM-ddTHH:mm:ssZ}\"");
+    }
+
+    /// <summary>A moment clear of the backup's last second is the moment recovered to, as asked.</summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_ToALaterMoment_RecoversToThatMoment()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        DateTime finished = WholeSecond(DateTime.UtcNow.AddHours(-3));
+        List<string> written = AnInPlaceRestoreWorld(finished);
+
+        await sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, finished.AddMinutes(30));
+
+        written.Single(m => m.Contains("kind: Cluster\n", StringComparison.Ordinal))
+            .Should().Contain($"targetTime: \"{finished.AddMinutes(30):yyyy-MM-ddTHH:mm:ssZ}\"");
+    }
+
+    /// <summary>
+    /// A recovery to a time stops at the first commit after that time. With none in the archive,
+    /// PostgreSQL ends the recovery as failed ("recovery ended before configured recovery target was
+    /// reached", reproduced on kind with a cluster nobody wrote to after the moment), and the cluster
+    /// is already deleted by then. So before the delete, while it still runs, the cluster commits a
+    /// transaction after the moment, switches that WAL out, and the restore waits until it is archived.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_BeforeTheDelete_CommitsAfterTheMomentAndWaitsForItToBeArchived()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        DateTime finished = WholeSecond(DateTime.UtcNow.AddHours(-3));
+        DateTime moment = finished.AddMinutes(30);
+        List<string> written = AnInPlaceRestoreWorld(finished);
+
+        await sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, moment);
+
+        int commit = written.FindIndex(m => m.StartsWith("sql: ", StringComparison.Ordinal) && m.Contains("txid_current()"));
+        int switched = written.FindIndex(m => m.StartsWith("sql: ", StringComparison.Ordinal) && m.Contains("pg_switch_wal()"));
+        int archived = written.FindLastIndex(m => m.StartsWith("sql: ", StringComparison.Ordinal) && m.Contains("pg_stat_archiver"));
+        int delete = written.IndexOf("delete clusters.postgresql.cnpg.io/prod-db");
+
+        commit.Should().BeGreaterThanOrEqualTo(0);
+        switched.Should().BeGreaterThan(commit);
+        archived.Should().BeGreaterThan(switched);
+        delete.Should().BeGreaterThan(archived, "nothing is deleted until the moment is known to be reachable");
+
+        // The commit waits on the cluster's own clock until the moment has passed, and a failed
+        // statement is an error rather than a quiet line on stderr.
+        written[commit].Should().Contain("ON_ERROR_STOP").And.Contain($"'{moment:yyyy-MM-ddTHH:mm:ssZ}'");
+    }
+
+    /// <summary>
+    /// The latest changes that are not archived cannot be recovered to, and the cluster would be
+    /// deleted for a recovery that might not reach the moment. So nothing is deleted.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheLatestChangesAreNotArchived_DeletesNothing()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(DateTime.UtcNow.AddHours(-3), archives: false);
+        CnpgService impatient = new CnpgService(dbFactory, vaultService,
+            new EntKube.Web.Services.Clusters.ClusterClientFactory(dbFactory, k8sFactory.Object),
+            new EntKube.Web.Modules.Api.CatalogApi(dbFactory),
+            new EntKube.Web.Modules.Api.DeliveryApi(dbFactory), gate, logged)
+        {
+            InPlaceRestorePoll = TimeSpan.Zero,
+            InPlaceRestoreArchiveLimit = TimeSpan.Zero
+        };
+
+        Func<Task> act = () => impatient.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*not archived*nothing was changed*");
+        written.Should().NotContain(m => m.StartsWith("delete ", StringComparison.Ordinal));
+        (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
+    /// A cluster that cannot run SQL cannot be made ready for the restore, so it is not deleted. A
+    /// restore into a new cluster beside it needs nothing from it.
+    /// </summary>
+    [Fact]
+    public async Task RestoreInPlaceAsync_WhenTheRunningClusterCannotCommit_DeletesNothingAndSaysWhatElseWorks()
+    {
+        (Tenant tenant, CnpgCluster cnpg, _) = await SeedClusterForMajorUpgradeAsync();
+        List<string> written = AnInPlaceRestoreWorld(DateTime.UtcNow.AddHours(-3));
+        k8sFactory.Setup(f => f.ExecuteSqlInCnpgDatabaseWithOutputAsync(
+                "prod-db", "databases", "postgres", It.Is<string>(s => s.Contains("txid_current()")), It.IsAny<string>(),
+                It.IsAny<ChangeIntent>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("kubectl failed (exit 2): psql: error: connection refused"));
+
+        Func<Task> act = () => sut.RestoreInPlaceAsync(tenant.Id, cnpg.Id, DateTime.UtcNow.AddHours(-1));
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*connection refused*nothing was changed*new cluster*");
+        written.Should().NotContain(m => m.StartsWith("delete ", StringComparison.Ordinal));
+        (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
     /// A recovery needs a backup that finished before the moment asked for. Without one the cluster
     /// would be deleted for a recovery that cannot run, so nothing is done and the message says why.
     /// </summary>
@@ -1126,7 +1282,8 @@ public class CnpgServiceTests : IDisposable
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*forbidden*");
 
-        written.Should().BeEmpty();
+        // Only the commit, the WAL switch and the archive check that come before the delete.
+        written.Should().OnlyContain(m => m.StartsWith("sql: ", StringComparison.Ordinal));
         (await StoredAsync(cnpg.Id)).Status.Should().Be(CnpgClusterStatus.Running);
     }
 
@@ -2077,6 +2234,7 @@ public class CnpgServiceTests : IDisposable
             .ReturnsAsync("{}");
         // A completed backup from an hour ago: a major upgrade goes ahead only with one from the last day.
         BackupsOnTheCluster("pg", [("pg-recent", "completed", DateTime.UtcNow.AddHours(-1))]);
+        TheRunningClusterArchivesWhatItCommits();
 
         // Ten minutes ago: after the backup from an hour ago, so a restore in place has one to recover from.
         DateTime at = DateTime.UtcNow.AddMinutes(-10);
@@ -3162,6 +3320,7 @@ public class CnpgServiceTests : IDisposable
             .Returns(Task.CompletedTask);
         List<string> applied = CaptureApplies();
         BackupsOnTheCluster("postgres", [("postgres-nightly", "completed", DateTime.UtcNow.AddHours(-2))]);
+        TheRunningClusterArchivesWhatItCommits();
 
         await sut.RestoreInPlaceAsync(tenant.Id, pg.Id, DateTime.UtcNow);
 
