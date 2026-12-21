@@ -1004,6 +1004,10 @@ public class MongoService(
             throw new ArgumentException("Atlas connection string is required.");
         }
 
+        // Both databases are written into the Job's shell commands, inside single quotes; a name
+        // that could leave them is refused before the Atlas connection string reaches the cluster.
+        MongoNames.RequireSafeInScript(sourceDatabase, targetDatabase);
+
         string jobName = $"{mongo.Name}-atlas-restore-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
         string atlasSecretName = $"{jobName}-atlas-uri";
 
@@ -1076,7 +1080,7 @@ public class MongoService(
         sb.AppendLine("        - name: dump-from-atlas");
         sb.AppendLine($"          image: {atlasDumpImage}");
         sb.AppendLine("          command: [\"/bin/sh\", \"-c\"]");
-        sb.AppendLine($"          args: [\"mongodump --uri=\\\"$ATLAS_URI\\\" --db={sourceDatabase} --numParallelCollections=1 --gzip --archive=/dump/dump.archive\"]");
+        sb.AppendLine($"          args: [\"mongodump --uri=\\\"$ATLAS_URI\\\" --db='{sourceDatabase}' --numParallelCollections=1 --gzip --archive=/dump/dump.archive\"]");
         sb.AppendLine("          env:");
         sb.AppendLine("            - name: ATLAS_URI");
         sb.AppendLine("              valueFrom:");
@@ -1214,6 +1218,10 @@ public class MongoService(
     public async Task<MongoDatabase> CreateDatabaseAsync(
         Guid tenantId, Guid mongoClusterId, string databaseName, CancellationToken ct = default)
     {
+        // The name is written into a script that runs as the cluster's admin, and into the Secret
+        // that delivers the credentials, so it is held to what both accept before anything else.
+        MongoNames.RequireNewDatabaseName(databaseName);
+
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         MongoCluster mongo = await db.MongoClusters
@@ -1314,6 +1322,10 @@ public class MongoService(
 
         // Drop the user from MongoDB. We don't drop the database itself because
         // MongoDB doesn't require explicit database creation — it exists implicitly.
+        // The owner goes into the script between quotes; one that could leave them is refused
+        // here, before the script and before the record is removed.
+
+        MongoNames.RequireSafeInScript(database.Owner);
 
         string? adminPassword = await vaultService.GetMongoClusterSecretValueAsync(
             tenantId, mongo.Id, "ADMIN_PASSWORD", ct);
@@ -1398,8 +1410,13 @@ public class MongoService(
         if (string.IsNullOrWhiteSpace(targetDatabaseName))
             targetDatabaseName = sourceDb.Name;
 
+        // Both names are written between single quotes in the Job's shell commands, which run
+        // with both clusters' admin passwords; one that could leave its quotes is refused here.
+        targetDatabaseName = targetDatabaseName.Trim();
+        MongoNames.RequireSafeInScript(sourceDb.Name, targetDatabaseName);
+
         string jobName = $"{sourceDb.Name}-to-{target.Name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
-        string manifest = BuildMigrateDatabaseManifest(jobName, source, sourceDb.Name, target, targetDatabaseName.Trim());
+        string manifest = BuildMigrateDatabaseManifest(jobName, source, sourceDb.Name, target, targetDatabaseName);
 
         // Run the Job on the source cluster's K8s so the source service is always reachable.
         await (await ClusterFor(source.TenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(manifest, ct);
@@ -1603,6 +1620,10 @@ public class MongoService(
             .FirstOrDefaultAsync(d => d.Id == databaseId && d.MongoClusterId == mongo.Id, ct)
             ?? throw new InvalidOperationException("Database not found.");
 
+        // Both names go into the script between quotes; a stored one that could leave them is
+        // refused before anything is sent.
+        MongoNames.RequireSafeInScript(database.Name, database.Owner);
+
         string? adminPassword = await vaultService.GetMongoClusterSecretValueAsync(
             tenantId, mongo.Id, "ADMIN_PASSWORD", ct)
             ?? throw new InvalidOperationException("Admin password not found in vault.");
@@ -1779,6 +1800,11 @@ public class MongoService(
             .FirstOrDefaultAsync(c => c.Id == mongoClusterId && c.TenantId == tenantId && c.IsExternal, ct)
             ?? throw new InvalidOperationException("External MongoDB cluster not found.");
 
+        // Nothing runs on the server now, but rotation and delete will later write both names into
+        // scripts, so a name that could leave its quotes is refused when it is registered.
+        string storedOwner = string.IsNullOrWhiteSpace(owner) ? databaseName : owner.Trim();
+        MongoNames.RequireSafeInScript(databaseName, storedOwner);
+
         bool exists = await db.Set<MongoDatabase>()
             .AnyAsync(d => d.MongoClusterId == mongoClusterId
                 && d.Name == databaseName, ct);
@@ -1791,7 +1817,7 @@ public class MongoService(
             Id = Guid.NewGuid(),
             MongoClusterId = mongo.Id,
             Name = databaseName,
-            Owner = string.IsNullOrWhiteSpace(owner) ? databaseName : owner.Trim(),
+            Owner = storedOwner,
             Status = MongoDatabaseStatus.Ready
         };
 
