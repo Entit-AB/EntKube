@@ -1367,8 +1367,9 @@ public class MongoService(
     }
 
     /// <summary>
-    /// Deletes a database user from a MongoDB cluster. Drops the user
-    /// via mongosh and removes all associated vault secrets.
+    /// Deletes a database from a MongoDB cluster by dropping its owner, the user the application
+    /// logs in as. Only once MongoDB confirms the owner is gone do we remove the record and its
+    /// credentials from the vault. If MongoDB keeps the owner, the database is kept as well.
     /// </summary>
     public async Task DeleteDatabaseAsync(
         Guid tenantId, Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
@@ -1394,13 +1395,39 @@ public class MongoService(
         string? adminPassword = await vaultService.GetMongoClusterSecretValueAsync(
             tenantId, mongo.Id, "ADMIN_PASSWORD", ct);
 
+        // The script reports in what it prints whether the owner is gone, and always ends normally,
+        // so kubectl keeps the output and we can read it. An owner MongoDB no longer has
+        // ("UserNotFound") counts as dropped. Then a delete that dropped the owner but failed
+        // before removing the record can be finished by asking again.
+
         string script = $$"""
-            db.getSiblingDB("admin").dropUser("{{database.Owner}}")
+            try {
+              db.getSiblingDB("admin").dropUser("{{database.Owner}}");
+              print("ENTK_SUCCESS");
+            } catch(e) {
+              if (e.codeName === "UserNotFound") {
+                print("ENTK_SUCCESS");
+              } else {
+                print("ENTK_ERROR: " + e);
+              }
+            }
             """;
 
-        await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct)).ExecuteMongoAsync(
+        // If the command never gets its answer back, it throws. Then nothing below runs, and the
+        // record and credentials stay for a retry.
+
+        string dropOutput = await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct)).ExecuteMongoWithOutputAsync(
             mongo.Name, mongo.Namespace, script, ChangeIntent.Change,
             username: "admin", password: adminPassword, ct);
+
+        if (!dropOutput.Contains("ENTK_SUCCESS"))
+        {
+            // MongoDB kept the owner, so it can still log in. The record and its credentials stay
+            // too, and the refusal goes back in MongoDB's own words.
+
+            throw new InvalidOperationException(
+                $"MongoDB did not drop the owner '{database.Owner}', so the database was kept: {RefusalIn(dropOutput)}");
+        }
 
         // Remove vault secrets.
 

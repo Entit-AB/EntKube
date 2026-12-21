@@ -92,6 +92,59 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
         written.Should().Contain("ENTK_WROTE:1", "the owner EntKube created must be able to write to its database");
     }
 
+    /// <summary>
+    /// The page's "Delete database", for real. Its owner must be gone afterwards: the connection
+    /// string EntKube delivered no longer logs in. And a database whose owner is already gone (a
+    /// delete that dropped the owner and failed before removing the record) is deleted when asked
+    /// again, instead of failing on "user not found" forever.
+    /// </summary>
+    [Fact]
+    public async Task A_deleted_database_takes_its_owner_with_it_and_one_already_without_an_owner_is_deleted_too()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpReplicaSetAsync("mongo-delete");
+        (MongoService sut, IClusterClient _, Guid tenantId, MongoCluster created, string _, string _, string _) = stage;
+
+        // A database, its owner able to write, then deleted.
+        MongoDatabase shop = await sut.CreateDatabaseAsync(tenantId, created.Id, "shop");
+        string connection = (await sut.GetDatabaseCredentialsAsync(tenantId, shop.Id))["CONNECTION_STRING"];
+        (await MongoshAsync(stage, connection, "db.marker.insertOne({ _id: 1 }); print('ENTK_WROTE');"))
+            .Should().Contain("ENTK_WROTE", "the owner must work before it is dropped, or its failing after proves nothing");
+
+        await sut.DeleteDatabaseAsync(tenantId, created.Id, shop.Id);
+
+        string afterDelete;
+
+        try
+        {
+            afterDelete = await MongoshAsync(stage, connection, "db.marker.countDocuments(); print('ENTK_STILL_IN');");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            afterDelete = ex.Message;
+        }
+
+        output.WriteLine($"the dropped owner's login: {afterDelete.Split('\n')[0]}");
+        afterDelete.Should().NotContain("ENTK_STILL_IN", "a deleted database's owner must not log in any more");
+
+        // A second database whose owner is dropped behind EntKube's back, on the primary, and
+        // then deleted through EntKube.
+        MongoDatabase cart = await sut.CreateDatabaseAsync(tenantId, created.Id, "cart");
+        string primaryPod = (await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(2))).Split('.')[0];
+        string dropped = await AdminMongoshOnPodAsync(stage, primaryPod,
+            $"db.getSiblingDB('admin').dropUser('{cart.Owner}'); print('ENTK_DROPPED');");
+        dropped.Should().Contain("ENTK_DROPPED");
+
+        await sut.DeleteDatabaseAsync(tenantId, created.Id, cart.Id);
+
+        (await sut.GetClustersAsync(tenantId)).Single().Databases.Select(d => d.Name)
+            .Should().NotContain(["shop", "cart"], "both databases were deleted");
+    }
+
     // ── Standing up a replica set ──
 
     /// <summary>
