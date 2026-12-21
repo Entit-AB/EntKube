@@ -2795,6 +2795,1214 @@
         "x-entkube-agent-tier": "destructive"
       }
     },
+    "/api/v1/mongo-clusters": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's MongoDB clusters (MongoDB Community Operator), optionally in one environment.",
+        "description": "As EntKube records them, with each one's Kubernetes cluster, members, size, resources, backup settings and database count. `GetMongoCluster` adds the databases and the live state.\n\nRequires the `databases:read` scope.",
+        "operationId": "ListMongoClusters",
+        "parameters": [
+          {
+            "name": "environmentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoClusterListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create a MongoDB replica set on one of the tenant's Kubernetes clusters, which must run the MongoDB Community Operator.",
+        "description": "THIS STARTS A DATABASE SERVER, with its volumes. Defaults as on the page: 3 members, version 8.3.2, 10Gi, 30 days' retention and at most 20 backups. `name` is at most 33 characters. `backupSchedule` is a cron of five fields, or six with seconds first, and needs `storageLinkId`. The answer is the record; `GetMongoCluster` shows it come up.\n\nRequires the `databases:manage` scope.",
+        "operationId": "CreateMongoCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoClusterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one MongoDB cluster: its databases, their owners and credential Secrets, and its live phase and member pods.",
+        "description": "Never a password. Reading the live state also records databases found on the server that EntKube did not know, as the page does. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.\n\nRequires the `databases:read` scope.",
+        "operationId": "GetMongoCluster",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoClusterDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a MongoDB cluster EntKube created: its Kubernetes resources, every database in it, and their credentials in the vault.",
+        "description": "THIS DESTROYS THE DATA, and cannot be undone. Refused (409) for an adopted cluster, which is unregistered instead, and when EntKube has no way into the Kubernetes cluster, rather than forget a cluster that would keep running.\n\nRequires the `databases:manage` scope.",
+        "operationId": "DeleteMongoCluster",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/mongo-clusters/import": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Adopt a MongoDB replica set already running on one of the tenant's Kubernetes clusters, so EntKube can track its databases.",
+        "description": "Only EntKube's record is written; nothing on the cluster changes. An adopted cluster is `isExternal`: its databases are registered with `RegisterMongoDatabase`, and it is let go again with `UnregisterMongoCluster`.\n\nRequires the `databases:manage` scope.",
+        "operationId": "ImportMongoCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoClusterImportInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/unregister": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Let go of an adopted MongoDB cluster: EntKube forgets it and its databases' credentials, and the cluster runs on untouched.",
+        "description": "Only for a cluster that `isExternal`; one EntKube created is deleted instead (409).\n\nRequires the `databases:manage` scope.",
+        "operationId": "UnregisterMongoCluster",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "unregistering deletes the databases' credentials from the vault, and nothing puts them back"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/restart": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Restart a MongoDB cluster's members one at a time, so the replica set stays available.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "RestartMongoCluster",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/resize": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Resize a MongoDB cluster: grow its storage, and change its members' CPU and memory requests and limits.",
+        "description": "What is not sent stays as it is; an empty value removes that request or limit. New CPU or memory rolls the members one at a time. Storage only grows, and needs a storage class that allows expansion; a shrink or a class that will not grow is refused (422) before anything changes. Refused (409) for an adopted cluster, whose spec is not EntKube's to rewrite.\n\nRequires the `databases:write` scope.",
+        "operationId": "ResizeMongoCluster",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoResizeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/databases": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create a database in a MongoDB cluster EntKube created, owned by a new user whose password goes into the vault.",
+        "description": "`name` is lower-case letters, digits and '-', starting with a letter, at most 63 characters, so its credentials can be a Kubernetes Secret. The owner is `<name>_owner`; `SyncMongoDatabaseCredentials` writes the Secret named in `credentialsSecretName`. A refusal from MongoDB comes back (422) in its own words, and leaves nothing behind. Refused (409) on an adopted cluster: `RegisterMongoDatabase` records one there.\n\nRequires the `databases:write` scope.",
+        "operationId": "CreateMongoDatabase",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoDatabaseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoDatabaseResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/databases/register": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Record a database that already exists on an adopted MongoDB cluster, under its own names.",
+        "description": "Nothing runs on the server. The names are kept as they are, but may not hold a quote, a backslash or a control character; without `owner` the database's name is taken as its owner. Refused (409) on a cluster EntKube created: `CreateMongoDatabase` makes one there.\n\nRequires the `databases:write` scope.",
+        "operationId": "RegisterMongoDatabase",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoDatabaseRegisterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoDatabaseResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a database from a MongoDB cluster EntKube created: drop its owner on the server, and remove its credentials from the vault.",
+        "description": "The owner can no longer log in. The data itself stays on the server until it is dropped there. When MongoDB keeps the owner, the database is kept too and the refusal comes back (422) in MongoDB's words. Refused (409) on an adopted cluster: `UnregisterMongoDatabase` lets go of one there.\n\nRequires the `databases:manage` scope.",
+        "operationId": "DeleteMongoDatabase",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "the application using this database can no longer log in, and the owner is not put back"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/unregister": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Let go of a database on an adopted MongoDB cluster: EntKube forgets it and its credentials, and it stays on the server.",
+        "description": "Only on a cluster that `isExternal`; on one EntKube created a database is deleted instead (409).\n\nRequires the `databases:manage` scope.",
+        "operationId": "UnregisterMongoDatabase",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "unregistering deletes the database's credentials from the vault, and nothing puts them back"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Write a MongoDB database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "SyncMongoDatabaseCredentials",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/mongo-bindings": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the MongoDB databases a deployment is bound to, and the Secret in its namespace each one's credentials are delivered in.",
+        "description": "Requires the `databases:read` scope.",
+        "operationId": "ListMongoBindings",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoBindingListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Bind a MongoDB database to a deployment: its credentials are written into a Secret in the deployment's namespace, and kept there on every sync.",
+        "description": "`secretName` is the Secret the app reads; one database per Secret. The binding is kept when the first delivery fails, and `delivered` says so.\n\nRequires the `databases:write` scope.",
+        "operationId": "AddMongoBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoBindingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoBindingAddedResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/mongo-bindings/{bindingId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Unbind a MongoDB database from a deployment. The database stays; the Secret already in the namespace is left as it is.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "RemoveMongoBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
     "/api/v1/apps/{appId}/environments/{environmentId}/autoscalers": {
       "get": {
         "tags": [
@@ -15377,6 +16585,620 @@
           },
           "yaml": {
             "type": "string"
+          }
+        }
+      },
+      "MongoBindingAddedResponse": {
+        "required": [
+          "binding",
+          "delivered",
+          "deliveryError"
+        ],
+        "type": "object",
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/MongoBindingResponse"
+          },
+          "delivered": {
+            "type": "boolean"
+          },
+          "deliveryError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoBindingInput": {
+        "required": [
+          "databaseId",
+          "secretName"
+        ],
+        "type": "object",
+        "properties": {
+          "databaseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "secretName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoBindingListResponse": {
+        "required": [
+          "bindings"
+        ],
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MongoBindingResponse"
+            }
+          }
+        }
+      },
+      "MongoBindingResponse": {
+        "required": [
+          "id",
+          "databaseId",
+          "databaseName",
+          "mongoClusterId",
+          "mongoClusterName",
+          "secretName",
+          "syncEnabled",
+          "lastSyncedAt",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "databaseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "databaseName": {
+            "type": "string"
+          },
+          "mongoClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mongoClusterName": {
+            "type": "string"
+          },
+          "secretName": {
+            "type": "string"
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MongoClusterDetailResponse": {
+        "required": [
+          "cluster",
+          "host",
+          "databases",
+          "live",
+          "liveError"
+        ],
+        "type": "object",
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/MongoClusterResponse"
+          },
+          "host": {
+            "type": "string"
+          },
+          "databases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MongoDatabaseResponse"
+            }
+          },
+          "live": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MongoLiveStateResponse"
+              }
+            ]
+          },
+          "liveError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoClusterImportInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoClusterInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace",
+          "members",
+          "mongoVersion",
+          "storageSize",
+          "storageLinkId",
+          "backupSchedule",
+          "retentionDays",
+          "maxBackups"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "members": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "mongoVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageLinkId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "backupSchedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxBackups": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "MongoClusterListResponse": {
+        "required": [
+          "clusters"
+        ],
+        "type": "object",
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MongoClusterResponse"
+            }
+          }
+        }
+      },
+      "MongoClusterResponse": {
+        "required": [
+          "id",
+          "name",
+          "namespace",
+          "kubernetesClusterId",
+          "kubernetesClusterName",
+          "environmentId",
+          "environmentName",
+          "mongoVersion",
+          "members",
+          "storageSize",
+          "cpuRequest",
+          "cpuLimit",
+          "memoryRequest",
+          "memoryLimit",
+          "storageLinkId",
+          "backupConfigured",
+          "backupSchedule",
+          "retentionDays",
+          "maxBackups",
+          "isExternal",
+          "status",
+          "lastError",
+          "databaseCount",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kubernetesClusterName": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environmentName": {
+            "type": "string"
+          },
+          "mongoVersion": {
+            "type": "string"
+          },
+          "members": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "storageSize": {
+            "type": "string"
+          },
+          "cpuRequest": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "cpuLimit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "memoryRequest": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "memoryLimit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageLinkId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "backupConfigured": {
+            "type": "boolean"
+          },
+          "backupSchedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxBackups": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "isExternal": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "databaseCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MongoDatabaseInput": {
+        "required": [
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoDatabaseRegisterInput": {
+        "required": [
+          "name",
+          "owner"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "owner": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoDatabaseResponse": {
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "status",
+          "credentialsSecretName",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "credentialsSecretName": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MongoLiveStateResponse": {
+        "required": [
+          "phase",
+          "message",
+          "readyMembers",
+          "version",
+          "pods"
+        ],
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "readyMembers": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MongoPodResponse"
+            }
+          }
+        }
+      },
+      "MongoPodResponse": {
+        "required": [
+          "name",
+          "status",
+          "ready",
+          "node",
+          "startTime",
+          "restarts"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "node": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "startTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "restarts": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "MongoResizeInput": {
+        "required": [
+          "storageSize",
+          "cpuRequest",
+          "cpuLimit",
+          "memoryRequest",
+          "memoryLimit"
+        ],
+        "type": "object",
+        "properties": {
+          "storageSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "cpuRequest": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "cpuLimit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "memoryRequest": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "memoryLimit": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

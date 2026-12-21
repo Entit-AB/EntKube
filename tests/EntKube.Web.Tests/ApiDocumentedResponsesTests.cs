@@ -63,8 +63,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// and unregistering a cluster, deleting a database, restarting, rotating a password, syncing
     /// credentials and removing a binding. Growing storage and re-applying are not among them: they
     /// answer the storage as it now is, and what Kubernetes said.</para>
+    ///
+    /// <para>15 → 22: the same for MongoDB clusters — deleting and unregistering a cluster,
+    /// restarting it, deleting and unregistering a database, syncing credentials and removing a
+    /// binding. Resizing is not among them: it answers the cluster as it now is.</para>
     /// </summary>
-    private const int BodylessSuccesses = 15;
+    private const int BodylessSuccesses = 22;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -389,6 +393,16 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["DELETE /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}"] = ["422"],
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password"] = ["422"],
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/sync-credentials"] = ["422"],
+            // MongoDB clusters, the same way — MongoAnswer. Adopting and unregistering a cluster,
+            // registering and unregistering a database, and the bindings write EntKube's records
+            // only, so nothing past the checks can refuse them: they claim no 422.
+            ["POST /api/v1/mongo-clusters"] = ["400", "409", "422"],
+            ["DELETE /api/v1/mongo-clusters/{mongoClusterId}"] = ["409", "422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/restart"] = ["422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/resize"] = ["400", "409", "422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases"] = ["400", "409", "422"],
+            ["DELETE /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}"] = ["409", "422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials"] = ["422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

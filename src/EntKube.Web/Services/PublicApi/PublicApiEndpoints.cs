@@ -650,6 +650,251 @@ public static class PublicApiEndpoints
         }).WithSummary("Unbind a Postgres database from a deployment. The database stays; the Secret already in the namespace is left as it is.")
             .RequireApiScope("RemovePostgresBinding", ApiScopes.DatabasesWrite);
 
+        // ── MongoDB clusters (MongoDB Community Operator) ──
+        //
+        // The Databases tab's MongoDB clusters, at its levels: reading is databases:read (Databases:
+        // View); the everyday work on a cluster (restarts, sizes, databases, credentials and
+        // bindings) is databases:write (Edit); creating, adopting, deleting and unregistering a
+        // cluster, and deleting or unregistering a database, is databases:manage (Manage). No answer
+        // carries a password or a connection string: credentials go from the vault into Secrets, and
+        // only the Secrets are named. An adopted cluster's external URI is never returned.
+        //
+        // Every outcome is answered the same way (MongoAnswer): not the tenant's is 404, a request
+        // the form would not send is 400, a clash with what is there is 409, and what the cluster or
+        // the service refused after every check here passed is 422 with its reason.
+
+        api.MapGet("/mongo-clusters",
+            async Task<Ok<MongoClusterListResponse>> (
+            Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.MongoClusterView> clusters =
+                await mongo.ListClustersAsync(tenantId, environmentId, ct);
+
+            return TypedResults.Ok(new MongoClusterListResponse([.. clusters.Select(MongoClusterResponse.From)]));
+        }).WithSummary("List the tenant's MongoDB clusters (MongoDB Community Operator), optionally in one environment.")
+            .WithDescription("As EntKube records them, with each one's Kubernetes cluster, members, size, resources, backup settings and database count. `GetMongoCluster` adds the databases and the live state.")
+            .RequireApiScope("ListMongoClusters", ApiScopes.DatabasesRead);
+
+        api.MapGet("/mongo-clusters/{mongoClusterId:guid}",
+            async Task<Results<Ok<MongoClusterDetailResponse>, NotFound>> (
+            Guid mongoClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await mongo.GetClusterAsync(tenantId, mongoClusterId, ct) is { } detail
+                ? TypedResults.Ok(MongoClusterDetailResponse.From(detail))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one MongoDB cluster: its databases, their owners and credential Secrets, and its live phase and member pods.")
+            .WithDescription("Never a password. Reading the live state also records databases found on the server that EntKube did not know, as the page does. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.")
+            .RequireApiScope("GetMongoCluster", ApiScopes.DatabasesRead);
+
+        api.MapPost("/mongo-clusters",
+            async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
+            MongoClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            // No circuit, so nobody for the gate to ask; the token is who is answerable.
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewMongoCluster(
+                input.KubernetesClusterId, input.Name, input.Namespace, input.Members, input.MongoVersion,
+                input.StorageSize, input.StorageLinkId, input.BackupSchedule, input.RetentionDays, input.MaxBackups), ct),
+                MongoClusterResponse.From);
+        }).WithSummary("Create a MongoDB replica set on one of the tenant's Kubernetes clusters, which must run the MongoDB Community Operator.")
+            .WithDescription("THIS STARTS A DATABASE SERVER, with its volumes. Defaults as on the page: 3 members, version 8.3.2, 10Gi, 30 days' retention and at most 20 backups. `name` is at most 33 characters. `backupSchedule` is a cron of five fields, or six with seconds first, and needs `storageLinkId`. The answer is the record; `GetMongoCluster` shows it come up.")
+            .RequireApiScope("CreateMongoCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/import",
+            async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
+            MongoClusterImportInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.ImportClusterAsync(
+                tenantId, input.KubernetesClusterId, input.Name ?? "", input.Namespace ?? "", ct),
+                MongoClusterResponse.From);
+        }).WithSummary("Adopt a MongoDB replica set already running on one of the tenant's Kubernetes clusters, so EntKube can track its databases.")
+            .WithDescription("Only EntKube's record is written; nothing on the cluster changes. An adopted cluster is `isExternal`: its databases are registered with `RegisterMongoDatabase`, and it is let go again with `UnregisterMongoCluster`.")
+            .RequireApiScope("ImportMongoCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/mongo-clusters/{mongoClusterId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.DeleteClusterAsync(principal.TenantId, mongoClusterId, ct));
+        }).WithSummary("Delete a MongoDB cluster EntKube created: its Kubernetes resources, every database in it, and their credentials in the vault.")
+            .WithDescription("THIS DESTROYS THE DATA, and cannot be undone. Refused (409) for an adopted cluster, which is unregistered instead, and when EntKube has no way into the Kubernetes cluster, rather than forget a cluster that would keep running.")
+            .RequireApiScope("DeleteMongoCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/unregister",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.UnregisterClusterAsync(tenantId, mongoClusterId, ct));
+        }).WithSummary("Let go of an adopted MongoDB cluster: EntKube forgets it and its databases' credentials, and the cluster runs on untouched.")
+            .WithDescription("Only for a cluster that `isExternal`; one EntKube created is deleted instead (409).")
+            .ForAgents(AgentExposure.Destructive, "unregistering deletes the databases' credentials from the vault, and nothing puts them back")
+            .RequireApiScope("UnregisterMongoCluster", ApiScopes.DatabasesManage, StatusCodes.Status409Conflict);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/restart",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.RestartClusterAsync(principal.TenantId, mongoClusterId, ct));
+        }).WithSummary("Restart a MongoDB cluster's members one at a time, so the replica set stays available.")
+            .RequireApiScope("RestartMongoCluster", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/resize",
+            async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, MongoResizeInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.ResizeClusterAsync(principal.TenantId, mongoClusterId,
+                    new EntKube.Contracts.DataServices.MongoResize(
+                        input.StorageSize, input.CpuRequest, input.CpuLimit, input.MemoryRequest, input.MemoryLimit), ct),
+                MongoClusterResponse.From);
+        }).WithSummary("Resize a MongoDB cluster: grow its storage, and change its members' CPU and memory requests and limits.")
+            .WithDescription("What is not sent stays as it is; an empty value removes that request or limit. New CPU or memory rolls the members one at a time. Storage only grows, and needs a storage class that allows expansion; a shrink or a class that will not grow is refused (422) before anything changes. Refused (409) for an adopted cluster, whose spec is not EntKube's to rewrite.")
+            .RequireApiScope("ResizeMongoCluster", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/databases",
+            async Task<Results<Ok<MongoDatabaseResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, MongoDatabaseInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.CreateDatabaseAsync(principal.TenantId, mongoClusterId, input.Name ?? "", ct),
+                MongoDatabaseResponse.From);
+        }).WithSummary("Create a database in a MongoDB cluster EntKube created, owned by a new user whose password goes into the vault.")
+            .WithDescription("`name` is lower-case letters, digits and '-', starting with a letter, at most 63 characters, so its credentials can be a Kubernetes Secret. The owner is `<name>_owner`; `SyncMongoDatabaseCredentials` writes the Secret named in `credentialsSecretName`. A refusal from MongoDB comes back (422) in its own words, and leaves nothing behind. Refused (409) on an adopted cluster: `RegisterMongoDatabase` records one there.")
+            .RequireApiScope("CreateMongoDatabase", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/databases/register",
+            async Task<Results<Ok<MongoDatabaseResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, MongoDatabaseRegisterInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.RegisterDatabaseAsync(tenantId, mongoClusterId, input.Name ?? "", input.Owner, ct),
+                MongoDatabaseResponse.From);
+        }).WithSummary("Record a database that already exists on an adopted MongoDB cluster, under its own names.")
+            .WithDescription("Nothing runs on the server. The names are kept as they are, but may not hold a quote, a backslash or a control character; without `owner` the database's name is taken as its owner. Refused (409) on a cluster EntKube created: `CreateMongoDatabase` makes one there.")
+            .RequireApiScope("RegisterMongoDatabase", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/mongo-clusters/{mongoClusterId:guid}/databases/{databaseId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.DeleteDatabaseAsync(principal.TenantId, mongoClusterId, databaseId, ct));
+        }).WithSummary("Delete a database from a MongoDB cluster EntKube created: drop its owner on the server, and remove its credentials from the vault.")
+            .WithDescription("The owner can no longer log in. The data itself stays on the server until it is dropped there. When MongoDB keeps the owner, the database is kept too and the refusal comes back (422) in MongoDB's words. Refused (409) on an adopted cluster: `UnregisterMongoDatabase` lets go of one there.")
+            .ForAgents(AgentExposure.Destructive, "the application using this database can no longer log in, and the owner is not put back")
+            .RequireApiScope("DeleteMongoDatabase", ApiScopes.DatabasesManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/databases/{databaseId:guid}/unregister",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.UnregisterDatabaseAsync(tenantId, mongoClusterId, databaseId, ct));
+        }).WithSummary("Let go of a database on an adopted MongoDB cluster: EntKube forgets it and its credentials, and it stays on the server.")
+            .WithDescription("Only on a cluster that `isExternal`; on one EntKube created a database is deleted instead (409).")
+            .ForAgents(AgentExposure.Destructive, "unregistering deletes the database's credentials from the vault, and nothing puts them back")
+            .RequireApiScope("UnregisterMongoDatabase", ApiScopes.DatabasesManage, StatusCodes.Status409Conflict);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/databases/{databaseId:guid}/sync-credentials",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.SyncCredentialsAsync(principal.TenantId, mongoClusterId, databaseId, ct));
+        }).WithSummary("Write a MongoDB database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.")
+            .RequireApiScope("SyncMongoDatabaseCredentials", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/deployments/{deploymentId:guid}/mongo-bindings",
+            async Task<Results<Ok<MongoBindingListResponse>, NotFound>> (
+            Guid deploymentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await mongo.ListBindingsAsync(tenantId, deploymentId, ct) is { } bindings
+                ? TypedResults.Ok(new MongoBindingListResponse([.. bindings.Select(MongoBindingResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List the MongoDB databases a deployment is bound to, and the Secret in its namespace each one's credentials are delivered in.")
+            .RequireApiScope("ListMongoBindings", ApiScopes.DatabasesRead);
+
+        api.MapPost("/deployments/{deploymentId:guid}/mongo-bindings",
+            async Task<Results<Ok<MongoBindingAddedResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, MongoBindingInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.AddBindingAsync(
+                principal.TenantId, deploymentId, input.DatabaseId, input.SecretName ?? "", ct),
+                MongoBindingAddedResponse.From);
+        }).WithSummary("Bind a MongoDB database to a deployment: its credentials are written into a Secret in the deployment's namespace, and kept there on every sync.")
+            .WithDescription("`secretName` is the Secret the app reads; one database per Secret. The binding is kept when the first delivery fails, and `delivered` says so.")
+            .RequireApiScope("AddMongoBinding", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/deployments/{deploymentId:guid}/mongo-bindings/{bindingId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.RemoveBindingAsync(tenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Unbind a MongoDB database from a deployment. The database stays; the Secret already in the namespace is left as it is.")
+            .RequireApiScope("RemoveMongoBinding", ApiScopes.DatabasesWrite);
+
         // ── Autoscalers ──
         //
         // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
@@ -3074,6 +3319,58 @@ public static class PublicApiEndpoints
         {
             EntKube.Contracts.DataServices.PostgresOutcome.Refused => StatusCodes.Status409Conflict,
             EntKube.Contracts.DataServices.PostgresOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
+
+    /// <summary>What the form asks for a new MongoDB cluster; what is left out takes the form's default.</summary>
+    public sealed record MongoClusterInput(
+        Guid KubernetesClusterId, string? Name, string? Namespace, int? Members, string? MongoVersion,
+        string? StorageSize, Guid? StorageLinkId, string? BackupSchedule, int? RetentionDays, int? MaxBackups);
+
+    /// <summary>Where a MongoDB replica set to adopt runs.</summary>
+    public sealed record MongoClusterImportInput(Guid KubernetesClusterId, string? Name, string? Namespace);
+
+    /// <summary>A new size; what is left out stays, and an empty value removes that request or limit.</summary>
+    public sealed record MongoResizeInput(
+        string? StorageSize, string? CpuRequest, string? CpuLimit, string? MemoryRequest, string? MemoryLimit);
+
+    /// <summary>A new database's name.</summary>
+    public sealed record MongoDatabaseInput(string? Name);
+
+    /// <summary>A database that already exists on an adopted cluster, and the user that owns it.</summary>
+    public sealed record MongoDatabaseRegisterInput(string? Name, string? Owner);
+
+    /// <summary>The database to bind, and the Secret in the deployment's namespace to deliver it in.</summary>
+    public sealed record MongoBindingInput(Guid DatabaseId, string? SecretName);
+
+    /// <summary>
+    /// A request about a MongoDB cluster as an answer: not the tenant's is 404, a request the page
+    /// would not send is 400, a clash with what is there is 409, and what the cluster or the service
+    /// refused after every check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> MongoAnswer(
+        EntKube.Contracts.DataServices.MongoChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.DataServices.MongoOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.DataServices.MongoOutcome.NotFound => TypedResults.NotFound(),
+        _ => MongoRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="MongoAnswer(EntKube.Contracts.DataServices.MongoChange)"/>, with what was made or changed.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> MongoAnswer<T, TResponse>(
+        EntKube.Contracts.DataServices.MongoChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.DataServices.MongoOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.DataServices.MongoOutcome.NotFound => TypedResults.NotFound(),
+            _ => MongoRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult MongoRefusal(EntKube.Contracts.DataServices.MongoOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.DataServices.MongoOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.DataServices.MongoOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
             _ => StatusCodes.Status400BadRequest,
         });
 

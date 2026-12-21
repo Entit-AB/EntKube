@@ -190,9 +190,10 @@ public static class ApiScopes
     public const string KyvernoManage = "kyverno:manage";
 
     /// <summary>
-    /// The tenant's Postgres clusters (CloudNativePG), their databases and live state, and which
-    /// deployments each database is bound to, and each cluster's backups. Names and Secret names
-    /// only: never a password.
+    /// The tenant's Postgres clusters (CloudNativePG) and MongoDB clusters (the MongoDB Community
+    /// Operator), their databases and live state, and which deployments each database is bound to,
+    /// and each Postgres cluster's backups. Names and Secret names only: never a password, nor an
+    /// adopted MongoDB cluster's connection string.
     /// </summary>
     public const string DatabasesRead = "databases:read";
 
@@ -200,7 +201,9 @@ public static class ApiScopes
     /// The everyday work on a Postgres cluster, as the Databases tab's Edit: grow its storage,
     /// restart or re-apply it, add and import databases, rotate their passwords and deliver their
     /// credentials, bind them to a deployment, back it up now, set its backup schedule and limits,
-    /// and roll it to a new minor version.
+    /// and roll it to a new minor version. On a MongoDB cluster: restart and resize it, create
+    /// databases and record the ones already on an adopted cluster, deliver their credentials and
+    /// bind them to a deployment.
     /// </summary>
     public const string DatabasesWrite = "databases:write";
 
@@ -208,7 +211,8 @@ public static class ApiScopes
     /// Create, import, restore, delete and unregister Postgres clusters, upgrade one to a later major
     /// version, return one to an earlier moment, delete a database, and clean up old backups — what
     /// the tab keeps at Databases: Manage, because each either starts something that costs, takes a
-    /// cluster offline, or ends data.
+    /// cluster offline, or ends data. The same for MongoDB clusters: create, adopt, delete and
+    /// unregister one, and delete or unregister a database.
     /// </summary>
     public const string DatabasesManage = "databases:manage";
 
@@ -491,6 +495,10 @@ public static class ApiScopes
             new("which Postgres databases a deployment is bound to, and the Secret each is delivered in",
                 ["GET /deployments/{}/postgres-bindings"]),
             new("a Postgres cluster's backups, as the cluster holds them", ["GET /postgres-clusters/{}/backups"]),
+            new("MongoDB clusters, their databases and owners, and their live phase and member pods",
+                ["GET /mongo-clusters", "GET /mongo-clusters/{}"]),
+            new("which MongoDB databases a deployment is bound to, and the Secret each is delivered in",
+                ["GET /deployments/{}/mongo-bindings"]),
         ]),
 
         // ⚠️ Rotating and syncing write database credentials into live Secrets, and binding sends
@@ -514,6 +522,14 @@ public static class ApiScopes
                 ["POST /postgres-clusters/{}/backups", "PUT /postgres-clusters/{}/backup-settings"]),
             new("a rolling upgrade of a Postgres cluster within its major version",
                 ["POST /postgres-clusters/{}/upgrade"]),
+            new("a MongoDB cluster restarted member by member, and its storage, CPU and memory resized",
+                ["POST /mongo-clusters/{}/restart", "POST /mongo-clusters/{}/resize"]),
+            new("new databases in a MongoDB cluster, and existing ones on an adopted cluster recorded",
+                ["POST /mongo-clusters/{}/databases", "POST /mongo-clusters/{}/databases/register"]),
+            new("a MongoDB database's credentials delivered into its cluster and every bound deployment",
+                ["POST /mongo-clusters/{}/databases/{}/sync-credentials"]),
+            new("a deployment's bindings to MongoDB databases, which put the credentials in its namespace",
+                ["POST /deployments/{}/mongo-bindings", "DELETE /deployments/{}/mongo-bindings/{}"]),
         ]),
 
         [DatabasesManage] = new("Create, import, restore, upgrade a major version, delete and unregister", [
@@ -532,6 +548,13 @@ public static class ApiScopes
                 ["POST /postgres-clusters/{}/major-upgrade"]),
             new("a running Postgres cluster deleted and recovered to an earlier moment, losing everything written since",
                 ["POST /postgres-clusters/{}/restore-in-place"]),
+            new("MongoDB clusters, deleting one with all its databases and data",
+                [
+                    "POST /mongo-clusters", "POST /mongo-clusters/import",
+                    "DELETE /mongo-clusters/{}", "POST /mongo-clusters/{}/unregister",
+                ]),
+            new("a MongoDB database, dropping its owner on the server, or one on an adopted cluster let go",
+                ["DELETE /mongo-clusters/{}/databases/{}", "POST /mongo-clusters/{}/databases/{}/unregister"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

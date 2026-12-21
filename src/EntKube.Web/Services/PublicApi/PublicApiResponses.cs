@@ -2676,3 +2676,116 @@ public sealed record PostgresBindingAddedResponse(PostgresBindingResponse Bindin
     public static PostgresBindingAddedResponse From(EntKube.Contracts.DataServices.PostgresBindingAdded added) =>
         new(PostgresBindingResponse.From(added.Binding), added.Delivered, added.DeliveryError);
 }
+
+// ── MongoDB clusters (MongoDB Community Operator) ──
+
+/// <summary>
+/// A MongoDB cluster as EntKube records it. <c>isExternal</c> means adopted rather than created
+/// here: it is unregistered rather than deleted, and its databases are registered rather than
+/// created. <c>status</c> is Creating, Running, Upgrading, Restoring, Failed or Deleting. An adopted
+/// cluster's external URI is never returned: it can carry a password.
+/// </summary>
+public sealed record MongoClusterResponse(
+    Guid Id,
+    string Name,
+    string Namespace,
+    Guid KubernetesClusterId,
+    string KubernetesClusterName,
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string MongoVersion,
+    int Members,
+    string StorageSize,
+    string? CpuRequest,
+    string? CpuLimit,
+    string? MemoryRequest,
+    string? MemoryLimit,
+    Guid? StorageLinkId,
+    bool BackupConfigured,
+    string? BackupSchedule,
+    int RetentionDays,
+    int MaxBackups,
+    bool IsExternal,
+    string Status,
+    string? LastError,
+    int DatabaseCount,
+    DateTime CreatedAt)
+{
+    public static MongoClusterResponse From(EntKube.Contracts.DataServices.MongoClusterView c) =>
+        new(c.Id, c.Name, c.Namespace, c.KubernetesClusterId, c.KubernetesClusterName, c.EnvironmentId, c.EnvironmentName,
+            c.MongoVersion, c.Members, c.StorageSize, c.CpuRequest, c.CpuLimit, c.MemoryRequest, c.MemoryLimit,
+            c.StorageLinkId, c.BackupConfigured, c.BackupSchedule, c.RetentionDays, c.MaxBackups,
+            c.IsExternal, c.Status, c.LastError, c.DatabaseCount, c.CreatedAt);
+}
+
+/// <summary>The tenant's MongoDB clusters.</summary>
+public sealed record MongoClusterListResponse(IReadOnlyList<MongoClusterResponse> Clusters);
+
+/// <summary>
+/// A database in a MongoDB cluster. <c>credentialsSecretName</c> is the Secret in the cluster's
+/// namespace that carries HOST, PORT, DATABASE, USERNAME, PASSWORD and CONNECTION_STRING; none of
+/// them is ever returned. <c>status</c> is Creating, Ready or Failed.
+/// </summary>
+public sealed record MongoDatabaseResponse(
+    Guid Id, string Name, string Owner, string Status, string CredentialsSecretName, DateTime CreatedAt)
+{
+    public static MongoDatabaseResponse From(EntKube.Contracts.DataServices.MongoDatabaseView d) =>
+        new(d.Id, d.Name, d.Owner, d.Status, d.CredentialsSecretName, d.CreatedAt);
+}
+
+/// <summary>One member's pod.</summary>
+public sealed record MongoPodResponse(string Name, string Status, bool Ready, string? Node, DateTime? StartTime, int Restarts);
+
+/// <summary>What the replica set says about itself now, as the operator reports it.</summary>
+public sealed record MongoLiveStateResponse(
+    string Phase, string? Message, int ReadyMembers, string? Version, IReadOnlyList<MongoPodResponse> Pods);
+
+/// <summary>
+/// One MongoDB cluster with its databases and live state. <c>live</c> is null when the cluster could
+/// not be read, and <c>liveError</c> says why. <c>host</c> is the replica set's Service inside the
+/// Kubernetes cluster.
+/// </summary>
+public sealed record MongoClusterDetailResponse(
+    MongoClusterResponse Cluster,
+    string Host,
+    IReadOnlyList<MongoDatabaseResponse> Databases,
+    MongoLiveStateResponse? Live,
+    string? LiveError)
+{
+    public static MongoClusterDetailResponse From(EntKube.Contracts.DataServices.MongoClusterDetailView d) =>
+        new(MongoClusterResponse.From(d.Cluster), d.Host, [.. d.Databases.Select(MongoDatabaseResponse.From)],
+            d.Live is not { } live ? null : new MongoLiveStateResponse(
+                live.Phase, live.Message, live.ReadyMembers, live.Version,
+                [.. live.Pods.Select(p => new MongoPodResponse(p.Name, p.Status, p.Ready, p.Node, p.StartTime, p.Restarts))]),
+            d.LiveError);
+}
+
+/// <summary>A deployment's binding to a MongoDB database: the Secret in its namespace that carries the credentials.</summary>
+public sealed record MongoBindingResponse(
+    Guid Id,
+    Guid DatabaseId,
+    string DatabaseName,
+    Guid MongoClusterId,
+    string MongoClusterName,
+    string SecretName,
+    bool SyncEnabled,
+    DateTime? LastSyncedAt,
+    DateTime CreatedAt)
+{
+    public static MongoBindingResponse From(EntKube.Contracts.DataServices.MongoBindingView b) =>
+        new(b.Id, b.DatabaseId, b.DatabaseName, b.MongoClusterId, b.MongoClusterName, b.SecretName,
+            b.SyncEnabled, b.LastSyncedAt, b.CreatedAt);
+}
+
+/// <summary>A deployment's MongoDB bindings.</summary>
+public sealed record MongoBindingListResponse(IReadOnlyList<MongoBindingResponse> Bindings);
+
+/// <summary>
+/// A binding stored. <c>delivered</c> false means the credentials did not reach the deployment's
+/// namespace yet, and <c>deliveryError</c> says why; <c>SyncMongoDatabaseCredentials</c> delivers them.
+/// </summary>
+public sealed record MongoBindingAddedResponse(MongoBindingResponse Binding, bool Delivered, string? DeliveryError)
+{
+    public static MongoBindingAddedResponse From(EntKube.Contracts.DataServices.MongoBindingAdded added) =>
+        new(MongoBindingResponse.From(added.Binding), added.Delivered, added.DeliveryError);
+}
