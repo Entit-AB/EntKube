@@ -1,0 +1,258 @@
+using System.Diagnostics;
+using System.Text.Json;
+using EntKube.Web.Data;
+using EntKube.Web.Services;
+using EntKube.Web.Services.ClusterChanges;
+using EntKube.Web.Services.Clusters;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit.Abstractions;
+
+namespace EntKube.Web.Tests;
+
+/// <summary>
+/// MongoDB clusters as the Databases tab runs them, against a real cluster running the real MongoDB
+/// Community Operator: real kubectl, real replica sets, real mongosh, and nothing mocked below
+/// <see cref="MongoService"/>.
+///
+/// <para>A replica set has one primary, and it does not stay put: a restart, a node going away or
+/// an election moves it to another member. Every other test of these actions mocks the cluster, and
+/// a mock answers the same whichever member is primary, so only a real replica set can say whether
+/// what EntKube asks of it still works once the primary has moved.</para>
+///
+/// <para>These no-op unless <c>ENTKUBE_MONGO_TEST_KUBECONFIG</c> names a kubeconfig file. The
+/// cluster needs the MongoDB Community Operator (chart <c>mongodb/community-operator</c>) watching
+/// every namespace. The namespace each run makes is left behind for inspection; the kind cluster is
+/// disposable.</para>
+/// </summary>
+public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
+{
+    private static string? KubeconfigPath => System.Environment.GetEnvironmentVariable("ENTKUBE_MONGO_TEST_KUBECONFIG");
+
+    private readonly InterceptingTestDb testDb = new InterceptingTestDb(Convert.FromBase64String(TestServices.TestRootKeyBase64));
+
+    private IDisposable? unattended;
+
+    public void Dispose()
+    {
+        unattended?.Dispose();
+        testDb.Dispose();
+    }
+
+    /// <summary>Everything a test needs once the replica set stands and answers.</summary>
+    private sealed record Stage(
+        MongoService Sut, IClusterClient Cluster, Guid TenantId, MongoCluster Created, string Name, string Ns, string AdminPassword);
+
+    /// <summary>
+    /// The page's "Add database" on a replica set whose primary is no longer its first member. The
+    /// database's owner is a user, and users are written on the primary; wherever the primary is,
+    /// the owner must come out of it able to log in and write.
+    /// </summary>
+    [Fact]
+    public async Task A_database_is_created_whichever_member_is_primary()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpReplicaSetAsync("mongo-primary");
+        (MongoService sut, IClusterClient cluster, Guid tenantId, MongoCluster created, string name, string ns, string _) = stage;
+
+        // The primary moves, as it does after any restart or election: the first member steps down
+        // and another is elected. Without that the test proves nothing, so it is checked.
+        await StepDownFirstMemberAsync(stage);
+
+        string primary = await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(2));
+        output.WriteLine($"primary after the step-down: {primary}");
+        primary.Should().NotStartWith($"{name}-0.", "the first member stepped down; without that the test proves nothing");
+
+        // The database, exactly as the page creates it.
+        MongoDatabase database;
+
+        try
+        {
+            database = await sut.CreateDatabaseAsync(tenantId, created.Id, "shop");
+        }
+        catch (Exception ex)
+        {
+            output.WriteLine($"CreateDatabaseAsync threw: {ex.Message}");
+            throw;
+        }
+
+        database.Status.Should().Be(MongoDatabaseStatus.Ready);
+
+        // The owner, with the credentials EntKube delivers, logs in to the replica set and writes.
+        Dictionary<string, string> credentials = await sut.GetDatabaseCredentialsAsync(tenantId, database.Id);
+        string written = await MongoshAsync(stage, credentials["CONNECTION_STRING"],
+            "db.marker.insertOne({ _id: 1, note: 'first' }); print('ENTK_WROTE:' + db.marker.countDocuments());");
+        output.WriteLine($"the owner's write: {written.Trim()}");
+
+        written.Should().Contain("ENTK_WROTE:1", "the owner EntKube created must be able to write to its database");
+    }
+
+    // ── Standing up a replica set ──
+
+    /// <summary>
+    /// A tenant, a Kubernetes cluster with the operator installed and its kubeconfig in the vault,
+    /// and a three-member replica set created through the service the way the page does, running.
+    /// </summary>
+    private async Task<Stage> StandUpReplicaSetAsync(string prefix)
+    {
+        string kubeconfig = await File.ReadAllTextAsync(KubeconfigPath!);
+
+        string suffix = Guid.NewGuid().ToString("N")[..6];
+        string ns = $"{prefix}-{suffix}";
+        string name = $"orders{suffix}";
+
+        Guid tenantId = Guid.NewGuid(), envId = Guid.NewGuid(), clusterId = Guid.NewGuid();
+
+        using (ApplicationDbContext db = testDb.CreateContext())
+        {
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "live", Slug = $"live-{tenantId:N}" });
+            db.Set<Data.Environment>().Add(new Data.Environment { Id = envId, TenantId = tenantId, Name = "live" });
+            db.KubernetesClusters.Add(new KubernetesCluster
+            {
+                Id = clusterId, TenantId = tenantId, EnvironmentId = envId, Name = "live", ApiServerUrl = "https://live",
+            });
+            db.ClusterComponents.Add(new ClusterComponent
+            {
+                Id = Guid.NewGuid(), ClusterId = clusterId, Name = "mongodb-community-operator",
+                HelmChartName = "community-operator", HelmChartVersion = "0.13.0", ComponentType = "HelmChart",
+                Namespace = "mongodb-system", Status = Data.ComponentStatus.Installed,
+            });
+
+            await db.SaveChangesAsync();
+        }
+
+        VaultService vault = testDb.CreateVaultService();
+        await vault.InitializeVaultAsync(tenantId);
+        await testDb.SeedKubeconfigAsync(vault, tenantId, clusterId, kubeconfig);
+
+        ClusterChangeGate gate = new ClusterChangeGate(new ConfigurationBuilder().Build(), NullLogger<ClusterChangeGate>.Instance);
+        unattended = gate.DeclareUnattended("mongo-live-test");
+
+        KubernetesClientFactory k8s = new KubernetesClientFactory(
+            gate, new KubernetesProxyClientPool(NullLogger<KubernetesProxyClientPool>.Instance));
+        ClusterClientFactory clients = new ClusterClientFactory(testDb.Factory, k8s);
+        IClusterClient cluster = (await clients.ForAsync(tenantId, clusterId))!;
+
+        MongoService sut = new MongoService(
+            testDb.Factory, vault, clients,
+            new EntKube.Web.Modules.Api.CatalogApi(testDb.Factory),
+            new EntKube.Web.Modules.Api.DeliveryApi(testDb.Factory), gate);
+
+        output.WriteLine($"namespace {ns}, cluster {name}");
+
+        MongoCluster created = await sut.CreateClusterAsync(
+            tenantId, clusterId, name, ns, members: 3, storageSize: "1Gi",
+            storageLinkId: null, backupSchedule: null, mongoVersion: "8.0.12");
+
+        await WaitForRunningAsync(cluster, ns, name, TimeSpan.FromMinutes(15));
+
+        string adminPassword = (await vault.GetMongoClusterSecretValueAsync(tenantId, created.Id, "ADMIN_PASSWORD"))!;
+        Stage stage = new Stage(sut, cluster, tenantId, created, name, ns, adminPassword);
+
+        string primary = await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(5));
+        output.WriteLine($"replica set running, primary {primary}");
+
+        return stage;
+    }
+
+    /// <summary>Waits until the operator reports the replica set Running, or fails with what it reported last.</summary>
+    private async Task WaitForRunningAsync(IClusterClient cluster, string ns, string name, TimeSpan limit)
+    {
+        Stopwatch waited = Stopwatch.StartNew();
+        string phase = "";
+
+        while (waited.Elapsed < limit)
+        {
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(await cluster.GetJsonAsync(
+                    $"mongodbcommunity.mongodbcommunity.mongodb.com/{name}", ns));
+
+                phase = doc.RootElement.TryGetProperty("status", out JsonElement status)
+                    && status.TryGetProperty("phase", out JsonElement p) ? p.GetString() ?? "" : "";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                phase = ex.Message;
+            }
+
+            if (phase == "Running")
+            {
+                output.WriteLine($"Running after {waited.Elapsed.TotalSeconds:F0}s");
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(10));
+        }
+
+        throw new TimeoutException($"{name} was not Running within {limit.TotalMinutes:F0} minutes; last phase '{phase}'.");
+    }
+
+    // ── Moving the primary ──
+
+    /// <summary>Asks the first member to step down, if it is primary, so that another member is elected.</summary>
+    private async Task StepDownFirstMemberAsync(Stage stage)
+    {
+        try
+        {
+            string said = await AdminMongoshOnPodAsync(stage, $"{stage.Name}-0",
+                "if (db.hello().isWritablePrimary) { rs.stepDown(120, 10); } print('ENTK_DONE');");
+            output.WriteLine($"step-down: {said.Trim()}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A primary that steps down closes the connection it was asked on; that is success.
+            output.WriteLine($"step-down closed the connection, as it does: {ex.Message.Split('\n')[0]}");
+        }
+    }
+
+    /// <summary>The member that is primary, as the replica set reports it, once there is one.</summary>
+    private async Task<string> WaitForPrimaryAsync(Stage stage, TimeSpan limit)
+    {
+        Stopwatch waited = Stopwatch.StartNew();
+        string last = "";
+
+        while (waited.Elapsed < limit)
+        {
+            try
+            {
+                last = await AdminMongoshOnPodAsync(stage, $"{stage.Name}-0",
+                    "const p = rs.status().members.filter(m => m.stateStr === 'PRIMARY'); print('ENTK_PRIMARY:' + (p.length ? p[0].name : ''));");
+
+                int at = last.IndexOf("ENTK_PRIMARY:", StringComparison.Ordinal);
+                string primary = at < 0 ? "" : last[(at + "ENTK_PRIMARY:".Length)..].Split('\n')[0].Trim();
+
+                if (primary.Length > 0)
+                {
+                    return primary;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                last = ex.Message;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+
+        throw new TimeoutException($"No primary within {limit.TotalSeconds:F0}s; last answer: {last}");
+    }
+
+    // ── Talking to the replica set ──
+
+    /// <summary>A script run as the cluster's admin by mongosh in one member, connected to that member alone.</summary>
+    private Task<string> AdminMongoshOnPodAsync(Stage stage, string pod, string script) =>
+        stage.Cluster.RunCommandOnPodWithStdinAsync(pod, stage.Ns,
+            ["mongosh", "--quiet", "--username", "admin", "--password", stage.AdminPassword, "--authenticationDatabase", "admin"],
+            script, ChangeIntent.Change, container: "mongod");
+
+    /// <summary>A script run by mongosh in the first member, connected with the connection string given.</summary>
+    private Task<string> MongoshAsync(Stage stage, string connectionString, string script) =>
+        stage.Cluster.RunCommandOnPodWithStdinAsync($"{stage.Name}-0", stage.Ns,
+            ["mongosh", connectionString, "--quiet"], script, ChangeIntent.Change, container: "mongod");
+}

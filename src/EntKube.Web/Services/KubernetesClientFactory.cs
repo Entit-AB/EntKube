@@ -1841,8 +1841,11 @@ public class KubernetesClientFactory : IKubernetesClientFactory
         {
             await File.WriteAllTextAsync(kubeconfigPath, kubeconfig, ct);
 
-            // MongoDB Community Operator names StatefulSet pods {cluster}-0, {cluster}-1, ...
-            string primaryPod = $"{clusterName}-0";
+            // An admin script only works on the replica set's primary, and the primary moves on
+            // every election (a restart, an upgrade, a drained node). So before sending the
+            // script we ask which member is the primary now, and send it to that member's pod.
+
+            string primaryPod = await ResolveMongoPrimaryPodAsync(clusterName, ns, kubeconfigPath, ct);
 
             return await RunKubectlWithStdinAsync(
                 MongoshExecArgs(primaryPod, ns, kubeconfigPath, username, password), script, ct);
@@ -2132,6 +2135,65 @@ public class KubernetesClientFactory : IKubernetesClientFactory
         }
 
         return $"{clusterName}-1";
+    }
+
+    /// <summary>
+    /// Finds the pod of a MongoDB replica set's current primary. We ask pod 0, which is the one
+    /// we always sent scripts to, with <c>db.hello()</c>. Any member answers that without a
+    /// login, so no password is used here. If pod 0 can't be asked (it is down, say), we fall
+    /// back to pod 0 itself, which is what happened before. In that case the script fails as
+    /// before, and kubectl says why.
+    /// </summary>
+    private static async Task<string> ResolveMongoPrimaryPodAsync(
+        string clusterName, string ns, string kubeconfigPath, CancellationToken ct)
+    {
+        string podZero = $"{clusterName}-0";
+
+        try
+        {
+            string answer = await RunKubectlWithStdinAsync(
+                ["exec", podZero, "-n", ns, $"--kubeconfig={kubeconfigPath}", "--",
+                 "mongosh", "--quiet", "--eval", "db.hello().primary"],
+                string.Empty, ct);
+
+            return MongoPodForPrimary(clusterName, answer);
+        }
+        catch (InvalidOperationException)
+        {
+            return podZero;
+        }
+    }
+
+    /// <summary>
+    /// Turns the replica set's answer to "who is primary?" into a pod name.
+    ///
+    /// <para>The Community Operator names members after their pods:
+    /// <c>{set}-1.{set}-svc.{namespace}.svc.cluster.local:27017</c>. The pod is the host's first
+    /// label. mongosh may print a log line or a warning first, so the answer is the last line it
+    /// printed.</para>
+    ///
+    /// <para>The pod name goes onto kubectl's command line. So we only accept an answer that names
+    /// one of this set's own pods: the set's name as written, a dash, and a number. Anything else
+    /// (no primary during an election, another set's member, an empty answer) sends the script to
+    /// pod 0, as before.</para>
+    /// </summary>
+    public static string MongoPodForPrimary(string clusterName, string? answer)
+    {
+        string podZero = $"{clusterName}-0";
+
+        string lastLine = (answer ?? string.Empty)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault() ?? string.Empty;
+
+        string host = lastLine.Split(':')[0];
+        string pod = host.Split('.')[0];
+
+        string prefix = $"{clusterName}-";
+        bool isOneOfTheSetsPods = pod.StartsWith(prefix, StringComparison.Ordinal)
+            && pod.Length > prefix.Length
+            && pod[prefix.Length..].All(char.IsAsciiDigit);
+
+        return isOneOfTheSetsPods ? pod : podZero;
     }
 
     private static async Task<string> RunKubectlAsync(string arguments, CancellationToken ct)
