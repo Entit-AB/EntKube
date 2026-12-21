@@ -1232,7 +1232,14 @@ public class MongoService(
         string owner = $"{databaseName}_owner";
         string password = GeneratePassword();
 
-        // Create the database record.
+        // We make sure EntKube can reach the Kubernetes cluster before writing anything down.
+        // A cluster we cannot talk to stops here, with no record listing a database it never got.
+
+        Clusters.IClusterClient cluster = await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct);
+
+        // The record goes in as "Creating". A cluster's database names are unique, so it also
+        // holds the name while the owner is being made, and a second create under the same
+        // name is turned away instead of racing this one.
 
         MongoDatabase database = new()
         {
@@ -1251,7 +1258,10 @@ public class MongoService(
         string? adminPassword = await vaultService.GetMongoClusterSecretValueAsync(
             tenantId, mongo.Id, "ADMIN_PASSWORD", ct);
 
-        // Execute mongosh command on the primary to create the user with readWrite role.
+        // Now the cluster's admin creates the owner, with read and write rights on the new
+        // database. The script always ends normally and says in what it prints whether that
+        // worked. If it ended with an error code instead, kubectl would report only
+        // "kubectl failed" and MongoDB's reason would be lost.
 
         string script = $$"""
             try {
@@ -1261,20 +1271,39 @@ public class MongoService(
                 roles: [{ role: "readWrite", db: "{{databaseName}}" }]
               });
               print("ENTK_SUCCESS");
-              process.exit(0);
             } catch(e) {
               print("ENTK_ERROR: " + e);
-              process.exit(1);
             }
             """;
 
-        string createOutput = await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct)).ExecuteMongoWithOutputAsync(
-            mongo.Name, mongo.Namespace, script, ChangeIntent.Change,
-            username: "admin", password: adminPassword, ct);
+        string createOutput;
+
+        try
+        {
+            createOutput = await cluster.ExecuteMongoWithOutputAsync(
+                mongo.Name, mongo.Namespace, script, ChangeIntent.Change,
+                username: "admin", password: adminPassword, ct);
+        }
+        catch
+        {
+            // The command never got its answer back (kubectl could not reach the pod, say).
+            // The record comes out again, so the database is not listed and a retry under the
+            // same name goes through, and the person asking sees what went wrong.
+
+            await ForgetUnmadeDatabaseAsync(db, database);
+            throw;
+        }
 
         if (!createOutput.Contains("ENTK_SUCCESS"))
+        {
+            // MongoDB refused the owner ("not primary", for one). The record comes out here
+            // too, and the refusal goes back in MongoDB's own words.
+
+            await ForgetUnmadeDatabaseAsync(db, database);
+
             throw new InvalidOperationException(
-                $"Failed to create MongoDB user '{owner}': {createOutput.Trim()}");
+                $"MongoDB did not create the owner '{owner}': {RefusalIn(createOutput)}");
+        }
 
         // Mark as ready.
 
@@ -1300,6 +1329,41 @@ public class MongoService(
             k8sSecretName, mongo.Namespace, ct);
 
         return database;
+    }
+
+    /// <summary>
+    /// A database the cluster did not make is taken out of the records again, so it is not
+    /// listed and its name is free for the retry. The removal is not cancelled along with the
+    /// request that failed: a cancelled create must not leave its record behind either.
+    /// </summary>
+    private static async Task ForgetUnmadeDatabaseAsync(DataServicesDbContext db, MongoDatabase database)
+    {
+        db.MongoDatabases.Remove(database);
+        await db.SaveChangesAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// What MongoDB said when it refused, taken from what a script printed. mongosh prints its
+    /// prompt ("orders [direct: secondary] test>") before the script's own lines, so we keep only
+    /// what comes after the script's "ENTK_ERROR:" marker. When the script printed no marker at
+    /// all, we don't hand back the raw output, because it might echo the script and the
+    /// password in it. We just say that MongoDB confirmed nothing.
+    /// </summary>
+    private static string RefusalIn(string output)
+    {
+        const string marker = "ENTK_ERROR:";
+        int at = output.IndexOf(marker, StringComparison.Ordinal);
+
+        if (at < 0)
+        {
+            return "it confirmed nothing.";
+        }
+
+        string afterMarker = output[(at + marker.Length)..];
+        int lineEnd = afterMarker.IndexOf('\n');
+        string refusal = lineEnd < 0 ? afterMarker : afterMarker[..lineEnd];
+
+        return refusal.Trim();
     }
 
     /// <summary>
