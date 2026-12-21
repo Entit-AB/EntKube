@@ -2759,6 +2759,16 @@ public sealed record PostgresLiveStateResponse
     public object? Storage { get; init; }
 }
 
+/// <summary>The <c>PostgresMajorUpgradeInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresMajorUpgradeInput
+{
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+
+    [JsonPropertyName("withoutRecentBackup")]
+    public bool? WithoutRecentBackup { get; init; }
+}
+
 /// <summary>The <c>PostgresPodResponse</c> schema, as the document defines it.</summary>
 public sealed record PostgresPodResponse
 {
@@ -2792,6 +2802,16 @@ public sealed record PostgresReapplyResponse
 {
     [JsonPropertyName("output")]
     public string? Output { get; init; }
+}
+
+/// <summary>The <c>PostgresRestoreInPlaceInput</c> schema, as the document defines it.</summary>
+public sealed record PostgresRestoreInPlaceInput
+{
+    [JsonPropertyName("targetTime")]
+    public DateTime? TargetTime { get; init; }
+
+    [JsonPropertyName("backupId")]
+    public string? BackupId { get; init; }
 }
 
 /// <summary>The <c>PostgresRestoreInput</c> schema, as the document defines it.</summary>
@@ -4367,6 +4387,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<VirtualMachineListResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/major-upgrade</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> MajorUpgradePostgresClusterAsync(
+        Guid postgresClusterId, PostgresMajorUpgradeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/major-upgrade";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/merge</c></summary>
     public async Task<ApiResponse<TicketMergeResponse>> MergeTicketAsync(
         int number, TicketMergeInput body, CancellationToken ct = default)
@@ -4546,6 +4576,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid postgresClusterId, PostgresRestoreInput body, CancellationToken ct = default)
     {
         string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/restore";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/restore-in-place</c></summary>
+    public async Task<ApiResponse<PostgresClusterResponse>> RestorePostgresClusterInPlaceAsync(
+        Guid postgresClusterId, PostgresRestoreInPlaceInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/restore-in-place";
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<PostgresClusterResponse>.From(result);

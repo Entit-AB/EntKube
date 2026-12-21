@@ -399,9 +399,7 @@ public static class PublicApiEndpoints
             .WithDescription("Only for a cluster with backups configured: that is the manifest EntKube owns. The answer is what Kubernetes said.")
             .RequireApiScope("ReapplyPostgresCluster", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
 
-        // Backups, restore and upgrades. A major upgrade and a restore over the running cluster stay
-        // on the page: as written, both delete the running cluster before its replacement is known
-        // to hold the data.
+        // Backups, restore and upgrades.
 
         api.MapGet("/postgres-clusters/{postgresClusterId:guid}/backups",
             async Task<Results<Ok<PostgresBackupListResponse>, NotFound, ProblemHttpResult>> (
@@ -477,7 +475,7 @@ public static class PublicApiEndpoints
                     new EntKube.Contracts.DataServices.PostgresRestore(input.Name, input.TargetTime, input.BackupId), ct),
                 PostgresClusterResponse.From);
         }).WithSummary("Restore a Postgres cluster's backups into a new cluster beside it, under a new name; the source runs on untouched.")
-            .WithDescription("With neither `targetTime` nor `backupId` it recovers to the latest point the archive holds; with `targetTime`, to that moment; with `backupId` (from `ListPostgresBackups`), from that completed backup. The answer is the new cluster, `Restoring` until it is up. Restoring over the running cluster is not offered here.")
+            .WithDescription("With neither `targetTime` nor `backupId` it recovers to the latest point the archive holds; with `targetTime`, to that moment; with `backupId` (from `ListPostgresBackups`), from that completed backup. The answer is the new cluster, `Restoring` until it is up. `RestorePostgresClusterInPlace` returns the running cluster itself to an earlier moment instead.")
             .RequireApiScope("RestorePostgresCluster", ApiScopes.DatabasesManage,
                 StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
@@ -493,8 +491,50 @@ public static class PublicApiEndpoints
             return PostgresAnswer(await postgres.UpgradeAsync(principal.TenantId, postgresClusterId, input.Version ?? "", ct),
                 PostgresClusterResponse.From);
         }).WithSummary("Upgrade a Postgres cluster within its major version, such as 18 to 18.1: CloudNativePG replaces the replicas, switches over, then replaces the old primary.")
-            .WithDescription("A different major version is refused (409): major upgrades are not offered through the API. So is an adopted cluster, whose spec is not EntKube's to rewrite.")
+            .WithDescription("A different major version is refused (409): `MajorUpgradePostgresCluster` does that. So is an adopted cluster, whose spec is not EntKube's to rewrite.")
             .RequireApiScope("UpgradePostgresCluster", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        // A major upgrade and a restore in place take the running cluster offline, and each runs to
+        // its end once it has started changing the cluster, whether or not the caller is still
+        // waiting. So the answer can be late, and a caller that gave up reads the cluster's status.
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/major-upgrade",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresMajorUpgradeInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.MajorUpgradeAsync(principal.TenantId, postgresClusterId,
+                    input.Version ?? "", input.WithoutRecentBackup ?? false, ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Upgrade a Postgres cluster to a later major version, such as 17 to 18, in place: CloudNativePG takes it offline and runs pg_upgrade on its own volumes.")
+            .WithDescription("Needs a completed backup from the last 24 hours to go back to, unless `withoutRecentBackup` is true; without backup storage it is refused (409), and when the cluster has no recent backup or its backups cannot be read the answer is 422 with the reason. Backups then go to a new folder in the bucket. The answer is the cluster, `Upgrading` until the operator reports it healthy. Refused (409) for an adopted cluster and for a version that is not a later major. Needs CloudNativePG 1.26 or later.")
+            .ForAgents(AgentExposure.Destructive,
+                "it takes the cluster offline while pg_upgrade runs, and afterwards the old version is reached again only from a backup")
+            .RequireApiScope("MajorUpgradePostgresCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/postgres-clusters/{postgresClusterId:guid}/restore-in-place",
+            async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid postgresClusterId, PostgresRestoreInPlaceInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IPostgresOperations postgres,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return PostgresAnswer(await postgres.RestoreInPlaceAsync(principal.TenantId, postgresClusterId,
+                    new EntKube.Contracts.DataServices.PostgresRestoreInPlace(input.TargetTime, input.BackupId), ct),
+                PostgresClusterResponse.From);
+        }).WithSummary("Return a running Postgres cluster to an earlier moment under its own name, so applications keep their connection strings: it is deleted and recovered from its backups.")
+            .WithDescription("Name exactly one of `targetTime`, a moment that has passed, or `backupId` (from `ListPostgresBackups`), to return to the moment that backup finished. Everything written after that moment is gone. Nothing is deleted unless a completed backup finished before the moment: refused (409) without backup storage or for an adopted cluster, and 422 with the reason when the cluster has no such backup, cannot be asked, or cannot commit and archive its latest changes, which the recovery needs to find the moment (a restore into a new cluster needs nothing from the running one). The cluster is offline until the recovery is up; the answer comes once the old volumes are gone and the recovery is written, which can take minutes, and is the cluster, `Restoring` until it is up. A failure after the delete leaves it `Failed`, its backups untouched: restoring again carries on.")
+            .ForAgents(AgentExposure.Destructive,
+                "it deletes the running cluster, and everything written after the moment it returns to is gone")
+            .RequireApiScope("RestorePostgresClusterInPlace", ApiScopes.DatabasesManage,
                 StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/postgres-clusters/{postgresClusterId:guid}/databases",
@@ -2996,6 +3036,15 @@ public static class PublicApiEndpoints
 
     /// <summary>The PostgreSQL version to roll to, within the cluster's major version.</summary>
     public sealed record PostgresUpgradeInput(string? Version);
+
+    /// <summary>
+    /// The later major version to upgrade to, and whether to go ahead without a completed backup from
+    /// the last 24 hours to go back to.
+    /// </summary>
+    public sealed record PostgresMajorUpgradeInput(string? Version, bool? WithoutRecentBackup);
+
+    /// <summary>The moment to return the cluster to: a time that has passed, or a backup to return to when it finished.</summary>
+    public sealed record PostgresRestoreInPlaceInput(DateTimeOffset? TargetTime, string? BackupId);
 
     /// <summary>
     /// A request about a Postgres cluster as an answer: not the tenant's is 404, a request the page

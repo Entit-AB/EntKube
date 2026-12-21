@@ -132,6 +132,20 @@ public class AgentExposureDocumentTests(GeneratedOpenApiDocumentFixture fixture)
         Find("CleanUpPostgresBackups").Note.Should().Contain("restore");
     }
 
+    /// <summary>
+    /// A major upgrade takes the cluster offline while pg_upgrade runs, and once it has run the old
+    /// version is reached again only through a backup. A restore in place deletes the running
+    /// cluster, and everything written after the moment it returns to is gone.
+    /// </summary>
+    [Fact]
+    public void A_postgres_major_upgrade_and_a_restore_in_place_are_destructive()
+    {
+        Find("MajorUpgradePostgresCluster").Tier.Should().Be("destructive");
+        Find("MajorUpgradePostgresCluster").Note.Should().Contain("offline").And.Contain("backup");
+        Find("RestorePostgresClusterInPlace").Tier.Should().Be("destructive");
+        Find("RestorePostgresClusterInPlace").Note.Should().Contain("after");
+    }
+
     [Fact]
     public void Tickets_and_scim_are_kept_from_agents()
     {

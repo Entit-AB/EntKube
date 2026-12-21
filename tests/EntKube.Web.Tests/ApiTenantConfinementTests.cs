@@ -200,6 +200,8 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/backups/cleanup"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/restore"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/upgrade"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/major-upgrade"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/restore-in-place"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/import"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
             ["DELETE /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}"] = (TenantReach.ConfinedToTheTokenTenant, PostgresReach),
@@ -487,8 +489,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>108 → 125 with the seventeen Postgres cluster routes, one read each.</para>
     ///
     /// <para>125 → 131 with the six Postgres backup, restore and upgrade routes, one read each.</para>
+    ///
+    /// <para>131 → 133 with the Postgres major upgrade and restore in place, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 131;
+    private const int ApiV1PrincipalReads = 133;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -559,7 +563,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(129, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(131, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

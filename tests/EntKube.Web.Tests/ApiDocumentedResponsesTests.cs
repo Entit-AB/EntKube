@@ -383,6 +383,8 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/backups/cleanup"] = ["409", "422"],
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/restore"] = ["400", "409", "422"],
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/upgrade"] = ["400", "409", "422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/major-upgrade"] = ["400", "409", "422"],
+            ["POST /api/v1/postgres-clusters/{postgresClusterId}/restore-in-place"] = ["400", "409", "422"],
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases"] = ["400", "409", "422"],
             ["DELETE /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}"] = ["422"],
             ["POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password"] = ["422"],

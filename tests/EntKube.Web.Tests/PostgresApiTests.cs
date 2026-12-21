@@ -652,10 +652,6 @@ public sealed class PostgresApiTests : IDisposable
     }
 
     // ── Backups, restore and upgrades ──
-    //
-    // Major upgrades and restoring over a running cluster are not offered here: as written, both
-    // delete the running cluster before its replacement is known to hold the data. They stay on
-    // the page until that is fixed.
 
     private (string? Schedule, int RetentionDays, int MaxBackups, string Version) StoredSettings(Guid id)
     {
@@ -830,8 +826,8 @@ public sealed class PostgresApiTests : IDisposable
 
     /// <summary>
     /// A rolling upgrade within the cluster's major version: CloudNativePG replaces the replicas,
-    /// switches over, and replaces the old primary. Crossing a major version is not offered here,
-    /// and an adopted cluster's spec is not EntKube's to rewrite.
+    /// switches over, and replaces the old primary. Crossing a major version is the major upgrade's
+    /// work, and an adopted cluster's spec is not EntKube's to rewrite.
     /// </summary>
     [Fact]
     public async Task UpgradePostgresCluster_RollsWithinItsMajorVersionOnly()
@@ -852,12 +848,166 @@ public sealed class PostgresApiTests : IDisposable
         minorRaw.Should().Contain("kubeconfig");
         StoredSettings(ordersId).Version.Should().Be("18", "an upgrade that could not be applied is not recorded as done");
         major.Should().Be(HttpStatusCode.Conflict, majorRaw);
-        majorRaw.Should().Contain("major");
+        majorRaw.Should().Contain("MajorUpgradePostgresCluster");
         unknown.Should().Be(HttpStatusCode.BadRequest);
         malformed.Should().Be(HttpStatusCode.BadRequest);
         adopted.Should().Be(HttpStatusCode.Conflict, adoptedRaw);
         adoptedRaw.Should().Contain("adopted");
         theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // ── Major upgrades and restoring in place ──
+    //
+    // Both take the running cluster offline, and both are databases:manage, as on the page. A major
+    // upgrade runs pg_upgrade on the cluster's own volumes; a restore in place deletes the cluster
+    // and recovers it, under its own name, to an earlier moment.
+
+    /// <summary>The cluster as the test needs it: on <paramref name="version"/>, with or without its bucket.</summary>
+    private void Make(Guid id, string version, bool withBackupStorage = true)
+    {
+        using ApplicationDbContext db = Db();
+        CnpgCluster c = db.CnpgClusters.Single(c => c.Id == id);
+        c.PostgresVersion = version;
+        c.StorageLinkId = withBackupStorage ? c.StorageLinkId : null;
+        db.SaveChanges();
+    }
+
+    private (string Version, CnpgClusterStatus Status, string? Archive) Stored(Guid id)
+    {
+        using ApplicationDbContext db = Db();
+        CnpgCluster c = db.CnpgClusters.AsNoTracking().Single(c => c.Id == id);
+        return (c.PostgresVersion, c.Status, c.ArchiveServerName);
+    }
+
+    /// <summary>
+    /// A major upgrade goes forward, to a major EntKube runs. Within the same major it is the rolling
+    /// upgrade's work, and an adopted cluster's spec is not EntKube's to rewrite.
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradePostgresCluster_GoesForwardOnly_AndNotOnAnAdoptedCluster()
+    {
+        Make(ordersId, "17");
+        string body(string version) => $$"""{"version":"{{version}}"}""";
+        string url = $"/api/v1/postgres-clusters/{ordersId}/major-upgrade";
+
+        (HttpStatusCode same, _, string sameRaw) = await CallAsync("POST", url, ApiScopes.DatabasesManage, body("17.4"));
+        (HttpStatusCode backwards, _, string backwardsRaw) = await CallAsync("POST", url, ApiScopes.DatabasesManage, body("16"));
+        (HttpStatusCode unknown, _, _) = await CallAsync("POST", url, ApiScopes.DatabasesManage, body("19"));
+        (HttpStatusCode malformed, _, _) = await CallAsync("POST", url, ApiScopes.DatabasesManage, body("18\\n  x: y"));
+        (HttpStatusCode adopted, _, string adoptedRaw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{legacyId}/major-upgrade", ApiScopes.DatabasesManage, body("17"));
+        (HttpStatusCode theirs, _, _) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{strangerPgId}/major-upgrade", ApiScopes.DatabasesManage, body("18"));
+
+        same.Should().Be(HttpStatusCode.Conflict, sameRaw);
+        sameRaw.Should().Contain("UpgradePostgresCluster");
+        backwards.Should().Be(HttpStatusCode.Conflict, backwardsRaw);
+        unknown.Should().Be(HttpStatusCode.BadRequest);
+        malformed.Should().Be(HttpStatusCode.BadRequest);
+        adopted.Should().Be(HttpStatusCode.Conflict, adoptedRaw);
+        adoptedRaw.Should().Contain("adopted");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+        Stored(ordersId).Should().Be(("17", CnpgClusterStatus.Running, (string?)null));
+    }
+
+    /// <summary>
+    /// The way back from a major upgrade is a completed backup from the last 24 hours. A cluster
+    /// without backup storage has none, so the upgrade is refused before anything is written, unless
+    /// the caller says outright that it may go ahead without one, and then it reaches the service.
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradePostgresCluster_WithoutBackupStorage_IsRefusedUnlessToldToGoAhead()
+    {
+        Make(ordersId, "17", withBackupStorage: false);
+        string url = $"/api/v1/postgres-clusters/{ordersId}/major-upgrade";
+
+        (HttpStatusCode refused, _, string refusal) =
+            await CallAsync("POST", url, ApiScopes.DatabasesManage, """{"version":"18"}""");
+        (HttpStatusCode toldTo, _, string raw) =
+            await CallAsync("POST", url, ApiScopes.DatabasesManage, """{"version":"18","withoutRecentBackup":true}""");
+
+        refused.Should().Be(HttpStatusCode.Conflict, refusal);
+        refusal.Should().Contain("no backup storage").And.Contain("withoutRecentBackup");
+        toldTo.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        Stored(ordersId).Should().Be(("17", CnpgClusterStatus.Running, (string?)null),
+            "an upgrade that never reached the cluster is not recorded");
+    }
+
+    /// <summary>
+    /// With backup storage, whether there is a recent backup is the cluster's to say. When it cannot
+    /// be asked, that is the answer, and nothing changes.
+    /// </summary>
+    [Fact]
+    public async Task MajorUpgradePostgresCluster_WhenTheBackupsCannotBeRead_SaysSoAndChangesNothing()
+    {
+        Make(ordersId, "17");
+
+        (HttpStatusCode status, _, string raw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/major-upgrade", ApiScopes.DatabasesManage, """{"version":"18"}""");
+
+        status.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        Stored(ordersId).Should().Be(("17", CnpgClusterStatus.Running, (string?)null));
+    }
+
+    /// <summary>
+    /// A restore in place returns the cluster to one moment: a time that has passed, or the moment a
+    /// named backup finished. Never both, never neither, and a backup named the way Barman names them.
+    /// </summary>
+    [Theory]
+    [InlineData("""{}""")]
+    [InlineData("""{"targetTime":"2999-01-01T00:00:00Z"}""")]
+    [InlineData("""{"targetTime":"2026-12-01T00:00:00Z","backupId":"20261201T020000"}""")]
+    [InlineData("""{"backupId":"20261201T020000\"\n  x: y"}""")]
+    public async Task RestorePostgresClusterInPlace_RefusesAMomentItCannotReturnTo(string json)
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/restore-in-place", ApiScopes.DatabasesManage, json);
+
+        status.Should().Be(HttpStatusCode.BadRequest, raw);
+        Stored(ordersId).Status.Should().Be(CnpgClusterStatus.Running);
+    }
+
+    /// <summary>
+    /// A restore in place deletes the cluster first. An adopted cluster is not EntKube's to delete,
+    /// and one without backup storage has nothing to recover from.
+    /// </summary>
+    [Fact]
+    public async Task RestorePostgresClusterInPlace_LeavesAnAdoptedClusterAlone_AndNeedsBackups()
+    {
+        string json = """{"targetTime":"2026-12-01T00:00:00Z"}""";
+
+        (HttpStatusCode adopted, _, string adoptedRaw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{legacyId}/restore-in-place", ApiScopes.DatabasesManage, json);
+        Make(ordersId, "18", withBackupStorage: false);
+        (HttpStatusCode noStorage, _, string refusal) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/restore-in-place", ApiScopes.DatabasesManage, json);
+        (HttpStatusCode theirs, _, _) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{strangerPgId}/restore-in-place", ApiScopes.DatabasesManage, json);
+
+        adopted.Should().Be(HttpStatusCode.Conflict, adoptedRaw);
+        adoptedRaw.Should().Contain("adopted");
+        noStorage.Should().Be(HttpStatusCode.Conflict, refusal);
+        refusal.Should().Contain("storage");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// Whether there is a backup to recover from is the cluster's to say, and it is asked before
+    /// anything is deleted. When it cannot be asked, that is the answer, and the cluster is as it was.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"targetTime":"2026-12-01T00:00:00Z"}""")]
+    [InlineData("""{"backupId":"20261201T020000"}""")]
+    public async Task RestorePostgresClusterInPlace_ReachesTheService_AndChangesNothingWhenItCannot(string json)
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("POST",
+            $"/api/v1/postgres-clusters/{ordersId}/restore-in-place", ApiScopes.DatabasesManage, json);
+
+        status.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("kubeconfig");
+        Stored(ordersId).Should().Be(("18", CnpgClusterStatus.Running, (string?)null));
     }
 
     // ── Who may hand out each scope ──

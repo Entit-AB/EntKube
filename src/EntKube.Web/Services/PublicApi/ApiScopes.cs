@@ -205,9 +205,10 @@ public static class ApiScopes
     public const string DatabasesWrite = "databases:write";
 
     /// <summary>
-    /// Create, import, restore, delete and unregister Postgres clusters, delete a database, and
-    /// clean up old backups — what the tab keeps at Databases: Manage, because each either starts
-    /// something that costs or ends data.
+    /// Create, import, restore, delete and unregister Postgres clusters, upgrade one to a later major
+    /// version, return one to an earlier moment, delete a database, and clean up old backups — what
+    /// the tab keeps at Databases: Manage, because each either starts something that costs, takes a
+    /// cluster offline, or ends data.
     /// </summary>
     public const string DatabasesManage = "databases:manage";
 
@@ -515,7 +516,7 @@ public static class ApiScopes
                 ["POST /postgres-clusters/{}/upgrade"]),
         ]),
 
-        [DatabasesManage] = new("Create, import, restore, delete and unregister", [
+        [DatabasesManage] = new("Create, import, restore, upgrade a major version, delete and unregister", [
             new("Postgres clusters, deleting one with all its databases and data",
                 [
                     "POST /postgres-clusters", "POST /postgres-clusters/import",
@@ -527,6 +528,10 @@ public static class ApiScopes
                 ["POST /postgres-clusters/{}/backups/cleanup"]),
             new("a new Postgres cluster restored from another's backups",
                 ["POST /postgres-clusters/{}/restore"]),
+            new("a Postgres cluster upgraded to a later major version, offline while pg_upgrade runs",
+                ["POST /postgres-clusters/{}/major-upgrade"]),
+            new("a running Postgres cluster deleted and recovered to an earlier moment, losing everything written since",
+                ["POST /postgres-clusters/{}/restore-in-place"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

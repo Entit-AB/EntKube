@@ -207,9 +207,31 @@ entkube api RestorePostgresCluster --postgres-cluster-id 2e7... \
 entkube api UpgradePostgresCluster --postgres-cluster-id 2e7... --body '{"version":"18.1"}'
 ```
 
-A major upgrade and a restore over the running cluster are not offered here. As written, both
-delete the running cluster before its replacement is known to hold the data; they stay on the
-Databases tab until that is fixed.
+A major upgrade and a restore over the running cluster take the cluster offline, and are
+`databases:manage`. Agents get both only from the destructive tier.
+
+- **`MajorUpgradePostgresCluster`** runs pg_upgrade on the cluster's own volumes (CloudNativePG
+  1.26 or later). It needs a completed backup from the last 24 hours to go back to; send
+  `"withoutRecentBackup": true` to go ahead without one, if the data can be lost. Backups then go
+  to a new folder in the bucket.
+- **`RestorePostgresClusterInPlace`** deletes the cluster and recovers it under its own name, so
+  applications keep their connection strings. Name either a `targetTime` or the `backupId` of a
+  completed backup. Everything written after that moment is gone.
+
+```bash
+entkube api MajorUpgradePostgresCluster --postgres-cluster-id 2e7... --body '{"version":"18"}'
+entkube api RestorePostgresClusterInPlace --postgres-cluster-id 2e7... \
+    --body '{"targetTime":"2026-12-01T14:30:00Z"}'
+```
+
+Each refuses before it changes anything when it cannot go through. Before a restore in place
+deletes the cluster, the running cluster commits and archives its latest changes, so the recovery
+can find the moment; a cluster that cannot is not deleted, and `RestorePostgresCluster` into a new
+cluster is the way to restore it. Once it has started changing
+the cluster, it runs to its end even if the caller gives up, so a timed-out call is not a stopped
+one: read the cluster's `status` with `GetPostgresCluster`. A restore in place answers once the
+old volumes are gone and the recovery is written, which can take minutes. If it fails after the
+delete, the cluster is `Failed` and its backups are untouched; restoring again carries on.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.

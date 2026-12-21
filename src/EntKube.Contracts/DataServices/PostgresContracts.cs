@@ -127,6 +127,12 @@ public sealed record PostgresBackupCleanup(int Removed, int Limit);
 public sealed record PostgresRestore(string? Name, DateTimeOffset? TargetTime, string? BackupId);
 
 /// <summary>
+/// A return of the running cluster, under its own name, to one earlier moment: <c>TargetTime</c>,
+/// or the moment the completed backup <c>BackupId</c> finished. Exactly one of the two is named.
+/// </summary>
+public sealed record PostgresRestoreInPlace(DateTimeOffset? TargetTime, string? BackupId);
+
+/// <summary>
 /// The Databases tab's Postgres clusters, for a caller that has no page.
 ///
 /// <para>Every method takes the tenant first and answers <see cref="PostgresOutcome.NotFound"/> (or
@@ -176,8 +182,7 @@ public interface IPostgresOperations
 
     Task<PostgresChange> RemoveBindingAsync(Guid tenantId, Guid deploymentId, Guid bindingId, CancellationToken ct = default);
 
-    // Backups, restore and upgrades. A major upgrade and a restore over the running cluster are not
-    // here: as written, both delete the running cluster before its replacement is known to hold the data.
+    // Backups, restore and upgrades.
 
     /// <summary>Every backup the cluster has, newest first; refused when the cluster cannot be asked.</summary>
     Task<PostgresChange<IReadOnlyList<PostgresBackupView>>> ListBackupsAsync(
@@ -200,4 +205,19 @@ public interface IPostgresOperations
     /// <summary>A rolling upgrade within the cluster's major version.</summary>
     Task<PostgresChange<PostgresClusterView>> UpgradeAsync(
         Guid tenantId, Guid postgresClusterId, string version, CancellationToken ct = default);
+
+    /// <summary>
+    /// An upgrade to a later major version, in place: the cluster is offline while pg_upgrade runs
+    /// on its own volumes. Refused without a completed backup from the last 24 hours to go back to,
+    /// unless <paramref name="withoutRecentBackup"/> says to go ahead without one.
+    /// </summary>
+    Task<PostgresChange<PostgresClusterView>> MajorUpgradeAsync(
+        Guid tenantId, Guid postgresClusterId, string version, bool withoutRecentBackup, CancellationToken ct = default);
+
+    /// <summary>
+    /// The running cluster deleted and recovered, under its own name, to an earlier moment. The value
+    /// is the cluster, Restoring until it is up; everything written after the moment is gone.
+    /// </summary>
+    Task<PostgresChange<PostgresClusterView>> RestoreInPlaceAsync(
+        Guid tenantId, Guid postgresClusterId, PostgresRestoreInPlace restore, CancellationToken ct = default);
 }
