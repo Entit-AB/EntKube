@@ -254,10 +254,13 @@ public class MongoService(
                 "MongoDB Community Operator is not installed on this cluster. Install it first from the Components tab.");
         }
 
-        // Load the cluster's kubeconfig for applying the manifest.
+        // Before anything is written, we make sure EntKube has a way into the Kubernetes cluster,
+        // and that it is this tenant's. Without one nothing below could be applied, so the record
+        // and the admin password would stay behind for a cluster that is never made, listed as
+        // "Creating" and holding its name against a retry. Asked first, a cluster we cannot reach
+        // leaves nothing at all.
 
-        KubernetesCluster k8sCluster = await db.KubernetesClusters
-            .FirstAsync(k => k.Id == kubernetesClusterId, ct);
+        Clusters.IClusterClient kubernetes = await ClusterFor(tenantId, kubernetesClusterId, ct);
 
         // Load backup storage details if configured.
 
@@ -331,28 +334,28 @@ public class MongoService(
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable operation = gate.BeginOperation("create a MongoDB cluster");
 
-        await (await ClusterFor(tenantId, k8sCluster.Id, ct)).EnsureNamespaceAsync(ns, ct);
+        await kubernetes.EnsureNamespaceAsync(ns, ct);
 
         // The Community Operator sets serviceAccountName: mongodb-database on every pod it creates.
         // It only creates this ServiceAccount in its own installation namespace, so when the MongoDB
         // resource lives in a different namespace the pod admission fails with "serviceaccount not found".
         // We apply the ServiceAccount ourselves so it always exists in the target namespace.
-        await (await ClusterFor(tenantId, k8sCluster.Id, ct)).ApplyManifestAsync(BuildServiceAccountManifest(ns), ct);
+        await kubernetes.ApplyManifestAsync(BuildServiceAccountManifest(ns), ct);
 
         if (storageLink is not null && s3SecretName is not null)
         {
             await EnsureStorageSecretsInK8sAsync(
                 tenantId, storageLink, s3SecretName, ns,
-                await ClusterFor(tenantId, k8sCluster.Id, ct), ct);
+                kubernetes, ct);
         }
 
-        await (await ClusterFor(tenantId, k8sCluster.Id, ct)).ApplyManifestAsync(adminSecretManifest, ct);
-        await (await ClusterFor(tenantId, k8sCluster.Id, ct)).ApplyManifestAsync(clusterManifest, ct);
+        await kubernetes.ApplyManifestAsync(adminSecretManifest, ct);
+        await kubernetes.ApplyManifestAsync(clusterManifest, ct);
 
         if (!string.IsNullOrEmpty(backupSchedule) && storageLink is not null && s3SecretName is not null)
         {
             string cronManifest = BuildScheduledBackupCronJobManifest(mongoCluster, storageLink, s3SecretName);
-            await (await ClusterFor(tenantId, k8sCluster.Id, ct)).ApplyManifestAsync(cronManifest, ct);
+            await kubernetes.ApplyManifestAsync(cronManifest, ct);
         }
 
         return mongoCluster;
