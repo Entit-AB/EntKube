@@ -235,8 +235,8 @@ delete, the cluster is `Failed` and its backups are untouched; restoring again c
 
 MongoDB clusters (the MongoDB Community Operator) take the same scopes. `databases:read` lists
 them, their databases and their live members; `databases:write` restarts and resizes a cluster,
-creates databases, records the ones already on an adopted cluster, delivers credentials and binds
-a database to a deployment; `databases:manage` creates, adopts, deletes and unregisters a cluster,
+creates databases, records the ones already on an adopted cluster, rotates passwords, delivers
+credentials and binds a database to a deployment; `databases:manage` creates, adopts, deletes and unregisters a cluster,
 and deletes or unregisters a database. As with Postgres, **no operation returns a password**, and
 an adopted cluster's connection string never comes back either.
 
@@ -257,7 +257,13 @@ split: `CreateMongoDatabase` and `DeleteMongoDatabase` on a cluster EntKube crea
 its owner on the server, so the application can no longer log in; when MongoDB refuses, the
 database is kept and the refusal comes back in MongoDB's words.
 
-Rotating a MongoDB password, backups, restores, upgrades and Atlas migrations are not in the API yet.
+`RotateMongoDatabasePassword` changes the owner's password in place, so the owner keeps its login
+and its roles. When MongoDB refuses, the old password still works and stays in the vault. The new
+one is delivered to the cluster's namespace and every bound deployment; if that delivery fails,
+the answer says so, and `SyncMongoDatabaseCredentials` delivers it again. It is refused on an
+adopted cluster, where EntKube has no admin login.
+
+Backups, restores, upgrades and Atlas migrations of MongoDB clusters are not in the API yet.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.

@@ -202,8 +202,8 @@ public static class ApiScopes
     /// restart or re-apply it, add and import databases, rotate their passwords and deliver their
     /// credentials, bind them to a deployment, back it up now, set its backup schedule and limits,
     /// and roll it to a new minor version. On a MongoDB cluster: restart and resize it, create
-    /// databases and record the ones already on an adopted cluster, deliver their credentials and
-    /// bind them to a deployment.
+    /// databases and record the ones already on an adopted cluster, rotate their passwords and
+    /// deliver their credentials, and bind them to a deployment.
     /// </summary>
     public const string DatabasesWrite = "databases:write";
 
@@ -526,8 +526,11 @@ public static class ApiScopes
                 ["POST /mongo-clusters/{}/restart", "POST /mongo-clusters/{}/resize"]),
             new("new databases in a MongoDB cluster, and existing ones on an adopted cluster recorded",
                 ["POST /mongo-clusters/{}/databases", "POST /mongo-clusters/{}/databases/register"]),
-            new("a MongoDB database's credentials delivered into its cluster and every bound deployment",
-                ["POST /mongo-clusters/{}/databases/{}/sync-credentials"]),
+            new("a MongoDB database's password rotated, and its credentials delivered into its cluster and every bound deployment",
+                [
+                    "POST /mongo-clusters/{}/databases/{}/rotate-password",
+                    "POST /mongo-clusters/{}/databases/{}/sync-credentials",
+                ]),
             new("a deployment's bindings to MongoDB databases, which put the credentials in its namespace",
                 ["POST /deployments/{}/mongo-bindings", "DELETE /deployments/{}/mongo-bindings/{}"]),
         ]),

@@ -474,6 +474,30 @@ public sealed partial class MongoOperationsApi(
         return await AttemptAsync(() => mongo.SyncDatabaseCredentialsToK8sAsync(tenantId, mongoClusterId, databaseId, ct));
     }
 
+    public async Task<MongoChange> RotatePasswordAsync(
+        Guid tenantId, Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        MongoCluster? stored = await FindClusterAsync(tenantId, mongoClusterId, ct);
+
+        if (stored is null || stored.Databases.All(d => d.Id != databaseId))
+        {
+            return MongoChange.NotFound;
+        }
+
+        // The new password is set as the cluster's admin, whose password EntKube keeps only for
+        // the clusters it made. An adopted cluster's users were made, and are changed, elsewhere.
+        if (stored.IsExternal)
+        {
+            return new MongoChange(MongoOutcome.Refused,
+                $"{stored.Name} was adopted, and EntKube has no admin password for it to change an owner's password with. "
+                + "Rotate it where the cluster was made.");
+        }
+
+        // The service changes the password in place, so a refusal leaves the old one working, and
+        // delivers the new one everywhere the old one was.
+        return await AttemptAsync(() => mongo.RotateDatabasePasswordAsync(tenantId, mongoClusterId, databaseId, ct));
+    }
+
     // ── Bindings ──
 
     public async Task<MongoChange<MongoBindingAdded>> AddBindingAsync(

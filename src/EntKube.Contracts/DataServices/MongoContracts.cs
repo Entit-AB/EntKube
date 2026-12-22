@@ -143,6 +143,12 @@ public interface IMongoOperations
 
     Task<MongoChange> SyncCredentialsAsync(Guid tenantId, Guid mongoClusterId, Guid databaseId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Gives a database's owner a new password in place, stores it, and delivers it to the cluster's
+    /// namespace and every bound deployment. Refused on an adopted cluster.
+    /// </summary>
+    Task<MongoChange> RotatePasswordAsync(Guid tenantId, Guid mongoClusterId, Guid databaseId, CancellationToken ct = default);
+
     /// <summary>The deployment's MongoDB bindings, or null when the deployment is not the tenant's.</summary>
     Task<IReadOnlyList<MongoBindingView>?> ListBindingsAsync(Guid tenantId, Guid deploymentId, CancellationToken ct = default);
 

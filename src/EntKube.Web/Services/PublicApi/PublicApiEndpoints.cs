@@ -854,6 +854,23 @@ public static class PublicApiEndpoints
         }).WithSummary("Write a MongoDB database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.")
             .RequireApiScope("SyncMongoDatabaseCredentials", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
 
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/databases/{databaseId:guid}/rotate-password",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, Guid databaseId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.RotatePasswordAsync(principal.TenantId, mongoClusterId, databaseId, ct));
+        }).WithSummary("Give a MongoDB database's owner a new password in place, store it in the vault, and deliver it to the cluster's namespace and every bound deployment.")
+            .WithDescription("The owner keeps its login and its roles; if MongoDB refuses, the old password still works and the vault keeps it. "
+                + "Apps holding the old password lose their next new connection until they read the new Secret. "
+                + "The password is never returned. Refused (409) on an adopted cluster.")
+            .RequireApiScope("RotateMongoDatabasePassword", ApiScopes.DatabasesWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
         api.MapGet("/deployments/{deploymentId:guid}/mongo-bindings",
             async Task<Results<Ok<MongoBindingListResponse>, NotFound>> (
             Guid deploymentId, HttpContext ctx,

@@ -240,6 +240,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["DELETE /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/unregister"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/rotate-password"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
             ["GET /api/v1/deployments/{deploymentId}/mongo-bindings"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
             ["POST /api/v1/deployments/{deploymentId}/mongo-bindings"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
             ["DELETE /api/v1/deployments/{deploymentId}/mongo-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
@@ -526,8 +527,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>131 → 133 with the Postgres major upgrade and restore in place, one read each.</para>
     ///
     /// <para>133 → 149 with the sixteen MongoDB cluster routes, one read each.</para>
+    ///
+    /// <para>149 → 150 with rotating a MongoDB database's password, one read.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 149;
+    private const int ApiV1PrincipalReads = 150;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -598,7 +601,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(147, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(148, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

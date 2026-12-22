@@ -260,6 +260,17 @@ public sealed class MongoApiTests : IDisposable
         return (status, parsed, body);
     }
 
+    /// <summary>The password the vault holds for a database, as EntKube would deliver it.</summary>
+    private async Task<string?> StoredPasswordAsync(Guid databaseId)
+    {
+        using IServiceScope scope = fixture.Services.CreateScope();
+        VaultService vault = scope.ServiceProvider.GetRequiredService<VaultService>();
+        VaultSecret secret = (await vault.GetMongoDatabaseSecretsAsync(fixture.TokenTenantId, databaseId))
+            .Single(s => s.Name == "PASSWORD");
+
+        return await vault.GetSecretValueByIdAsync(fixture.TokenTenantId, secret.Id);
+    }
+
     private static JsonElement Named(JsonElement array, string name) =>
         array.EnumerateArray().Single(e => e.GetProperty("name").GetString() == name);
 
@@ -706,6 +717,44 @@ public sealed class MongoApiTests : IDisposable
         raw.Should().Contain("kubeconfig").And.NotContain(LegacyPassword);
         throughAnother.Should().Be(HttpStatusCode.NotFound);
         theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// Rotating a password reaches the service for that cluster's own database only. Here the
+    /// service cannot log in as the cluster's admin (this host's vault has no admin password for
+    /// it), so it refuses before anything changes, and the stored password stays as it was.
+    /// </summary>
+    [Fact]
+    public async Task RotateMongoPassword_ReachesTheService_ForThatClustersDatabaseOnly()
+    {
+        (HttpStatusCode ours, _, string raw) = await CallAsync("POST",
+            $"/api/v1/mongo-clusters/{ordersId}/databases/{billingDbId}/rotate-password", ApiScopes.DatabasesWrite);
+        (HttpStatusCode throughAnother, _, _) = await CallAsync("POST",
+            $"/api/v1/mongo-clusters/{legacyId}/databases/{billingDbId}/rotate-password", ApiScopes.DatabasesWrite);
+        (HttpStatusCode theirs, _, _) = await CallAsync("POST",
+            $"/api/v1/mongo-clusters/{strangerMongoId}/databases/{strangerDbId}/rotate-password", ApiScopes.DatabasesWrite);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("Admin password", "the rotation logs in as the cluster's admin, and was reached")
+            .And.NotContain(LegacyPassword);
+        throughAnother.Should().Be(HttpStatusCode.NotFound);
+        theirs.Should().Be(HttpStatusCode.NotFound);
+        (await StoredPasswordAsync(billingDbId)).Should().Be(LegacyPassword, "nothing was changed");
+    }
+
+    /// <summary>
+    /// An adopted cluster's users were made elsewhere, and EntKube has no admin login for it. The
+    /// page offers no rotation there, and neither does the API.
+    /// </summary>
+    [Fact]
+    public async Task RotateMongoPassword_OnAnAdoptedCluster_IsRefused_AndChangesNothing()
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("POST",
+            $"/api/v1/mongo-clusters/{legacyId}/databases/{legacyDbId}/rotate-password", ApiScopes.DatabasesWrite);
+
+        status.Should().Be(HttpStatusCode.Conflict, raw);
+        raw.Should().Contain("adopted").And.NotContain(LegacyPassword).And.NotContain(UriPassword);
+        (await StoredPasswordAsync(legacyDbId)).Should().Be(LegacyPassword);
     }
 
     // ── Bindings ──
