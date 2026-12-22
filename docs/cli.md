@@ -233,6 +233,32 @@ one: read the cluster's `status` with `GetPostgresCluster`. A restore in place a
 old volumes are gone and the recovery is written, which can take minutes. If it fails after the
 delete, the cluster is `Failed` and its backups are untouched; restoring again carries on.
 
+MongoDB clusters (the MongoDB Community Operator) take the same scopes. `databases:read` lists
+them, their databases and their live members; `databases:write` restarts and resizes a cluster,
+creates databases, records the ones already on an adopted cluster, delivers credentials and binds
+a database to a deployment; `databases:manage` creates, adopts, deletes and unregisters a cluster,
+and deletes or unregisters a database. As with Postgres, **no operation returns a password**, and
+an adopted cluster's connection string never comes back either.
+
+```bash
+entkube api CreateMongoCluster \
+    --body '{"kubernetesClusterId":"0d8...","name":"catalog","namespace":"databases","members":3}'
+entkube api GetMongoCluster --mongo-cluster-id 4a2... --json
+entkube api CreateMongoDatabase --mongo-cluster-id 4a2... --body '{"name":"shop"}'
+entkube api ResizeMongoCluster --mongo-cluster-id 4a2... --body '{"memoryLimit":"2Gi"}'
+entkube api AddMongoBinding --deployment-id 61f... \
+    --body '{"databaseId":"d93...","secretName":"shop-mongo"}'
+```
+
+A cluster EntKube created is deleted; one it adopted is unregistered, and EntKube does not
+rewrite an adopted cluster's spec, so `ResizeMongoCluster` refuses it. Databases follow the same
+split: `CreateMongoDatabase` and `DeleteMongoDatabase` on a cluster EntKube created,
+`RegisterMongoDatabase` and `UnregisterMongoDatabase` on an adopted one. Deleting a database drops
+its owner on the server, so the application can no longer log in; when MongoDB refuses, the
+database is kept and the refusal comes back in MongoDB's words.
+
+Rotating a MongoDB password, backups, restores, upgrades and Atlas migrations are not in the API yet.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

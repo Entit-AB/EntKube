@@ -103,6 +103,16 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "otherwise), and a binding must be that deployment's own; the database bound must be in one "
         + "of the tenant's Postgres clusters.";
 
+    private const string MongoReach =
+        "MongoOperationsApi answers not-found unless the MongoDB cluster's TenantId is the token's "
+        + "(and, for a database, unless it is in that cluster), before MongoService is called — and every "
+        + "service call is keyed on the same tenant.";
+
+    private const string MongoBindingReach =
+        "MongoOperationsApi asks Delivery for the deployment with the token's tenant (not found "
+        + "otherwise), and a binding must be that deployment's own; the database bound must be in one "
+        + "of the tenant's MongoDB clusters.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -210,6 +220,29 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["GET /api/v1/deployments/{deploymentId}/postgres-bindings"] = (TenantReach.ConfinedToTheTokenTenant, PostgresBindingReach),
             ["POST /api/v1/deployments/{deploymentId}/postgres-bindings"] = (TenantReach.ConfinedToTheTokenTenant, PostgresBindingReach),
             ["DELETE /api/v1/deployments/{deploymentId}/postgres-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, PostgresBindingReach),
+            ["GET /api/v1/mongo-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant, "MongoService.GetClustersAsync: Where(c => c.TenantId == tenantId)."),
+            ["GET /api/v1/mongo-clusters/{mongoClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The Kubernetes cluster is asked of Fleet and the storage link of DataServices, both with the "
+                 + "token's tenant, before anything is created; the record is stamped with that tenant."),
+            ["POST /api/v1/mongo-clusters/import"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The Kubernetes cluster is asked of Fleet with the token's tenant before anything is read; the "
+                 + "record is stamped with that tenant."),
+            ["DELETE /api/v1/mongo-clusters/{mongoClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/unregister"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/restart"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/resize"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/register"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["DELETE /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/unregister"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["GET /api/v1/deployments/{deploymentId}/mongo-bindings"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/mongo-bindings"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
+            ["DELETE /api/v1/deployments/{deploymentId}/mongo-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
 
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
@@ -491,8 +524,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>125 → 131 with the six Postgres backup, restore and upgrade routes, one read each.</para>
     ///
     /// <para>131 → 133 with the Postgres major upgrade and restore in place, one read each.</para>
+    ///
+    /// <para>133 → 149 with the sixteen MongoDB cluster routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 133;
+    private const int ApiV1PrincipalReads = 149;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -563,7 +598,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(131, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(147, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

@@ -2429,6 +2429,315 @@ public sealed record ManifestResponse
     public string? Yaml { get; init; }
 }
 
+/// <summary>The <c>MongoBindingAddedResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBindingAddedResponse
+{
+    [JsonPropertyName("binding")]
+    public MongoBindingResponse? Binding { get; init; }
+
+    [JsonPropertyName("delivered")]
+    public bool Delivered { get; init; }
+
+    [JsonPropertyName("deliveryError")]
+    public string? DeliveryError { get; init; }
+}
+
+/// <summary>The <c>MongoBindingInput</c> schema, as the document defines it.</summary>
+public sealed record MongoBindingInput
+{
+    [JsonPropertyName("databaseId")]
+    public Guid DatabaseId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>MongoBindingListResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBindingListResponse
+{
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<MongoBindingResponse?>? Bindings { get; init; }
+}
+
+/// <summary>The <c>MongoBindingResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBindingResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("databaseId")]
+    public Guid DatabaseId { get; init; }
+
+    [JsonPropertyName("databaseName")]
+    public string? DatabaseName { get; init; }
+
+    [JsonPropertyName("mongoClusterId")]
+    public Guid MongoClusterId { get; init; }
+
+    [JsonPropertyName("mongoClusterName")]
+    public string? MongoClusterName { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("syncEnabled")]
+    public bool SyncEnabled { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>MongoClusterDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoClusterDetailResponse
+{
+    [JsonPropertyName("cluster")]
+    public MongoClusterResponse? Cluster { get; init; }
+
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("databases")]
+    public IReadOnlyList<MongoDatabaseResponse?>? Databases { get; init; }
+
+    [JsonPropertyName("live")]
+    public object? Live { get; init; }
+
+    [JsonPropertyName("liveError")]
+    public string? LiveError { get; init; }
+}
+
+/// <summary>The <c>MongoClusterImportInput</c> schema, as the document defines it.</summary>
+public sealed record MongoClusterImportInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+}
+
+/// <summary>The <c>MongoClusterInput</c> schema, as the document defines it.</summary>
+public sealed record MongoClusterInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("members")]
+    public int? Members { get; init; }
+
+    [JsonPropertyName("mongoVersion")]
+    public string? MongoVersion { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageLinkId")]
+    public Guid? StorageLinkId { get; init; }
+
+    [JsonPropertyName("backupSchedule")]
+    public string? BackupSchedule { get; init; }
+
+    [JsonPropertyName("retentionDays")]
+    public int? RetentionDays { get; init; }
+
+    [JsonPropertyName("maxBackups")]
+    public int? MaxBackups { get; init; }
+}
+
+/// <summary>The <c>MongoClusterListResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoClusterListResponse
+{
+    [JsonPropertyName("clusters")]
+    public IReadOnlyList<MongoClusterResponse?>? Clusters { get; init; }
+}
+
+/// <summary>The <c>MongoClusterResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoClusterResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("kubernetesClusterName")]
+    public string? KubernetesClusterName { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("mongoVersion")]
+    public string? MongoVersion { get; init; }
+
+    [JsonPropertyName("members")]
+    public int Members { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("cpuRequest")]
+    public string? CpuRequest { get; init; }
+
+    [JsonPropertyName("cpuLimit")]
+    public string? CpuLimit { get; init; }
+
+    [JsonPropertyName("memoryRequest")]
+    public string? MemoryRequest { get; init; }
+
+    [JsonPropertyName("memoryLimit")]
+    public string? MemoryLimit { get; init; }
+
+    [JsonPropertyName("storageLinkId")]
+    public Guid? StorageLinkId { get; init; }
+
+    [JsonPropertyName("backupConfigured")]
+    public bool BackupConfigured { get; init; }
+
+    [JsonPropertyName("backupSchedule")]
+    public string? BackupSchedule { get; init; }
+
+    [JsonPropertyName("retentionDays")]
+    public int RetentionDays { get; init; }
+
+    [JsonPropertyName("maxBackups")]
+    public int MaxBackups { get; init; }
+
+    [JsonPropertyName("isExternal")]
+    public bool IsExternal { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("databaseCount")]
+    public int DatabaseCount { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>MongoDatabaseInput</c> schema, as the document defines it.</summary>
+public sealed record MongoDatabaseInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+}
+
+/// <summary>The <c>MongoDatabaseRegisterInput</c> schema, as the document defines it.</summary>
+public sealed record MongoDatabaseRegisterInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("owner")]
+    public string? Owner { get; init; }
+}
+
+/// <summary>The <c>MongoDatabaseResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoDatabaseResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("owner")]
+    public string? Owner { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("credentialsSecretName")]
+    public string? CredentialsSecretName { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>MongoLiveStateResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoLiveStateResponse
+{
+    [JsonPropertyName("phase")]
+    public string? Phase { get; init; }
+
+    [JsonPropertyName("message")]
+    public string? Message { get; init; }
+
+    [JsonPropertyName("readyMembers")]
+    public int ReadyMembers { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+
+    [JsonPropertyName("pods")]
+    public IReadOnlyList<MongoPodResponse?>? Pods { get; init; }
+}
+
+/// <summary>The <c>MongoPodResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoPodResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("ready")]
+    public bool Ready { get; init; }
+
+    [JsonPropertyName("node")]
+    public string? Node { get; init; }
+
+    [JsonPropertyName("startTime")]
+    public DateTime? StartTime { get; init; }
+
+    [JsonPropertyName("restarts")]
+    public int Restarts { get; init; }
+}
+
+/// <summary>The <c>MongoResizeInput</c> schema, as the document defines it.</summary>
+public sealed record MongoResizeInput
+{
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("cpuRequest")]
+    public string? CpuRequest { get; init; }
+
+    [JsonPropertyName("cpuLimit")]
+    public string? CpuLimit { get; init; }
+
+    [JsonPropertyName("memoryRequest")]
+    public string? MemoryRequest { get; init; }
+
+    [JsonPropertyName("memoryLimit")]
+    public string? MemoryLimit { get; init; }
+}
+
 /// <summary>The <c>OkResponse</c> schema, as the document defines it.</summary>
 public sealed record OkResponse
 {
@@ -3603,6 +3912,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/mongo-bindings</c></summary>
+    public async Task<ApiResponse<MongoBindingAddedResponse>> AddMongoBindingAsync(
+        Guid deploymentId, MongoBindingInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/mongo-bindings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MongoBindingAddedResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/postgres-bindings</c></summary>
     public async Task<ApiResponse<PostgresBindingAddedResponse>> AddPostgresBindingAsync(
         Guid deploymentId, PostgresBindingInput body, CancellationToken ct = default)
@@ -3783,6 +4102,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BlueprintCaptureResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/mongo-clusters</c></summary>
+    public async Task<ApiResponse<MongoClusterResponse>> CreateMongoClusterAsync(
+        MongoClusterInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MongoClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/databases</c></summary>
+    public async Task<ApiResponse<MongoDatabaseResponse>> CreateMongoDatabaseAsync(
+        Guid mongoClusterId, MongoDatabaseInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/databases";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MongoDatabaseResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters</c></summary>
     public async Task<ApiResponse<PostgresClusterResponse>> CreatePostgresClusterAsync(
         PostgresClusterInput body, CancellationToken ct = default)
@@ -3838,6 +4177,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid clusterId, CancellationToken ct = default)
     {
         string path = $"/api/v1/cost-rates/{Uri.EscapeDataString(clusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/mongo-clusters/{mongoClusterId}</c></summary>
+    public async Task<ApiResponse> DeleteMongoClusterAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}</c></summary>
+    public async Task<ApiResponse> DeleteMongoDatabaseAsync(
+        Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -3999,6 +4358,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoResultsResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/mongo-clusters/{mongoClusterId}</c></summary>
+    public async Task<ApiResponse<MongoClusterDetailResponse>> GetMongoClusterAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<MongoClusterDetailResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
     public async Task<ApiResponse<PostgresClusterDetailResponse>> GetPostgresClusterAsync(
         Guid postgresClusterId, CancellationToken ct = default)
@@ -4027,6 +4396,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<WhoAmIResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/mongo-clusters/import</c></summary>
+    public async Task<ApiResponse<MongoClusterResponse>> ImportMongoClusterAsync(
+        MongoClusterImportInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/import";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MongoClusterResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/postgres-clusters/import</c></summary>
@@ -4285,6 +4664,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyListResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/mongo-bindings</c></summary>
+    public async Task<ApiResponse<MongoBindingListResponse>> ListMongoBindingsAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/mongo-bindings";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<MongoBindingListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/mongo-clusters</c></summary>
+    public async Task<ApiResponse<MongoClusterListResponse>> ListMongoClustersAsync(
+        Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<MongoClusterListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}/backups</c></summary>
     public async Task<ApiResponse<PostgresBackupListResponse>> ListPostgresBackupsAsync(
         Guid postgresClusterId, CancellationToken ct = default)
@@ -4490,6 +4890,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<AppSecretRefreshResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/databases/register</c></summary>
+    public async Task<ApiResponse<MongoDatabaseResponse>> RegisterMongoDatabaseAsync(
+        Guid mongoClusterId, MongoDatabaseRegisterInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/databases/register";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MongoDatabaseResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/blueprints/{blueprintId}/steps/{stepId}</c></summary>
     public async Task<ApiResponse<BlueprintResponse>> RemoveBlueprintStepAsync(
         Guid blueprintId, Guid stepId, CancellationToken ct = default)
@@ -4520,6 +4930,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/mongo-bindings/{bindingId}</c></summary>
+    public async Task<ApiResponse> RemoveMongoBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/mongo-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/postgres-bindings/{bindingId}</c></summary>
     public async Task<ApiResponse> RemovePostgresBindingAsync(
         Guid deploymentId, Guid bindingId, CancellationToken ct = default)
@@ -4540,6 +4960,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<TicketTagsResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/resize</c></summary>
+    public async Task<ApiResponse<MongoClusterResponse>> ResizeMongoClusterAsync(
+        Guid mongoClusterId, MongoResizeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/resize";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MongoClusterResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/restart</c></summary>
     public async Task<ApiResponse<OkResponse>> RestartDeploymentAsync(
         Guid deploymentId, string workload, CancellationToken ct = default)
@@ -4549,6 +4979,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<OkResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/restart</c></summary>
+    public async Task<ApiResponse> RestartMongoClusterAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/restart";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/restart</c></summary>
@@ -4896,6 +5336,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<DeploymentSyncResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials</c></summary>
+    public async Task<ApiResponse> SyncMongoDatabaseCredentialsAsync(
+        Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/sync-credentials";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/sync-credentials</c></summary>
     public async Task<ApiResponse> SyncPostgresDatabaseCredentialsAsync(
         Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
@@ -4934,6 +5384,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<VirtualMachineActionResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/unregister</c></summary>
+    public async Task<ApiResponse> UnregisterMongoClusterAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/unregister";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/unregister</c></summary>
+    public async Task<ApiResponse> UnregisterMongoDatabaseAsync(
+        Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/unregister";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/unregister</c></summary>
