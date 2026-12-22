@@ -2744,7 +2744,8 @@ public class RabbitMQService(
         });
     }
 
-    private static string BindingUsername(Guid bindingId) => $"mb-{bindingId:N}";
+    /// <summary>The user a binding's app connects to its broker as.</summary>
+    public static string BindingUsername(Guid bindingId) => $"mb-{bindingId:N}";
 
     /// <summary>Where a binding's password is kept in its broker's vault entries.</summary>
     public static string BindingPasswordVaultKey(Guid bindingId) => $"MB_{bindingId:N}_PASSWORD";

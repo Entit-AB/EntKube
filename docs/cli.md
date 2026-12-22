@@ -312,6 +312,32 @@ each is moved. Apps bound before the switch still know that password. A Redis 6 
 switched. `DeleteRedisCluster` destroys everything cached in it; apps bound to it keep their
 `REDIS_*` keys, which then open nothing.
 
+RabbitMQ brokers take the Messaging tab's permission: `messaging:read` lists them, the apps bound to
+each, and whether each is serving; `messaging:write` binds a broker to a deployment, unbinds and
+syncs it; `messaging:manage` creates and deletes a broker. **No operation returns a password**: the
+broker's admin password and each app's own stay in the vault and in Secrets, and an answer names
+the Secret and the user an app connects as.
+
+```bash
+entkube api CreateRabbitMQCluster \
+    --body '{"kubernetesClusterId":"0d8...","name":"events"}'
+entkube api GetRabbitMQCluster --rabbitmq-cluster-id 5e2... --json
+entkube api AddRabbitMQBinding --deployment-id 61f... \
+    --body '{"rabbitMQClusterId":"5e2...","vhost":"/shop","queue":"orders","secretName":"shop-amqp"}'
+```
+
+A binding gives the app a user of its own with full rights on one vhost (`/` when none is sent; it
+must already exist on the broker), and writes `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_VHOST`,
+`RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` and `RABBITMQ_URL`, with `RABBITMQ_QUEUE` and
+`RABBITMQ_EXCHANGE` when given, into the Secret named; other keys in it are left alone, but two
+bindings of one deployment may not share it. A binding whose first sync fails is not kept.
+Unbinding takes the app's user off the broker first, and keeps the binding when it cannot.
+
+A broker adopted from a Helm chart is read and bound to like any other, but `DeleteRabbitMQCluster`
+only makes EntKube forget it (`brokerDeleted: false`), and refuses while apps are bound to it. For a
+broker EntKube made it destroys every message in it. Changing a broker's version, replicas or
+storage, its vhosts, queues, exchanges, users and permissions, and its backups are not in the API yet.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

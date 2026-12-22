@@ -3296,6 +3296,201 @@ public sealed record ProblemDetails
     public string? Instance { get; init; }
 }
 
+/// <summary>The <c>RabbitMQBindingInput</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQBindingInput
+{
+    [JsonPropertyName("rabbitMQClusterId")]
+    public Guid RabbitMQClusterId { get; init; }
+
+    [JsonPropertyName("vhost")]
+    public string? Vhost { get; init; }
+
+    [JsonPropertyName("queue")]
+    public string? Queue { get; init; }
+
+    [JsonPropertyName("exchange")]
+    public string? Exchange { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>RabbitMQBindingListResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQBindingListResponse
+{
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<RabbitMQBindingResponse?>? Bindings { get; init; }
+}
+
+/// <summary>The <c>RabbitMQBindingResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQBindingResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("rabbitMQClusterId")]
+    public Guid RabbitMQClusterId { get; init; }
+
+    [JsonPropertyName("rabbitMQClusterName")]
+    public string? RabbitMQClusterName { get; init; }
+
+    [JsonPropertyName("deploymentId")]
+    public Guid DeploymentId { get; init; }
+
+    [JsonPropertyName("deploymentName")]
+    public string? DeploymentName { get; init; }
+
+    [JsonPropertyName("vhost")]
+    public string? Vhost { get; init; }
+
+    [JsonPropertyName("queue")]
+    public string? Queue { get; init; }
+
+    [JsonPropertyName("exchange")]
+    public string? Exchange { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("syncEnabled")]
+    public bool SyncEnabled { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>RabbitMQClusterDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQClusterDetailResponse
+{
+    [JsonPropertyName("cluster")]
+    public RabbitMQClusterResponse? Cluster { get; init; }
+
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("port")]
+    public int Port { get; init; }
+
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<RabbitMQBindingResponse?>? Bindings { get; init; }
+
+    [JsonPropertyName("live")]
+    public object? Live { get; init; }
+
+    [JsonPropertyName("liveError")]
+    public string? LiveError { get; init; }
+}
+
+/// <summary>The <c>RabbitMQClusterInput</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQClusterInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("rabbitMQVersion")]
+    public string? RabbitMQVersion { get; init; }
+
+    [JsonPropertyName("replicas")]
+    public int? Replicas { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+}
+
+/// <summary>The <c>RabbitMQClusterListResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQClusterListResponse
+{
+    [JsonPropertyName("clusters")]
+    public IReadOnlyList<RabbitMQClusterResponse?>? Clusters { get; init; }
+}
+
+/// <summary>The <c>RabbitMQClusterRemovedResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQClusterRemovedResponse
+{
+    [JsonPropertyName("brokerDeleted")]
+    public bool BrokerDeleted { get; init; }
+}
+
+/// <summary>The <c>RabbitMQClusterResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQClusterResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("kubernetesClusterName")]
+    public string? KubernetesClusterName { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("rabbitMQVersion")]
+    public string? RabbitMQVersion { get; init; }
+
+    [JsonPropertyName("replicas")]
+    public int Replicas { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("managedByEntKube")]
+    public bool ManagedByEntKube { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("bindingCount")]
+    public int BindingCount { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>RabbitMQLiveStateResponse</c> schema, as the document defines it.</summary>
+public sealed record RabbitMQLiveStateResponse
+{
+    [JsonPropertyName("available")]
+    public bool Available { get; init; }
+
+    [JsonPropertyName("allReplicasReady")]
+    public bool AllReplicasReady { get; init; }
+
+    [JsonPropertyName("readyReplicas")]
+    public int ReadyReplicas { get; init; }
+}
+
 /// <summary>The <c>RedisBindingInput</c> schema, as the document defines it.</summary>
 public sealed record RedisBindingInput
 {
@@ -4252,6 +4447,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresBindingAddedResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings</c></summary>
+    public async Task<ApiResponse<RabbitMQBindingResponse>> AddRabbitMQBindingAsync(
+        Guid deploymentId, RabbitMQBindingInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/rabbitmq-bindings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<RabbitMQBindingResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/redis-bindings</c></summary>
     public async Task<ApiResponse<RedisBindingResponse>> AddRedisBindingAsync(
         Guid deploymentId, RedisBindingInput body, CancellationToken ct = default)
@@ -4492,6 +4697,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresDatabaseResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/rabbitmq-clusters</c></summary>
+    public async Task<ApiResponse<RabbitMQClusterResponse>> CreateRabbitMQClusterAsync(
+        RabbitMQClusterInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/rabbitmq-clusters";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<RabbitMQClusterResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/redis-clusters</c></summary>
     public async Task<ApiResponse<RedisClusterResponse>> CreateRedisClusterAsync(
         RedisClusterInput body, CancellationToken ct = default)
@@ -4580,6 +4795,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/rabbitmq-clusters/{rabbitmqClusterId}</c></summary>
+    public async Task<ApiResponse<RabbitMQClusterRemovedResponse>> DeleteRabbitMQClusterAsync(
+        Guid rabbitmqClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/rabbitmq-clusters/{Uri.EscapeDataString(rabbitmqClusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<RabbitMQClusterRemovedResponse>.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/redis-clusters/{redisClusterId}</c></summary>
@@ -4756,6 +4981,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<PostgresClusterDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/rabbitmq-clusters/{rabbitmqClusterId}</c></summary>
+    public async Task<ApiResponse<RabbitMQClusterDetailResponse>> GetRabbitMQClusterAsync(
+        Guid rabbitmqClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/rabbitmq-clusters/{Uri.EscapeDataString(rabbitmqClusterId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RabbitMQClusterDetailResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/redis-clusters/{redisClusterId}</c></summary>
@@ -5116,6 +5351,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresClusterListResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/rabbitmq-bindings</c></summary>
+    public async Task<ApiResponse<RabbitMQBindingListResponse>> ListRabbitMQBindingsAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/rabbitmq-bindings";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RabbitMQBindingListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/rabbitmq-clusters</c></summary>
+    public async Task<ApiResponse<RabbitMQClusterListResponse>> ListRabbitMQClustersAsync(
+        Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/rabbitmq-clusters" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RabbitMQClusterListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/deployments/{deploymentId}/redis-bindings</c></summary>
     public async Task<ApiResponse<RedisBindingListResponse>> ListRedisBindingsAsync(
         Guid deploymentId, CancellationToken ct = default)
@@ -5366,6 +5622,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid deploymentId, Guid bindingId, CancellationToken ct = default)
     {
         string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/postgres-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}</c></summary>
+    public async Task<ApiResponse> RemoveRabbitMQBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/rabbitmq-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -5822,6 +6088,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
     {
         string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/sync-credentials";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}/sync</c></summary>
+    public async Task<ApiResponse> SyncRabbitMQBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/rabbitmq-bindings/{Uri.EscapeDataString(bindingId.ToString())}/sync";
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse.From(result);

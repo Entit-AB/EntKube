@@ -147,6 +147,7 @@ public static partial class ModuleMap
         [typeof(Api.PostgresOperationsApi)] = Module.DataServices,
         [typeof(Api.MongoOperationsApi)] = Module.DataServices,
         [typeof(Api.RedisOperationsApi)] = Module.DataServices,
+        [typeof(Api.RabbitMQOperationsApi)] = Module.DataServices,
         [typeof(CnpgService)] = Module.DataServices,
         [typeof(DatabaseService)] = Module.DataServices,
         [typeof(DockerRegistryService)] = Module.DataServices,
