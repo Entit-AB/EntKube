@@ -1697,8 +1697,13 @@ public class MongoService(
     }
 
     /// <summary>
-    /// Generates a new password for a MongoDB database user, updates it in MongoDB via
-    /// mongosh exec on the primary pod, and stores the new credentials in the vault.
+    /// Gives a MongoDB database's owner, the user the application logs in as, a new password, and
+    /// delivers it everywhere the old one was.
+    ///
+    /// <para>The password is changed in place on the owner that is there, so the owner keeps its
+    /// login and every role it has until the moment the new password takes over. Dropping the
+    /// owner and creating it again, as this once did, left the application with no login at all
+    /// when the create failed, and lost any role given to the owner since.</para>
     /// </summary>
     public async Task RotateDatabasePasswordAsync(
         Guid tenantId, Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
@@ -1724,36 +1729,48 @@ public class MongoService(
 
         string newPassword = GeneratePassword();
 
-        // Drop the user from both the old location ({dbname}) and the new location (admin),
-        // then recreate in admin. This handles users created by older EntKube versions that
-        // stored users in the database itself rather than admin.
+        // The owner lives in admin. If it is there, only its password changes. If it is not (an
+        // owner dropped by hand), it is made, with what a new database's owner gets.
+        //
+        // Older EntKube versions made the owner in the database itself. That copy goes, but only
+        // after the owner in admin has the new password, so there is never a moment with neither.
+        //
+        // The script reports in what it prints and always ends normally, so kubectl keeps the
+        // output and a refusal comes back in MongoDB's own words.
         string script = $$"""
-            try { db.getSiblingDB('{{database.Name}}').dropUser('{{database.Owner}}') } catch(e) {}
-            try { db.getSiblingDB('admin').dropUser('{{database.Owner}}') } catch(e) {}
             try {
-              db.getSiblingDB('admin').createUser({
-                user: '{{database.Owner}}',
-                pwd: '{{newPassword}}',
-                roles: [{ role: 'readWrite', db: '{{database.Name}}' }]
-              });
+              const admin = db.getSiblingDB("admin");
+              if (admin.getUser("{{database.Owner}}") === null) {
+                admin.createUser({
+                  user: "{{database.Owner}}",
+                  pwd: "{{newPassword}}",
+                  roles: [{ role: "readWrite", db: "{{database.Name}}" }]
+                });
+              } else {
+                admin.updateUser("{{database.Owner}}", { pwd: "{{newPassword}}" });
+              }
+              try { db.getSiblingDB("{{database.Name}}").dropUser("{{database.Owner}}"); } catch(e) {}
               print("ENTK_SUCCESS");
-              process.exit(0);
             } catch(e) {
               print("ENTK_ERROR: " + e);
-              process.exit(1);
             }
             """;
 
+        // If the command never gets its answer back, it throws, and the vault keeps the old
+        // password, which is still the one MongoDB has unless the change landed unseen.
         string rotateOutput = await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct))
             .ExecuteMongoWithOutputAsync(
                 mongo.Name, mongo.Namespace, script, ChangeIntent.Change,
                 username: "admin", password: adminPassword, ct: ct);
 
         if (!rotateOutput.Contains("ENTK_SUCCESS"))
+        {
+            // MongoDB kept the old password, so the vault keeps it too.
             throw new InvalidOperationException(
-                $"Failed to rotate password for MongoDB user '{database.Owner}': {rotateOutput.Trim()}");
+                $"MongoDB did not change the password of '{database.Owner}', so the old one still works: {RefusalIn(rotateOutput)}");
+        }
 
-        // Store updated credentials in vault.
+        // MongoDB now has the new password. The vault gets it next, whatever happens after.
         string host = $"{mongo.Name}-svc.{mongo.Namespace}.svc.cluster.local";
         string connectionString =
             $"mongodb://{database.Owner}:{newPassword}@{host}:27017/{database.Name}?authSource=admin&replicaSet={mongo.Name}&authMechanism=SCRAM-SHA-256";
@@ -1761,6 +1778,20 @@ public class MongoService(
 
         await StoreDatabaseSecretAsync(tenantId, database.Id, "PASSWORD", newPassword, k8sSecretName, mongo.Namespace, ct);
         await StoreDatabaseSecretAsync(tenantId, database.Id, "CONNECTION_STRING", connectionString, k8sSecretName, mongo.Namespace, ct);
+
+        // Then it goes where the old one was: the Secret in the cluster's namespace and the Secret
+        // of every bound deployment. Until it does, those hold a password that no longer logs in,
+        // so a failure here says so and how to finish.
+        try
+        {
+            await SyncDatabaseCredentialsToK8sAsync(tenantId, mongoClusterId, databaseId, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The password of '{database.Owner}' was changed and stored, but delivering it failed ({ex.Message}), "
+                + "so applications still hold the old one; sync the credentials again to deliver it.", ex);
+        }
     }
 
     // ──────── Queries ────────
