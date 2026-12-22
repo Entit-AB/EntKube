@@ -3296,6 +3296,249 @@ public sealed record ProblemDetails
     public string? Instance { get; init; }
 }
 
+/// <summary>The <c>RedisBindingInput</c> schema, as the document defines it.</summary>
+public sealed record RedisBindingInput
+{
+    [JsonPropertyName("redisClusterId")]
+    public Guid RedisClusterId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("keyPrefix")]
+    public string? KeyPrefix { get; init; }
+
+    [JsonPropertyName("allKeys")]
+    public bool? AllKeys { get; init; }
+}
+
+/// <summary>The <c>RedisBindingListResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisBindingListResponse
+{
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<RedisBindingResponse?>? Bindings { get; init; }
+}
+
+/// <summary>The <c>RedisBindingRemovedResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisBindingRemovedResponse
+{
+    [JsonPropertyName("warning")]
+    public string? Warning { get; init; }
+}
+
+/// <summary>The <c>RedisBindingResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisBindingResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("redisClusterId")]
+    public Guid RedisClusterId { get; init; }
+
+    [JsonPropertyName("redisClusterName")]
+    public string? RedisClusterName { get; init; }
+
+    [JsonPropertyName("deploymentId")]
+    public Guid DeploymentId { get; init; }
+
+    [JsonPropertyName("deploymentName")]
+    public string? DeploymentName { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("keyPrefix")]
+    public string? KeyPrefix { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("syncEnabled")]
+    public bool SyncEnabled { get; init; }
+
+    [JsonPropertyName("syncPending")]
+    public bool SyncPending { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>RedisClusterDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisClusterDetailResponse
+{
+    [JsonPropertyName("cluster")]
+    public RedisClusterResponse? Cluster { get; init; }
+
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("port")]
+    public int Port { get; init; }
+
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<RedisBindingResponse?>? Bindings { get; init; }
+
+    [JsonPropertyName("live")]
+    public object? Live { get; init; }
+
+    [JsonPropertyName("liveError")]
+    public string? LiveError { get; init; }
+}
+
+/// <summary>The <c>RedisClusterInput</c> schema, as the document defines it.</summary>
+public sealed record RedisClusterInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("clusterSize")]
+    public int? ClusterSize { get; init; }
+
+    [JsonPropertyName("redisVersion")]
+    public string? RedisVersion { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("persistenceEnabled")]
+    public bool? PersistenceEnabled { get; init; }
+}
+
+/// <summary>The <c>RedisClusterListResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisClusterListResponse
+{
+    [JsonPropertyName("clusters")]
+    public IReadOnlyList<RedisClusterResponse?>? Clusters { get; init; }
+}
+
+/// <summary>The <c>RedisClusterResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisClusterResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("kubernetesClusterName")]
+    public string? KubernetesClusterName { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("redisVersion")]
+    public string? RedisVersion { get; init; }
+
+    [JsonPropertyName("clusterSize")]
+    public int ClusterSize { get; init; }
+
+    [JsonPropertyName("storageSize")]
+    public string? StorageSize { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("persistenceEnabled")]
+    public bool PersistenceEnabled { get; init; }
+
+    [JsonPropertyName("perAppUsers")]
+    public bool PerAppUsers { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("bindingCount")]
+    public int BindingCount { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>RedisKeyPrefixInput</c> schema, as the document defines it.</summary>
+public sealed record RedisKeyPrefixInput
+{
+    [JsonPropertyName("keyPrefix")]
+    public string? KeyPrefix { get; init; }
+
+    [JsonPropertyName("allKeys")]
+    public bool? AllKeys { get; init; }
+}
+
+/// <summary>The <c>RedisLiveStateResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisLiveStateResponse
+{
+    [JsonPropertyName("phase")]
+    public string? Phase { get; init; }
+
+    [JsonPropertyName("readyLeaders")]
+    public int ReadyLeaders { get; init; }
+
+    [JsonPropertyName("readyFollowers")]
+    public int ReadyFollowers { get; init; }
+
+    [JsonPropertyName("pods")]
+    public IReadOnlyList<RedisPodResponse?>? Pods { get; init; }
+}
+
+/// <summary>The <c>RedisPerAppUsersSwitchResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisPerAppUsersSwitchResponse
+{
+    [JsonPropertyName("moved")]
+    public int Moved { get; init; }
+
+    [JsonPropertyName("notYetMoved")]
+    public IReadOnlyList<string?>? NotYetMoved { get; init; }
+}
+
+/// <summary>The <c>RedisPodResponse</c> schema, as the document defines it.</summary>
+public sealed record RedisPodResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("role")]
+    public string? Role { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("ready")]
+    public bool Ready { get; init; }
+
+    [JsonPropertyName("node")]
+    public string? Node { get; init; }
+
+    [JsonPropertyName("startTime")]
+    public DateTime? StartTime { get; init; }
+
+    [JsonPropertyName("restarts")]
+    public int Restarts { get; init; }
+}
+
 /// <summary>The <c>RolloutResponse</c> schema, as the document defines it.</summary>
 public sealed record RolloutResponse
 {
@@ -4009,6 +4252,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresBindingAddedResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/redis-bindings</c></summary>
+    public async Task<ApiResponse<RedisBindingResponse>> AddRedisBindingAsync(
+        Guid deploymentId, RedisBindingInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/redis-bindings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<RedisBindingResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/notes</c></summary>
     public async Task<ApiResponse<OkResponse>> AddTicketNoteAsync(
         int number, TicketNoteInput body, CancellationToken ct = default)
@@ -4239,6 +4492,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresDatabaseResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/redis-clusters</c></summary>
+    public async Task<ApiResponse<RedisClusterResponse>> CreateRedisClusterAsync(
+        RedisClusterInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/redis-clusters";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<RedisClusterResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/apps/{appId}/secrets/{secretId}</c></summary>
     public async Task<ApiResponse> DeleteAppSecretAsync(
         Guid appId, Guid secretId, CancellationToken ct = default)
@@ -4314,6 +4577,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
     {
         string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/redis-clusters/{redisClusterId}</c></summary>
+    public async Task<ApiResponse> DeleteRedisClusterAsync(
+        Guid redisClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/redis-clusters/{Uri.EscapeDataString(redisClusterId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -4483,6 +4756,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<PostgresClusterDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/redis-clusters/{redisClusterId}</c></summary>
+    public async Task<ApiResponse<RedisClusterDetailResponse>> GetRedisClusterAsync(
+        Guid redisClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/redis-clusters/{Uri.EscapeDataString(redisClusterId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RedisClusterDetailResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/tickets/{number}</c></summary>
@@ -4833,6 +5116,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresClusterListResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/redis-bindings</c></summary>
+    public async Task<ApiResponse<RedisBindingListResponse>> ListRedisBindingsAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/redis-bindings";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RedisBindingListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/redis-clusters</c></summary>
+    public async Task<ApiResponse<RedisClusterListResponse>> ListRedisClustersAsync(
+        Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/redis-clusters" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RedisClusterListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/rollouts</c></summary>
     public async Task<ApiResponse<IReadOnlyList<RolloutResponse?>>> ListRolloutsAsync(
         CancellationToken ct = default)
@@ -5065,6 +5369,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}</c></summary>
+    public async Task<ApiResponse<RedisBindingRemovedResponse>> RemoveRedisBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/redis-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<RedisBindingRemovedResponse>.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/tickets/{number}/tags/{tag}</c></summary>
@@ -5412,6 +5726,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresClusterResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/key-prefix</c></summary>
+    public async Task<ApiResponse<RedisBindingResponse>> SetRedisKeyPrefixAsync(
+        Guid deploymentId, Guid bindingId, RedisKeyPrefixInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/redis-bindings/{Uri.EscapeDataString(bindingId.ToString())}/key-prefix";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<RedisBindingResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse<OkResponse>> SetTicketReminderAsync(
         int number, TicketReminderInput body, CancellationToken ct = default)
@@ -5452,6 +5776,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<VirtualMachineActionResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/redis-clusters/{redisClusterId}/per-app-users</c></summary>
+    public async Task<ApiResponse<RedisPerAppUsersSwitchResponse>> SwitchRedisToPerAppUsersAsync(
+        Guid redisClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/redis-clusters/{Uri.EscapeDataString(redisClusterId.ToString())}/per-app-users";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<RedisPerAppUsersSwitchResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/apps/{appId}/secrets/sync</c></summary>
     public async Task<ApiResponse<AppSecretSyncResponse>> SyncAppSecretsAsync(
         Guid appId, Guid? environmentId = null, CancellationToken ct = default)
@@ -5488,6 +5822,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
     {
         string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/sync-credentials";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/sync</c></summary>
+    public async Task<ApiResponse> SyncRedisBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/redis-bindings/{Uri.EscapeDataString(bindingId.ToString())}/sync";
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse.From(result);

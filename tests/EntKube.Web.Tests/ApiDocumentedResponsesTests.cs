@@ -69,8 +69,11 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// binding. Resizing is not among them: it answers the cluster as it now is.</para>
     ///
     /// <para>22 → 23: rotating a MongoDB database's password. The password is never returned.</para>
+    ///
+    /// <para>23 → 25: deleting a Redis cluster, and syncing a Redis binding. Unbinding is not among
+    /// them: it answers what could not be taken back.</para>
     /// </summary>
-    private const int BodylessSuccesses = 23;
+    private const int BodylessSuccesses = 25;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -410,6 +413,17 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/backups"] = ["409", "422"],
             ["PUT /api/v1/mongo-clusters/{mongoClusterId}/backup-settings"] = ["400", "409", "422"],
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/backups/cleanup"] = ["422"],
+            // Redis clusters, the same way — RedisAnswer. Every write reaches the cluster, so each
+            // can be refused past the checks (422); none of the bindings' writes has a clash of its
+            // own to answer with 409, the service's refusals (a Secret or prefix another binding
+            // has) being among its 422s.
+            ["POST /api/v1/redis-clusters"] = ["400", "409", "422"],
+            ["DELETE /api/v1/redis-clusters/{redisClusterId}"] = ["409", "422"],
+            ["POST /api/v1/redis-clusters/{redisClusterId}/per-app-users"] = ["409", "422"],
+            ["POST /api/v1/deployments/{deploymentId}/redis-bindings"] = ["400", "422"],
+            ["DELETE /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}"] = ["422"],
+            ["POST /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/sync"] = ["422"],
+            ["PUT /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/key-prefix"] = ["400", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()
