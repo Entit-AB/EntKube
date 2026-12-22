@@ -433,6 +433,16 @@ public class RedisService(
             throw new InvalidOperationException(
                 $"A Redis cluster named '{name}' already exists in namespace '{ns}'.");
 
+        // Before anything is written, we make sure EntKube has a way into the Kubernetes cluster,
+        // and that it is this tenant's — a stranger's cluster answers the same as one with no
+        // kubeconfig. Asked after the record, a cluster we cannot reach left a "Failed" Redis that
+        // held its name against every retry and could not be deleted, since deleting needs the
+        // same way in. Asked first, it leaves nothing at all.
+
+        Clusters.IClusterClient target = await clusters.ForAsync(tenantId, kubernetesClusterId, ct)
+            ?? throw new InvalidOperationException(
+                "The target cluster has no stored kubeconfig, so nothing can be applied to it.");
+
         RedisCluster cluster = new()
         {
             Id = Guid.NewGuid(),
@@ -460,10 +470,6 @@ public class RedisService(
 
         try
         {
-            Clusters.IClusterClient target = await clusters.ForAsync(tenantId, kubernetesClusterId, ct)
-                ?? throw new InvalidOperationException(
-                    "The target cluster has no stored kubeconfig, so nothing can be applied to it.");
-
             // Generate a strong auth password and persist it in the vault.
             string password = GeneratePassword();
             await vaultService.SetRedisClusterSecretAsync(
