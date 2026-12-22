@@ -3793,6 +3793,88 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/rotate-password": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Give a MongoDB database's owner a new password in place, store it in the vault, and deliver it to the cluster's namespace and every bound deployment.",
+        "description": "The owner keeps its login and its roles; if MongoDB refuses, the old password still works and the vault keeps it. Apps holding the old password lose their next new connection until they read the new Secret. The password is never returned. Refused (409) on an adopted cluster.\n\nRequires the `databases:write` scope.",
+        "operationId": "RotateMongoDatabasePassword",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "databaseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/deployments/{deploymentId}/mongo-bindings": {
       "get": {
         "tags": [

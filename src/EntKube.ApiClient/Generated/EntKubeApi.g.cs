@@ -5051,6 +5051,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<AppSecretResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/rotate-password</c></summary>
+    public async Task<ApiResponse> RotateMongoDatabasePasswordAsync(
+        Guid mongoClusterId, Guid databaseId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/rotate-password";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/databases/{databaseId}/rotate-password</c></summary>
     public async Task<ApiResponse> RotatePostgresDatabasePasswordAsync(
         Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)

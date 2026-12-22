@@ -67,8 +67,10 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>15 → 22: the same for MongoDB clusters — deleting and unregistering a cluster,
     /// restarting it, deleting and unregistering a database, syncing credentials and removing a
     /// binding. Resizing is not among them: it answers the cluster as it now is.</para>
+    ///
+    /// <para>22 → 23: rotating a MongoDB database's password. The password is never returned.</para>
     /// </summary>
-    private const int BodylessSuccesses = 22;
+    private const int BodylessSuccesses = 23;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -403,6 +405,7 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases"] = ["400", "409", "422"],
             ["DELETE /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}"] = ["409", "422"],
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials"] = ["422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/rotate-password"] = ["409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()
