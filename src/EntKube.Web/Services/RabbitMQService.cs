@@ -2204,13 +2204,29 @@ public class RabbitMQService(
         string vhost, string? queueName, string? exchangeName,
         string k8sSecretName, CancellationToken ct = default)
     {
+        // Both ends must be this tenant's: the broker the app's user is made on, and the deployment
+        // its credentials go to. Asked before anything is recorded, a stranger's broker or app
+        // leaves nothing behind — and nothing is ever taken back from a broker that is not ours.
+        RabbitMQCluster broker = await LoadClusterAsync(tenantId, clusterId, ct);
+
+        EntKube.Contracts.Delivery.DeploymentSummary deployment =
+            await delivery.GetDeploymentAsync(tenantId, appDeploymentId, ct)
+            ?? throw new InvalidOperationException("App deployment not found.");
+
+        // And EntKube must have a way into both Kubernetes clusters: the broker's, where the user is
+        // made, and the app's, where its Secret goes. A cluster that cannot be reached could never
+        // have been given a user, nor can one be looked for there, so it is refused before anything
+        // is recorded.
+        await ClusterFor(tenantId, broker.KubernetesClusterId, ct);
+        await ClusterFor(tenantId, deployment.ClusterId, ct);
+
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         MessagingBinding binding = new()
         {
             Id = Guid.NewGuid(),
             TenantId = tenantId,
-            RabbitMQClusterId = clusterId,
+            RabbitMQClusterId = broker.Id,
             AppDeploymentId = appDeploymentId,
             Vhost = vhost,
             QueueName = queueName,
@@ -2222,10 +2238,53 @@ public class RabbitMQService(
         db.MessagingBindings.Add(binding);
         await db.SaveChangesAsync(ct);
 
-        // Sync immediately.
-        await SyncMessagingBindingAsync(tenantId, binding.Id, ct);
+        // The first sync makes the app's user, gives it rights on the vhost, vaults its password
+        // and writes the app's Secret. When any of that fails, the binding is not kept: a user
+        // made without its password vaulted could never be synced again, because every retry
+        // would ask for the user anew and the broker refuses one that exists.
+
+        try
+        {
+            await SyncMessagingBindingAsync(tenantId, binding.Id, ct);
+        }
+        catch (Exception firstSync) when (firstSync is not OperationCanceledException)
+        {
+            await TakeBackFailedBindingAsync(db, binding, broker, firstSync, ct);
+            throw;
+        }
 
         return binding;
+    }
+
+    /// <summary>
+    /// Undoes a binding whose first sync failed: its user comes off the broker, its password out
+    /// of the vault, and the binding out of EntKube. When the user cannot be taken back, the
+    /// binding is kept so that unbinding can try again, and the operator is told both reasons.
+    /// </summary>
+    private async Task TakeBackFailedBindingAsync(
+        DataServicesDbContext db, MessagingBinding binding, RabbitMQCluster broker, Exception firstSync, CancellationToken ct)
+    {
+        try
+        {
+            await RevokeBindingUserAsync(binding.TenantId, broker, binding.Id, binding.Vhost, ct);
+        }
+        catch (Exception notRevoked) when (notRevoked is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The app could not be bound: {firstSync.Message} Its user on the broker could not be "
+                + $"taken back either, so the binding is kept for unbinding later: {notRevoked.Message}",
+                firstSync);
+        }
+
+        try
+        {
+            await vaultService.DeleteRabbitMQClusterSecretAsync(
+                binding.TenantId, broker.Id, BindingPasswordVaultKey(binding.Id), ct);
+        }
+        catch { }
+
+        db.MessagingBindings.Remove(binding);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task DeleteMessagingBindingAsync(
@@ -2249,7 +2308,7 @@ public class RabbitMQService(
 
         try
         {
-            await RevokeBindingUserAsync(binding, ct);
+            await RevokeBindingUserAsync(binding.TenantId, binding.Cluster, binding.Id, binding.Vhost, ct);
         }
         catch (Exception notRevoked) when (notRevoked is not OperationCanceledException)
         {
@@ -2289,10 +2348,10 @@ public class RabbitMQService(
     /// Takes a binding's own user off its broker, by the road the first sync made it on, and
     /// throws when the user may still be there. A user that is already gone counts as revoked.
     /// </summary>
-    private async Task RevokeBindingUserAsync(MessagingBinding binding, CancellationToken ct)
+    private async Task RevokeBindingUserAsync(
+        Guid tenantId, RabbitMQCluster broker, Guid bindingId, string vhost, CancellationToken ct)
     {
-        RabbitMQCluster broker = binding.Cluster;
-        string username = BindingUsername(binding.Id);
+        string username = BindingUsername(bindingId);
 
         if (!await UseTopologyCrdsAsync(broker, ct))
         {
@@ -2326,11 +2385,11 @@ public class RabbitMQService(
         // The kinds are named in full: a cluster that also runs the MariaDB operator has a "user"
         // kind of its own.
         string k8sUserName = ToK8sName(broker.Name, "u", username);
-        Clusters.IClusterClient client = await ClusterFor(binding.TenantId, broker.KubernetesClusterId, ct);
+        Clusters.IClusterClient client = await ClusterFor(tenantId, broker.KubernetesClusterId, ct);
 
         await client.DeleteManifestAsync("users.rabbitmq.com", k8sUserName, broker.Namespace, ct);
         await client.DeleteManifestAsync(
-            "permissions.rabbitmq.com", ToK8sName(broker.Name, "perm", $"{username}-{binding.Vhost}"), broker.Namespace, ct);
+            "permissions.rabbitmq.com", ToK8sName(broker.Name, "perm", $"{username}-{vhost}"), broker.Namespace, ct);
         await client.DeleteManifestAsync("secret", $"{k8sUserName}-credentials", broker.Namespace, ct);
     }
 
