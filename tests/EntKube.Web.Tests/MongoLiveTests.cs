@@ -145,6 +145,68 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
             .Should().NotContain(["shop", "cart"], "both databases were deleted");
     }
 
+    /// <summary>
+    /// The page's "Rotate password", for real. The password changes in place: a role the owner was
+    /// given after it was created is still there, which a drop and a create again would lose. The
+    /// new password logs in and writes; the old one no longer logs in; and the Secret EntKube
+    /// keeps in the cluster's namespace holds the new password.
+    /// </summary>
+    [Fact]
+    public async Task A_rotated_password_changes_in_place_and_reaches_the_clusters_secret()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpReplicaSetAsync("mongo-rotate");
+        (MongoService sut, IClusterClient cluster, Guid tenantId, MongoCluster created, string name, string ns, string _) = stage;
+
+        MongoDatabase shop = await sut.CreateDatabaseAsync(tenantId, created.Id, "shop");
+        string oldConnection = (await sut.GetDatabaseCredentialsAsync(tenantId, shop.Id))["CONNECTION_STRING"];
+
+        // A role given to the owner after it was created, as someone might give it by hand.
+        string primaryPod = (await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(2))).Split('.')[0];
+        (await AdminMongoshOnPodAsync(stage, primaryPod,
+            $"db.getSiblingDB('admin').grantRolesToUser('{shop.Owner}', [{{ role: 'read', db: 'reports' }}]); print('ENTK_GRANTED');"))
+            .Should().Contain("ENTK_GRANTED");
+
+        await sut.RotateDatabasePasswordAsync(tenantId, created.Id, shop.Id);
+
+        Dictionary<string, string> after = await sut.GetDatabaseCredentialsAsync(tenantId, shop.Id);
+        after["CONNECTION_STRING"].Should().NotBe(oldConnection, "the rotation stored a new password");
+
+        // The new password logs in and writes.
+        (await MongoshAsync(stage, after["CONNECTION_STRING"], "db.marker.insertOne({ _id: 1 }); print('ENTK_WROTE');"))
+            .Should().Contain("ENTK_WROTE", "the owner logs in with the new password");
+
+        // The old one does not.
+        string oldLogin;
+
+        try
+        {
+            oldLogin = await MongoshAsync(stage, oldConnection, "db.marker.countDocuments(); print('ENTK_STILL_IN');");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            oldLogin = ex.Message;
+        }
+
+        output.WriteLine($"the old password's login: {oldLogin.Split('\n')[0]}");
+        oldLogin.Should().NotContain("ENTK_STILL_IN", "a rotated password must not log in any more");
+
+        // The role given by hand survived, so the owner was changed, not dropped and made again.
+        primaryPod = (await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(2))).Split('.')[0];
+        string roles = await AdminMongoshOnPodAsync(stage, primaryPod,
+            $"print('ENTK_ROLES:' + JSON.stringify(db.getSiblingDB('admin').getUser('{shop.Owner}').roles));");
+        output.WriteLine($"the owner's roles: {roles.Trim()}");
+        roles.Should().Contain("reports", "the password changes in place; the owner keeps every role it has");
+
+        // The Secret in the cluster's namespace has the new password, not the old one.
+        (await cluster.GetSecretValueAsync($"{name}-shop-credentials", "PASSWORD", ns))
+            .Should().Be(after["PASSWORD"], "the rotation delivers what it stored");
+    }
+
     // ── Standing up a replica set ──
 
     /// <summary>
