@@ -909,6 +909,27 @@ public class MongoService(
 
         string backupName = $"{mongo.Name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
 
+        // Apply a Job that runs mongodump → S3 upload. The cluster is reached first: a backup is
+        // recorded only once its Job is there to make it. A record written before, by a call that
+        // then failed, was never finished by anything, turned Completed after a day, and was
+        // offered for a restore with no archive behind it.
+
+        string s3SecretName = $"{mongo.Name}-s3-credentials";
+        StorageLink storageLink = await db.StorageLinks.FirstAsync(s => s.Id == mongo.StorageLinkId!.Value, ct);
+        Clusters.IClusterClient client = await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct);
+
+        await EnsureStorageSecretsInK8sAsync(
+            tenantId, storageLink, s3SecretName, mongo.Namespace, client, ct);
+
+        // Both managed and external clusters use the same backup manifest: the Job connects
+        // to {name}-svc (internal service) using the {name}-admin-password K8s Secret.
+        // For external clusters the user stores their admin credentials via UpdateExternalClusterSettingsAsync,
+        // which writes that same secret — no external URI required.
+        string manifest = BuildBackupManifest(backupName, mongo, storageLink, s3SecretName);
+        await client.ApplyManifestAsync(manifest, ct);
+
+        // The Job is on the cluster, so there is a backup under way to record.
+
         MongoBackup backup = new()
         {
             Id = Guid.NewGuid(),
@@ -919,23 +940,27 @@ public class MongoService(
         };
 
         db.MongoBackups.Add(backup);
-        await db.SaveChangesAsync(ct);
 
-        // Apply a Job that runs mongodump → S3 upload.
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // The page records every backup Job it finds on the cluster, and it may have listed
+            // this one in the moment since it was applied. Then the backup is already recorded,
+            // and it is running all the same: we answer with that record.
+            using DataServicesDbContext reread = dbFactory.CreateDbContext();
+            MongoBackup? recorded = await reread.MongoBackups.AsNoTracking()
+                .FirstOrDefaultAsync(b => b.MongoClusterId == mongo.Id && b.Name == backupName, ct);
 
-        string s3SecretName = $"{mongo.Name}-s3-credentials";
-        StorageLink storageLink = await db.StorageLinks.FirstAsync(s => s.Id == mongo.StorageLinkId!.Value, ct);
+            if (recorded is null)
+            {
+                throw;
+            }
 
-        await EnsureStorageSecretsInK8sAsync(
-            tenantId, storageLink, s3SecretName, mongo.Namespace,
-            await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct), ct);
-
-        // Both managed and external clusters use the same backup manifest: the Job connects
-        // to {name}-svc (internal service) using the {name}-admin-password K8s Secret.
-        // For external clusters the user stores their admin credentials via UpdateExternalClusterSettingsAsync,
-        // which writes that same secret — no external URI required.
-        string manifest = BuildBackupManifest(backupName, mongo, storageLink, s3SecretName);
-        await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct)).ApplyManifestAsync(manifest, ct);
+            return recorded;
+        }
 
         return backup;
     }
