@@ -616,9 +616,23 @@ public class MongoService(
             .FirstOrDefaultAsync(c => c.Id == mongoClusterId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("MongoDB cluster not found.");
 
-        int limit = mongo.MaxBackups > 0 ? mongo.MaxBackups : 20;
+        // Every backup Job of the cluster, because the oldest are the ones to go, and not the
+        // page's list: that holds only the newest twenty inside the retention window, so with the
+        // default maximum of twenty it never held one too many. If the Jobs cannot be listed we
+        // say so: "nothing to clean up" would be a claim about backups nobody saw.
+        List<MongoBackup> backups;
 
-        List<MongoBackup> backups = await FetchMongoBackupsFromK8sAsync(mongo, ct);
+        try
+        {
+            backups = await ListBackupJobsAsync(mongo, ct);
+        }
+        catch (Exception unlisted) when (unlisted is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The backups of {mongo.Name} could not be listed, so none were removed: {unlisted.Message}", unlisted);
+        }
+
+        int limit = mongo.MaxBackups > 0 ? mongo.MaxBackups : 20;
 
         List<MongoBackup> completed = backups
             .Where(b => b.Status == MongoBackupStatus.Completed)
@@ -2270,139 +2284,16 @@ public class MongoService(
         return null;
     }
 
+    /// <summary>
+    /// The page's view of the backups: the newest twenty inside the retention window, or none
+    /// when the cluster cannot be read, since the page also shows what the database recorded.
+    /// </summary>
     private async Task<List<MongoBackup>> FetchMongoBackupsFromK8sAsync(
         MongoCluster cluster, CancellationToken ct)
     {
         try
         {
-            // Query all jobs in the namespace — label filter is avoided because CronJob-spawned
-            // jobs may not carry the entkube.io/mongo-cluster label if the CronJob was deployed
-            // before that label was added to the jobTemplate. We identify our jobs by label OR
-            // by ownerReference pointing to this cluster's scheduled-backup CronJob.
-            string jobsJson = await (await ClusterFor(cluster.TenantId, cluster.KubernetesClusterId, ct)).GetJsonAsync(
-                "jobs", cluster.Namespace, ct: ct);
-
-            using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(jobsJson);
-            System.Text.Json.JsonElement root = doc.RootElement;
-
-            if (!root.TryGetProperty("items", out System.Text.Json.JsonElement items))
-                return [];
-
-            string scheduledCronJobName = $"{cluster.Name}-scheduled-backup";
-            List<MongoBackup> result = [];
-
-            foreach (System.Text.Json.JsonElement item in items.EnumerateArray())
-            {
-                if (!item.TryGetProperty("metadata", out System.Text.Json.JsonElement meta))
-                    continue;
-
-                string? name = meta.TryGetProperty("name", out System.Text.Json.JsonElement nameEl)
-                    ? nameEl.GetString() : null;
-                if (string.IsNullOrEmpty(name))
-                    continue;
-
-                bool hasClusterLabel = false;
-                bool isScheduled = false;
-
-                if (meta.TryGetProperty("labels", out System.Text.Json.JsonElement labels))
-                {
-                    // Skip restore and s3-prune jobs.
-                    if (labels.TryGetProperty("entkube.io/restore-source", out _)
-                        || labels.TryGetProperty("entkube.io/restore-type", out _)
-                        || (labels.TryGetProperty("entkube.io/job-type", out System.Text.Json.JsonElement jobTypeEl)
-                            && jobTypeEl.GetString() == "s3-prune"))
-                        continue;
-
-                    if (labels.TryGetProperty("entkube.io/mongo-cluster", out System.Text.Json.JsonElement clusterLabel)
-                        && clusterLabel.GetString() == cluster.Name)
-                        hasClusterLabel = true;
-                }
-
-                // Check ownerReferences: jobs from our scheduled CronJob belong to this cluster
-                // even when the label is absent (older CronJob deployments).
-                if (meta.TryGetProperty("ownerReferences", out System.Text.Json.JsonElement owners)
-                    && owners.ValueKind == System.Text.Json.JsonValueKind.Array)
-                {
-                    foreach (System.Text.Json.JsonElement owner in owners.EnumerateArray())
-                    {
-                        bool isCronJob = owner.TryGetProperty("kind", out System.Text.Json.JsonElement kindEl)
-                            && kindEl.GetString() == "CronJob";
-                        bool isOurCronJob = owner.TryGetProperty("name", out System.Text.Json.JsonElement ownerNameEl)
-                            && ownerNameEl.GetString() == scheduledCronJobName;
-
-                        if (isCronJob)
-                        {
-                            isScheduled = true;
-                            if (isOurCronJob)
-                                hasClusterLabel = true; // treat as belonging to this cluster
-                            break;
-                        }
-                    }
-                }
-
-                // Skip jobs that don't belong to this cluster.
-                if (!hasClusterLabel)
-                    continue;
-
-                MongoBackupStatus status = MongoBackupStatus.Running;
-                DateTime? startedAt = null;
-                DateTime? completedAt = null;
-
-                if (item.TryGetProperty("status", out System.Text.Json.JsonElement jobStatus))
-                {
-                    if (jobStatus.TryGetProperty("startTime", out System.Text.Json.JsonElement startEl)
-                        && DateTime.TryParse(startEl.GetString(), null,
-                            System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedStart))
-                        startedAt = parsedStart;
-
-                    if (jobStatus.TryGetProperty("completionTime", out System.Text.Json.JsonElement doneEl)
-                        && DateTime.TryParse(doneEl.GetString(), null,
-                            System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedDone))
-                        completedAt = parsedDone;
-
-                    if (jobStatus.TryGetProperty("succeeded", out System.Text.Json.JsonElement succEl)
-                        && succEl.TryGetInt32(out int succeededCount) && succeededCount > 0)
-                        status = MongoBackupStatus.Completed;
-                    else if (jobStatus.TryGetProperty("failed", out System.Text.Json.JsonElement failEl)
-                        && failEl.TryGetInt32(out int failedCount) && failedCount > 0)
-                        status = MongoBackupStatus.Failed;
-                    else if (completedAt.HasValue)
-                    {
-                        // completionTime is set but succeeded/failed counts not yet visible —
-                        // check conditions array for a definitive Complete or Failed signal.
-                        if (jobStatus.TryGetProperty("conditions", out System.Text.Json.JsonElement conds)
-                            && conds.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (System.Text.Json.JsonElement cond in conds.EnumerateArray())
-                            {
-                                bool isTrue = cond.TryGetProperty("status", out System.Text.Json.JsonElement condStatus)
-                                    && condStatus.GetString() == "True";
-                                if (!isTrue) continue;
-                                if (cond.TryGetProperty("type", out System.Text.Json.JsonElement condType))
-                                {
-                                    string? t = condType.GetString();
-                                    if (t == "Complete") { status = MongoBackupStatus.Completed; break; }
-                                    if (t == "Failed") { status = MongoBackupStatus.Failed; break; }
-                                }
-                            }
-                        }
-                        // If still undecided but completionTime is set, treat as completed.
-                        if (status == MongoBackupStatus.Running)
-                            status = MongoBackupStatus.Completed;
-                    }
-                }
-
-                result.Add(new MongoBackup
-                {
-                    Id = Guid.Empty,
-                    MongoClusterId = cluster.Id,
-                    Name = name,
-                    Type = isScheduled ? MongoBackupType.Scheduled : MongoBackupType.OnDemand,
-                    Status = status,
-                    StartedAt = startedAt ?? DateTime.UtcNow,
-                    CompletedAt = completedAt
-                });
-            }
+            List<MongoBackup> result = await ListBackupJobsAsync(cluster, ct);
 
             DateTime cutoff = DateTime.UtcNow.AddDays(-cluster.RetentionDays);
             return [.. result
@@ -2414,6 +2305,146 @@ public class MongoService(
         {
             return [];
         }
+    }
+
+    /// <summary>
+    /// Every backup Job of the cluster on Kubernetes, scheduled and on demand, whatever its age.
+    /// A cluster that cannot be read throws, so a caller acting on the list never mistakes an
+    /// unreadable cluster for one without backups.
+    /// </summary>
+    private async Task<List<MongoBackup>> ListBackupJobsAsync(
+        MongoCluster cluster, CancellationToken ct)
+    {
+        // Query all jobs in the namespace — label filter is avoided because CronJob-spawned
+        // jobs may not carry the entkube.io/mongo-cluster label if the CronJob was deployed
+        // before that label was added to the jobTemplate. We identify our jobs by label OR
+        // by ownerReference pointing to this cluster's scheduled-backup CronJob.
+        string jobsJson = await (await ClusterFor(cluster.TenantId, cluster.KubernetesClusterId, ct)).GetJsonAsync(
+            "jobs", cluster.Namespace, ct: ct);
+
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(jobsJson);
+        System.Text.Json.JsonElement root = doc.RootElement;
+
+        if (!root.TryGetProperty("items", out System.Text.Json.JsonElement items))
+            return [];
+
+        string scheduledCronJobName = $"{cluster.Name}-scheduled-backup";
+        List<MongoBackup> result = [];
+
+        foreach (System.Text.Json.JsonElement item in items.EnumerateArray())
+        {
+            if (!item.TryGetProperty("metadata", out System.Text.Json.JsonElement meta))
+                continue;
+
+            string? name = meta.TryGetProperty("name", out System.Text.Json.JsonElement nameEl)
+                ? nameEl.GetString() : null;
+            if (string.IsNullOrEmpty(name))
+                continue;
+
+            bool hasClusterLabel = false;
+            bool isScheduled = false;
+
+            if (meta.TryGetProperty("labels", out System.Text.Json.JsonElement labels))
+            {
+                // Skip restore and s3-prune jobs.
+                if (labels.TryGetProperty("entkube.io/restore-source", out _)
+                    || labels.TryGetProperty("entkube.io/restore-type", out _)
+                    || (labels.TryGetProperty("entkube.io/job-type", out System.Text.Json.JsonElement jobTypeEl)
+                        && jobTypeEl.GetString() == "s3-prune"))
+                    continue;
+
+                if (labels.TryGetProperty("entkube.io/mongo-cluster", out System.Text.Json.JsonElement clusterLabel)
+                    && clusterLabel.GetString() == cluster.Name)
+                    hasClusterLabel = true;
+            }
+
+            // Check ownerReferences: jobs from our scheduled CronJob belong to this cluster
+            // even when the label is absent (older CronJob deployments).
+            if (meta.TryGetProperty("ownerReferences", out System.Text.Json.JsonElement owners)
+                && owners.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (System.Text.Json.JsonElement owner in owners.EnumerateArray())
+                {
+                    bool isCronJob = owner.TryGetProperty("kind", out System.Text.Json.JsonElement kindEl)
+                        && kindEl.GetString() == "CronJob";
+                    bool isOurCronJob = owner.TryGetProperty("name", out System.Text.Json.JsonElement ownerNameEl)
+                        && ownerNameEl.GetString() == scheduledCronJobName;
+
+                    if (isCronJob)
+                    {
+                        isScheduled = true;
+                        if (isOurCronJob)
+                            hasClusterLabel = true; // treat as belonging to this cluster
+                        break;
+                    }
+                }
+            }
+
+            // Skip jobs that don't belong to this cluster.
+            if (!hasClusterLabel)
+                continue;
+
+            MongoBackupStatus status = MongoBackupStatus.Running;
+            DateTime? startedAt = null;
+            DateTime? completedAt = null;
+
+            if (item.TryGetProperty("status", out System.Text.Json.JsonElement jobStatus))
+            {
+                if (jobStatus.TryGetProperty("startTime", out System.Text.Json.JsonElement startEl)
+                    && DateTime.TryParse(startEl.GetString(), null,
+                        System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedStart))
+                    startedAt = parsedStart;
+
+                if (jobStatus.TryGetProperty("completionTime", out System.Text.Json.JsonElement doneEl)
+                    && DateTime.TryParse(doneEl.GetString(), null,
+                        System.Globalization.DateTimeStyles.RoundtripKind, out DateTime parsedDone))
+                    completedAt = parsedDone;
+
+                if (jobStatus.TryGetProperty("succeeded", out System.Text.Json.JsonElement succEl)
+                    && succEl.TryGetInt32(out int succeededCount) && succeededCount > 0)
+                    status = MongoBackupStatus.Completed;
+                else if (jobStatus.TryGetProperty("failed", out System.Text.Json.JsonElement failEl)
+                    && failEl.TryGetInt32(out int failedCount) && failedCount > 0)
+                    status = MongoBackupStatus.Failed;
+                else if (completedAt.HasValue)
+                {
+                    // completionTime is set but succeeded/failed counts not yet visible —
+                    // check conditions array for a definitive Complete or Failed signal.
+                    if (jobStatus.TryGetProperty("conditions", out System.Text.Json.JsonElement conds)
+                        && conds.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (System.Text.Json.JsonElement cond in conds.EnumerateArray())
+                        {
+                            bool isTrue = cond.TryGetProperty("status", out System.Text.Json.JsonElement condStatus)
+                                && condStatus.GetString() == "True";
+                            if (!isTrue) continue;
+                            if (cond.TryGetProperty("type", out System.Text.Json.JsonElement condType))
+                            {
+                                string? t = condType.GetString();
+                                if (t == "Complete") { status = MongoBackupStatus.Completed; break; }
+                                if (t == "Failed") { status = MongoBackupStatus.Failed; break; }
+                            }
+                        }
+                    }
+                    // If still undecided but completionTime is set, treat as completed.
+                    if (status == MongoBackupStatus.Running)
+                        status = MongoBackupStatus.Completed;
+                }
+            }
+
+            result.Add(new MongoBackup
+            {
+                Id = Guid.Empty,
+                MongoClusterId = cluster.Id,
+                Name = name,
+                Type = isScheduled ? MongoBackupType.Scheduled : MongoBackupType.OnDemand,
+                Status = status,
+                StartedAt = startedAt ?? DateTime.UtcNow,
+                CompletedAt = completedAt
+            });
+        }
+
+        return result;
     }
 
     private async Task PersistMongoBackupsAsync(
