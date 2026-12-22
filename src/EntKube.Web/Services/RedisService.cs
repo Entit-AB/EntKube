@@ -523,13 +523,31 @@ public class RedisService(
         cluster.Status = RedisClusterStatus.Deleting;
         await db.SaveChangesAsync(ct);
 
+        // One action, one acknowledgment: the Redis, its password and its users file are one
+        // decision the operator made by pressing Delete.
+        using IDisposable? operation = gate?.BeginOperation("delete a Redis cluster");
+
         try
         {
             Clusters.IClusterClient target = await clusters.ForAsync(tenantId, cluster.KubernetesClusterId, ct)
                 ?? throw new InvalidOperationException(
                     "The cluster has no stored kubeconfig, so the RedisCluster cannot be removed from it.");
 
+            // The Redis goes first. If the cluster refuses, the Redis may still be running, and its
+            // password must not be taken from under it.
             await target.DeleteManifestAsync("rediscluster", cluster.Name, cluster.Namespace, ct);
+
+            // Then what EntKube put beside it when it was made: the Secret holding the admin
+            // password, and — when it gives each app its own user — the file of their password
+            // hashes. Left behind, the admin password stayed readable in the namespace long after
+            // the Redis and its record were gone.
+            await target.DeleteManifestAsync("secret", $"{cluster.Name}-auth", cluster.Namespace, ct);
+
+            if (cluster.PerAppUsers)
+            {
+                await target.DeleteManifestAsync(
+                    "configmap", RedisAcl.UsersConfigMapName(cluster.Name), cluster.Namespace, ct);
+            }
         }
         catch (Exception ex)
         {
