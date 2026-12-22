@@ -16,6 +16,15 @@
   <ItemGroup>
     <!-- Same client and version as the management plane, so the two never disagree about the API. -->
     <PackageReference Include="KubernetesClient" Version="19.0.2" />
+    <!--
+      CVE-2026-142212 (GHSA-r5w3-c3gf-w53h, high): YamlDotNet hashes nested nodes recursively, so
+      a deeply nested YAML document exhausts the stack. Fixed in 18.1.2; every version before it is
+      in range. YamlDotNet 16.3.0 arrives here only through KubernetesClient, which has no release
+      that asks for a fixed version, so it is pinned on this project. KubernetesClient implements
+      no type inspector of its own, which is the one thing YamlDotNet 18 changed incompatibly.
+      Drop the pin when KubernetesClient asks for 18.1.2 or later.
+    -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
 </Project>

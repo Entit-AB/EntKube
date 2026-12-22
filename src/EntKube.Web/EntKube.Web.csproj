@@ -43,7 +43,15 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.1" />
     <PackageReference Include="StackExchange.Redis" Version="2.8.16" />
     <PackageReference Include="SSH.NET" Version="2026.0.0" />
-    <PackageReference Include="YamlDotNet" Version="17.1.0" />
+    <!--
+      ⚠️ 18.1.2, because of CVE-2026-142212 (GHSA-r5w3-c3gf-w53h, high): YamlDotNet hashes nested
+      nodes recursively, so a deeply nested YAML document exhausts the stack. Fixed in 18.1.2;
+      every version before it is in range. The advisory is dated 2026-12-02, but NuGet's audit
+      only began flagging it between main's builds of 2026-12-21 and 2026-12-22; the image could
+      not be built from then until this bump. 18.0 changed ITypeInspector, which nothing here or
+      in KubernetesClient implements. 18.1 also gives deserializing a default depth limit of 130.
+    -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.1" />
     <ProjectReference Include="..\EntKube.Telemetry\EntKube.Telemetry.csproj" />
     <ProjectReference Include="..\EntKube.Contracts\EntKube.Contracts.csproj" />
