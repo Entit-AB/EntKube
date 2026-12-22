@@ -2722,6 +2722,35 @@ public sealed record MongoClusterResponse(
 public sealed record MongoClusterListResponse(IReadOnlyList<MongoClusterResponse> Clusters);
 
 /// <summary>
+/// One backup of a MongoDB cluster: a Job that dumped it and uploaded the archive to its backup
+/// storage. <c>type</c> is OnDemand or Scheduled; <c>status</c> is Running, Completed or Failed.
+/// </summary>
+public sealed record MongoBackupResponse(
+    Guid Id, string Name, string Type, string Status, DateTime StartedAt, DateTime? CompletedAt)
+{
+    public static MongoBackupResponse From(EntKube.Contracts.DataServices.MongoBackupView b) =>
+        new(b.Id, b.Name, b.Type, b.Status, b.StartedAt, b.CompletedAt);
+}
+
+/// <summary>A MongoDB cluster's backups, newest first.</summary>
+public sealed record MongoBackupListResponse(IReadOnlyList<MongoBackupResponse> Backups);
+
+/// <summary>
+/// A MongoDB cluster's scheduled-backup CronJob as the cluster holds it. <c>problem</c> says in plain
+/// words what is wrong, when anything is; null means it exists, is not suspended, and has fired.
+/// </summary>
+public sealed record MongoBackupScheduleResponse(
+    bool Exists, string? AppliedSchedule, bool Suspended,
+    DateTime? LastScheduleTime, DateTime? LastSuccessfulTime, int ActiveJobs, string? Problem)
+{
+    public static MongoBackupScheduleResponse From(EntKube.Contracts.DataServices.MongoBackupScheduleView s) =>
+        new(s.Exists, s.AppliedSchedule, s.Suspended, s.LastScheduleTime, s.LastSuccessfulTime, s.ActiveJobs, s.Problem);
+}
+
+/// <summary>How many backups a cleanup deleted, and how many completed ones it keeps.</summary>
+public sealed record MongoBackupCleanupResponse(int Removed, int Limit);
+
+/// <summary>
 /// A database in a MongoDB cluster. <c>credentialsSecretName</c> is the Secret in the cluster's
 /// namespace that carries HOST, PORT, DATABASE, USERNAME, PASSWORD and CONNECTION_STRING; none of
 /// them is ever returned. <c>status</c> is Creating, Ready or Failed.

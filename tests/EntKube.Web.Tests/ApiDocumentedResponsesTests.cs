@@ -406,6 +406,10 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["DELETE /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}"] = ["409", "422"],
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials"] = ["422"],
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/rotate-password"] = ["409", "422"],
+            ["GET /api/v1/mongo-clusters/{mongoClusterId}/backups"] = ["422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/backups"] = ["409", "422"],
+            ["PUT /api/v1/mongo-clusters/{mongoClusterId}/backup-settings"] = ["400", "409", "422"],
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/backups/cleanup"] = ["422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

@@ -3875,6 +3875,385 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/mongo-clusters/{mongoClusterId}/backups": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List a MongoDB cluster's backups, newest first, after reading which backup Jobs ran on the cluster and how they ended.",
+        "description": "Backups whose Jobs Kubernetes has since removed are listed as EntKube recorded them. Reading deletes nothing. When the cluster's Jobs cannot be read the answer is 422 with the reason, never an empty list.\n\nRequires the `databases:read` scope.",
+        "operationId": "ListMongoBackups",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoBackupListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Back up a MongoDB cluster now: a Job dumps it and uploads the archive to its backup storage. The backup runs on; `ListMongoBackups` shows when it completes.",
+        "description": "Refused (409) for a cluster without backup storage. The backup is recorded only once its Job is on the cluster.\n\nRequires the `databases:write` scope.",
+        "operationId": "BackUpMongoCluster",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoBackupResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/backup-schedule": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Check a MongoDB cluster's scheduled-backup CronJob on the cluster: whether it exists, is suspended, and when it last fired and succeeded.",
+        "description": "A stored schedule only means EntKube intends one; the CronJob is what fires. `problem` says in plain words what is wrong, including when there is no schedule, no backup storage, or no way to read the cluster.\n\nRequires the `databases:read` scope.",
+        "operationId": "GetMongoBackupSchedule",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoBackupScheduleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/backup-settings": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Set a MongoDB cluster's backup schedule, how many days of backups to keep, and how many completed backups a cleanup keeps.",
+        "description": "What is not sent stays as it is; an empty `schedule` stops scheduled backups. `schedule` is a cron of five fields, or six with seconds first, whose seconds are dropped. A schedule needs backup storage (409 without). Applied to the cluster at once when it has backup storage; refused (422) before anything is saved when EntKube cannot reach it.\n\nRequires the `databases:write` scope.",
+        "operationId": "SetMongoBackupSettings",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MongoBackupSettingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/mongo-clusters/{mongoClusterId}/backups/cleanup": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a MongoDB cluster's oldest completed backups beyond its `maxBackups`; running and failed backups are kept.",
+        "description": "Removes each backup's Job and EntKube's record of it, so it can no longer be restored from the portal; its archive stays in the bucket. Refused (422) when the cluster's backup Jobs cannot be listed.\n\nRequires the `databases:manage` scope.",
+        "operationId": "CleanUpMongoBackups",
+        "parameters": [
+          {
+            "name": "mongoClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MongoBackupCleanupResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "it deletes backups, and a deleted backup can no longer be restored from the portal"
+      }
+    },
     "/api/v1/deployments/{deploymentId}/mongo-bindings": {
       "get": {
         "tags": [
@@ -16667,6 +17046,170 @@
           },
           "yaml": {
             "type": "string"
+          }
+        }
+      },
+      "MongoBackupCleanupResponse": {
+        "required": [
+          "removed",
+          "limit"
+        ],
+        "type": "object",
+        "properties": {
+          "removed": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "limit": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "MongoBackupListResponse": {
+        "required": [
+          "backups"
+        ],
+        "type": "object",
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MongoBackupResponse"
+            }
+          }
+        }
+      },
+      "MongoBackupResponse": {
+        "required": [
+          "id",
+          "name",
+          "type",
+          "status",
+          "startedAt",
+          "completedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "MongoBackupScheduleResponse": {
+        "required": [
+          "exists",
+          "appliedSchedule",
+          "suspended",
+          "lastScheduleTime",
+          "lastSuccessfulTime",
+          "activeJobs",
+          "problem"
+        ],
+        "type": "object",
+        "properties": {
+          "exists": {
+            "type": "boolean"
+          },
+          "appliedSchedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "lastScheduleTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "lastSuccessfulTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "activeJobs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "problem": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "MongoBackupSettingsInput": {
+        "required": [
+          "schedule",
+          "retentionDays",
+          "maxBackups"
+        ],
+        "type": "object",
+        "properties": {
+          "schedule": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "retentionDays": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxBackups": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },

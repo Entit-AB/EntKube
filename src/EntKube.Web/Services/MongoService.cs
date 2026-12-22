@@ -604,6 +604,53 @@ public class MongoService(
     }
 
     /// <summary>
+    /// Every backup EntKube knows of for a cluster, newest first, for a caller that has no page.
+    ///
+    /// <para>The cluster's backup Jobs are read first: they say which backups ran and how they
+    /// ended. Those not yet recorded are recorded, as the page records them, and then the list is
+    /// what EntKube has recorded, which still holds backups whose Jobs Kubernetes has removed.</para>
+    ///
+    /// <para>Unlike the page's visit, this deletes nothing: no backup past the retention window is
+    /// removed, and no Job is started to remove an archive. When the Jobs cannot be read we say
+    /// so, because a list of what happened to be recorded could show a backup Running that failed
+    /// long ago.</para>
+    /// </summary>
+    public async Task<List<MongoBackup>> ListBackupsAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default)
+    {
+        using DataServicesDbContext db = dbFactory.CreateDbContext();
+
+        MongoCluster mongo = await db.MongoClusters
+            .Include(c => c.KubernetesCluster)
+            .FirstOrDefaultAsync(c => c.Id == mongoClusterId && c.TenantId == tenantId, ct)
+            ?? throw new InvalidOperationException("MongoDB cluster not found.");
+
+        // First we ask the cluster which backup Jobs it has and how each one ended.
+        List<MongoBackup> jobs;
+
+        try
+        {
+            jobs = await ListBackupJobsAsync(mongo, ct);
+        }
+        catch (Exception unread) when (unread is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The backup Jobs of {mongo.Name} could not be read, so whether its backups ran is not known: {unread.Message}",
+                unread);
+        }
+
+        // Then we record what we learned, so a backup outlives its Job, which Kubernetes removes
+        // after a day or a week.
+        await PersistMongoBackupsAsync(mongo.Id, jobs, ct);
+
+        // The answer is every recorded backup, the newest first.
+        return await db.MongoBackups.AsNoTracking()
+            .Where(b => b.MongoClusterId == mongo.Id)
+            .OrderByDescending(b => b.StartedAt)
+            .ToListAsync(ct);
+    }
+
+    /// <summary>
     /// Removes the oldest completed backup Jobs from Kubernetes beyond the MaxBackups limit.
     /// Does not affect backup data in S3 — use S3 lifecycle rules for that.
     /// </summary>
