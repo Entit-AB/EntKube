@@ -63,6 +63,24 @@ public sealed record MongoBindingView(
     Guid Id, Guid DatabaseId, string DatabaseName, Guid MongoClusterId, string MongoClusterName,
     string SecretName, bool SyncEnabled, DateTime? LastSyncedAt, DateTime CreatedAt);
 
+/// <summary>
+/// One backup of a MongoDB cluster: a Job that dumped it and uploaded the archive to its bucket.
+/// <c>Type</c> is OnDemand or Scheduled; <c>Status</c> is Running, Completed or Failed.
+/// </summary>
+public sealed record MongoBackupView(
+    Guid Id, string Name, string Type, string Status, DateTime StartedAt, DateTime? CompletedAt);
+
+/// <summary>
+/// The scheduled-backup CronJob as the cluster holds it. A stored schedule only means EntKube intends
+/// one; this is what fires. <c>Problem</c> says in plain words what is wrong, when anything is.
+/// </summary>
+public sealed record MongoBackupScheduleView(
+    bool Exists, string? AppliedSchedule, bool Suspended,
+    DateTime? LastScheduleTime, DateTime? LastSuccessfulTime, int ActiveJobs, string? Problem);
+
+/// <summary>What a cleanup removed, and the number of completed backups it keeps.</summary>
+public sealed record MongoBackupCleanup(int Removed, int Limit);
+
 /// <summary>What a new MongoDB cluster is to be, as the Databases tab's form asks for it.</summary>
 /// <param name="Members">1, 3 or 5; 3 when not given.</param>
 /// <param name="MongoVersion">6.x to 8.x, as X.Y.Z or X.Y; 8.3.2 when not given.</param>
@@ -148,6 +166,31 @@ public interface IMongoOperations
     /// namespace and every bound deployment. Refused on an adopted cluster.
     /// </summary>
     Task<MongoChange> RotatePasswordAsync(Guid tenantId, Guid mongoClusterId, Guid databaseId, CancellationToken ct = default);
+
+    // Backups.
+
+    /// <summary>
+    /// Every backup EntKube knows of, newest first, after reading the cluster's backup Jobs;
+    /// refused when they cannot be read. Nothing is deleted by reading.
+    /// </summary>
+    Task<MongoChange<IReadOnlyList<MongoBackupView>>> ListBackupsAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default);
+
+    /// <summary>What the cluster's scheduled-backup CronJob is doing, or what is wrong with it.</summary>
+    Task<MongoChange<MongoBackupScheduleView>> GetBackupScheduleAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default);
+
+    /// <summary>Starts a backup to the cluster's bucket; refused without one.</summary>
+    Task<MongoChange<MongoBackupView>> BackUpAsync(Guid tenantId, Guid mongoClusterId, CancellationToken ct = default);
+
+    /// <summary>
+    /// What is not sent stays as it is; an empty <paramref name="schedule"/> stops scheduled backups.
+    /// </summary>
+    Task<MongoChange<MongoClusterView>> SetBackupSettingsAsync(
+        Guid tenantId, Guid mongoClusterId, string? schedule, int? retentionDays, int? maxBackups, CancellationToken ct = default);
+
+    /// <summary>Removes the oldest completed backup Jobs beyond the cluster's maximum.</summary>
+    Task<MongoChange<MongoBackupCleanup>> CleanUpBackupsAsync(Guid tenantId, Guid mongoClusterId, CancellationToken ct = default);
 
     /// <summary>The deployment's MongoDB bindings, or null when the deployment is not the tenant's.</summary>
     Task<IReadOnlyList<MongoBindingView>?> ListBindingsAsync(Guid tenantId, Guid deploymentId, CancellationToken ct = default);

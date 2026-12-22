@@ -2429,6 +2429,83 @@ public sealed record ManifestResponse
     public string? Yaml { get; init; }
 }
 
+/// <summary>The <c>MongoBackupCleanupResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBackupCleanupResponse
+{
+    [JsonPropertyName("removed")]
+    public int Removed { get; init; }
+
+    [JsonPropertyName("limit")]
+    public int Limit { get; init; }
+}
+
+/// <summary>The <c>MongoBackupListResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBackupListResponse
+{
+    [JsonPropertyName("backups")]
+    public IReadOnlyList<MongoBackupResponse?>? Backups { get; init; }
+}
+
+/// <summary>The <c>MongoBackupResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBackupResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("startedAt")]
+    public DateTime StartedAt { get; init; }
+
+    [JsonPropertyName("completedAt")]
+    public DateTime? CompletedAt { get; init; }
+}
+
+/// <summary>The <c>MongoBackupScheduleResponse</c> schema, as the document defines it.</summary>
+public sealed record MongoBackupScheduleResponse
+{
+    [JsonPropertyName("exists")]
+    public bool Exists { get; init; }
+
+    [JsonPropertyName("appliedSchedule")]
+    public string? AppliedSchedule { get; init; }
+
+    [JsonPropertyName("suspended")]
+    public bool Suspended { get; init; }
+
+    [JsonPropertyName("lastScheduleTime")]
+    public DateTime? LastScheduleTime { get; init; }
+
+    [JsonPropertyName("lastSuccessfulTime")]
+    public DateTime? LastSuccessfulTime { get; init; }
+
+    [JsonPropertyName("activeJobs")]
+    public int ActiveJobs { get; init; }
+
+    [JsonPropertyName("problem")]
+    public string? Problem { get; init; }
+}
+
+/// <summary>The <c>MongoBackupSettingsInput</c> schema, as the document defines it.</summary>
+public sealed record MongoBackupSettingsInput
+{
+    [JsonPropertyName("schedule")]
+    public string? Schedule { get; init; }
+
+    [JsonPropertyName("retentionDays")]
+    public int? RetentionDays { get; init; }
+
+    [JsonPropertyName("maxBackups")]
+    public int? MaxBackups { get; init; }
+}
+
 /// <summary>The <c>MongoBindingAddedResponse</c> schema, as the document defines it.</summary>
 public sealed record MongoBindingAddedResponse
 {
@@ -3992,6 +4069,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<GovernanceApplyResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/backups</c></summary>
+    public async Task<ApiResponse<MongoBackupResponse>> BackUpMongoClusterAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/backups";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<MongoBackupResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/backups</c></summary>
     public async Task<ApiResponse<PostgresBackupResponse>> BackUpPostgresClusterAsync(
         Guid postgresClusterId, CancellationToken ct = default)
@@ -4040,6 +4127,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<AppSecretResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/backups/cleanup</c></summary>
+    public async Task<ApiResponse<MongoBackupCleanupResponse>> CleanUpMongoBackupsAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/backups/cleanup";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<MongoBackupCleanupResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/backups/cleanup</c></summary>
@@ -4358,6 +4455,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoResultsResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/mongo-clusters/{mongoClusterId}/backup-schedule</c></summary>
+    public async Task<ApiResponse<MongoBackupScheduleResponse>> GetMongoBackupScheduleAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/backup-schedule";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<MongoBackupScheduleResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/mongo-clusters/{mongoClusterId}</c></summary>
     public async Task<ApiResponse<MongoClusterDetailResponse>> GetMongoClusterAsync(
         Guid mongoClusterId, CancellationToken ct = default)
@@ -4662,6 +4769,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<KyvernoPolicyListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/mongo-clusters/{mongoClusterId}/backups</c></summary>
+    public async Task<ApiResponse<MongoBackupListResponse>> ListMongoBackupsAsync(
+        Guid mongoClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/backups";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<MongoBackupListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/deployments/{deploymentId}/mongo-bindings</c></summary>
@@ -5273,6 +5390,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<KyvernoPolicyChangeResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/mongo-clusters/{mongoClusterId}/backup-settings</c></summary>
+    public async Task<ApiResponse<MongoClusterResponse>> SetMongoBackupSettingsAsync(
+        Guid mongoClusterId, MongoBackupSettingsInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/mongo-clusters/{Uri.EscapeDataString(mongoClusterId.ToString())}/backup-settings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<MongoClusterResponse>.From(result);
     }
 
     /// <summary><c>PUT /api/v1/postgres-clusters/{postgresClusterId}/backup-settings</c></summary>

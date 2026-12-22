@@ -871,6 +871,85 @@ public static class PublicApiEndpoints
             .RequireApiScope("RotateMongoDatabasePassword", ApiScopes.DatabasesWrite,
                 StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
+        // Backups. Restores, upgrades and migrations stay on the page until each is reproduced
+        // live on a cluster and found safe.
+
+        api.MapGet("/mongo-clusters/{mongoClusterId:guid}/backups",
+            async Task<Results<Ok<MongoBackupListResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.ListBackupsAsync(tenantId, mongoClusterId, ct),
+                backups => new MongoBackupListResponse([.. backups.Select(MongoBackupResponse.From)]));
+        }).WithSummary("List a MongoDB cluster's backups, newest first, after reading which backup Jobs ran on the cluster and how they ended.")
+            .WithDescription("Backups whose Jobs Kubernetes has since removed are listed as EntKube recorded them. Reading deletes nothing. "
+                + "When the cluster's Jobs cannot be read the answer is 422 with the reason, never an empty list.")
+            .RequireApiScope("ListMongoBackups", ApiScopes.DatabasesRead, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/mongo-clusters/{mongoClusterId:guid}/backup-schedule",
+            async Task<Results<Ok<MongoBackupScheduleResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return MongoAnswer(await mongo.GetBackupScheduleAsync(tenantId, mongoClusterId, ct), MongoBackupScheduleResponse.From);
+        }).WithSummary("Check a MongoDB cluster's scheduled-backup CronJob on the cluster: whether it exists, is suspended, and when it last fired and succeeded.")
+            .WithDescription("A stored schedule only means EntKube intends one; the CronJob is what fires. `problem` says in plain words what is wrong, "
+                + "including when there is no schedule, no backup storage, or no way to read the cluster.")
+            .RequireApiScope("GetMongoBackupSchedule", ApiScopes.DatabasesRead);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/backups",
+            async Task<Results<Ok<MongoBackupResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.BackUpAsync(principal.TenantId, mongoClusterId, ct), MongoBackupResponse.From);
+        }).WithSummary("Back up a MongoDB cluster now: a Job dumps it and uploads the archive to its backup storage. The backup runs on; `ListMongoBackups` shows when it completes.")
+            .WithDescription("Refused (409) for a cluster without backup storage. The backup is recorded only once its Job is on the cluster.")
+            .RequireApiScope("BackUpMongoCluster", ApiScopes.DatabasesWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPut("/mongo-clusters/{mongoClusterId:guid}/backup-settings",
+            async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, MongoBackupSettingsInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.SetBackupSettingsAsync(
+                    principal.TenantId, mongoClusterId, input.Schedule, input.RetentionDays, input.MaxBackups, ct),
+                MongoClusterResponse.From);
+        }).WithSummary("Set a MongoDB cluster's backup schedule, how many days of backups to keep, and how many completed backups a cleanup keeps.")
+            .WithDescription("What is not sent stays as it is; an empty `schedule` stops scheduled backups. `schedule` is a cron of five fields, or six with seconds first, "
+                + "whose seconds are dropped. A schedule needs backup storage (409 without). Applied to the cluster at once when it has backup storage; "
+                + "refused (422) before anything is saved when EntKube cannot reach it.")
+            .RequireApiScope("SetMongoBackupSettings", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/mongo-clusters/{mongoClusterId:guid}/backups/cleanup",
+            async Task<Results<Ok<MongoBackupCleanupResponse>, NotFound, ProblemHttpResult>> (
+            Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return MongoAnswer(await mongo.CleanUpBackupsAsync(principal.TenantId, mongoClusterId, ct),
+                cleanup => new MongoBackupCleanupResponse(cleanup.Removed, cleanup.Limit));
+        }).WithSummary("Delete a MongoDB cluster's oldest completed backups beyond its `maxBackups`; running and failed backups are kept.")
+            .WithDescription("Removes each backup's Job and EntKube's record of it, so it can no longer be restored from the portal; its archive stays in the bucket. "
+                + "Refused (422) when the cluster's backup Jobs cannot be listed.")
+            .ForAgents(AgentExposure.Destructive, "it deletes backups, and a deleted backup can no longer be restored from the portal")
+            .RequireApiScope("CleanUpMongoBackups", ApiScopes.DatabasesManage, StatusCodes.Status422UnprocessableEntity);
+
         api.MapGet("/deployments/{deploymentId:guid}/mongo-bindings",
             async Task<Results<Ok<MongoBindingListResponse>, NotFound>> (
             Guid deploymentId, HttpContext ctx,
@@ -3359,6 +3438,9 @@ public static class PublicApiEndpoints
 
     /// <summary>The database to bind, and the Secret in the deployment's namespace to deliver it in.</summary>
     public sealed record MongoBindingInput(Guid DatabaseId, string? SecretName);
+
+    /// <summary>A MongoDB cluster's backup settings; what is not sent stays as it is.</summary>
+    public sealed record MongoBackupSettingsInput(string? Schedule, int? RetentionDays, int? MaxBackups);
 
     /// <summary>
     /// A request about a MongoDB cluster as an answer: not the tenant's is 404, a request the page

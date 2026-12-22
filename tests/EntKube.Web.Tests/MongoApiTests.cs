@@ -599,6 +599,137 @@ public sealed class MongoApiTests : IDisposable
         theirs.Should().Be(HttpStatusCode.NotFound);
     }
 
+    // ── Backups ──
+
+    /// <summary>
+    /// Only the cluster knows which backup Jobs ran and how they ended, so the list is read from it.
+    /// When it cannot be read the answer says why, and is never an empty list that would read as
+    /// "there are no backups".
+    /// </summary>
+    [Fact]
+    public async Task ListMongoBackups_ReadsTheCluster_SaysWhyWhenItCannot_AndNotAStrangers()
+    {
+        (HttpStatusCode ours, JsonElement why, string raw) =
+            await CallAsync("GET", $"/api/v1/mongo-clusters/{ordersId}/backups", ApiScopes.DatabasesRead);
+        (HttpStatusCode theirs, _, _) =
+            await CallAsync("GET", $"/api/v1/mongo-clusters/{strangerMongoId}/backups", ApiScopes.DatabasesRead);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        why.GetProperty("detail").GetString().Should().Contain("kubeconfig");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// A stored schedule only means EntKube intends one; the CronJob is what fires. The answer says
+    /// what was found, or in plain words what is wrong.
+    /// </summary>
+    [Fact]
+    public async Task GetMongoBackupSchedule_SaysWhatIsWrong_AndNotAStrangers()
+    {
+        (HttpStatusCode orders, JsonElement scheduled, string raw) =
+            await CallAsync("GET", $"/api/v1/mongo-clusters/{ordersId}/backup-schedule", ApiScopes.DatabasesRead);
+        (HttpStatusCode legacy, JsonElement unscheduled, _) =
+            await CallAsync("GET", $"/api/v1/mongo-clusters/{legacyId}/backup-schedule", ApiScopes.DatabasesRead);
+        (HttpStatusCode theirs, _, _) =
+            await CallAsync("GET", $"/api/v1/mongo-clusters/{strangerMongoId}/backup-schedule", ApiScopes.DatabasesRead);
+
+        orders.Should().Be(HttpStatusCode.OK, raw);
+        scheduled.GetProperty("exists").GetBoolean().Should().BeFalse();
+        scheduled.GetProperty("problem").GetString().Should().Contain("kubeconfig");
+        legacy.Should().Be(HttpStatusCode.OK);
+        unscheduled.GetProperty("problem").GetString().Should().Contain("No backup schedule");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// A backup goes to the cluster's bucket, so a cluster without one is refused. Otherwise the
+    /// request reaches the service, which cannot reach the cluster, and no backup is recorded.
+    /// </summary>
+    [Fact]
+    public async Task BackUpMongoCluster_ReachesTheService_RefusesWithoutStorage_AndNotAStrangers()
+    {
+        (HttpStatusCode ours, JsonElement why, string raw) =
+            await CallAsync("POST", $"/api/v1/mongo-clusters/{ordersId}/backups", ApiScopes.DatabasesWrite);
+        (HttpStatusCode noBucket, JsonElement nowhere, _) =
+            await CallAsync("POST", $"/api/v1/mongo-clusters/{legacyId}/backups", ApiScopes.DatabasesWrite);
+        (HttpStatusCode theirs, _, _) =
+            await CallAsync("POST", $"/api/v1/mongo-clusters/{strangerMongoId}/backups", ApiScopes.DatabasesWrite);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        why.GetProperty("detail").GetString().Should().Contain("kubeconfig");
+        noBucket.Should().Be(HttpStatusCode.Conflict);
+        nowhere.GetProperty("detail").GetString().Should().Contain("backup storage");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+
+        using ApplicationDbContext db = Db();
+        db.MongoBackups.Any(b => b.MongoClusterId == ordersId).Should().BeFalse("no Job ran, so there is no backup");
+    }
+
+    [Theory]
+    [InlineData("""{"schedule":"every night"}""")]
+    [InlineData("""{"schedule":"0 2 * *"}""")]
+    [InlineData("""{"retentionDays":0}""")]
+    [InlineData("""{"maxBackups":500}""")]
+    public async Task SetMongoBackupSettings_RefusesAScheduleOrLimitItCannotUse(string json)
+    {
+        (HttpStatusCode status, _, string raw) = await CallAsync("PUT",
+            $"/api/v1/mongo-clusters/{ordersId}/backup-settings", ApiScopes.DatabasesWrite, json);
+
+        status.Should().Be(HttpStatusCode.BadRequest, raw);
+        Stored(ordersId).BackupSchedule.Should().Be("0 2 * * *");
+    }
+
+    /// <summary>
+    /// Settings on a cluster with a bucket are applied to it at once, so a cluster EntKube cannot
+    /// reach is refused before anything is saved. A cluster without a bucket has nothing to apply:
+    /// its limits are saved, and what was not sent stays. A schedule for it has nowhere to upload.
+    /// </summary>
+    [Fact]
+    public async Task SetMongoBackupSettings_SavesNothingItCannotApply_AndKeepsWhatWasNotSent()
+    {
+        (HttpStatusCode unreachable, JsonElement why, string raw) = await CallAsync("PUT",
+            $"/api/v1/mongo-clusters/{ordersId}/backup-settings", ApiScopes.DatabasesWrite, """{"maxBackups":5}""");
+        (HttpStatusCode noBucket, JsonElement saved, _) = await CallAsync("PUT",
+            $"/api/v1/mongo-clusters/{legacyId}/backup-settings", ApiScopes.DatabasesWrite, """{"maxBackups":5}""");
+        (HttpStatusCode scheduleWithoutBucket, _, _) = await CallAsync("PUT",
+            $"/api/v1/mongo-clusters/{legacyId}/backup-settings", ApiScopes.DatabasesWrite, """{"schedule":"0 3 * * *"}""");
+        (HttpStatusCode theirs, _, _) = await CallAsync("PUT",
+            $"/api/v1/mongo-clusters/{strangerMongoId}/backup-settings", ApiScopes.DatabasesWrite, """{"maxBackups":5}""");
+
+        unreachable.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        why.GetProperty("detail").GetString().Should().Contain("kubeconfig").And.Contain("Nothing was saved");
+        MongoCluster orders = Stored(ordersId);
+        orders.MaxBackups.Should().NotBe(5, "nothing is saved when it cannot be applied");
+        orders.BackupSchedule.Should().Be("0 2 * * *");
+
+        noBucket.Should().Be(HttpStatusCode.OK);
+        saved.GetProperty("maxBackups").GetInt32().Should().Be(5);
+        MongoCluster legacy = Stored(legacyId);
+        legacy.MaxBackups.Should().Be(5);
+        legacy.BackupSchedule.Should().BeNull("a schedule that was not sent stays as it was");
+
+        scheduleWithoutBucket.Should().Be(HttpStatusCode.Conflict);
+        Stored(legacyId).BackupSchedule.Should().BeNull();
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    /// <summary>
+    /// The cleanup reads every backup Job of the cluster before it deletes any, and says so when it
+    /// cannot read them. It deletes backups, so it is the manage scope's, as on the page.
+    /// </summary>
+    [Fact]
+    public async Task CleanUpMongoBackups_ReachesTheService_AndNotAStrangers()
+    {
+        (HttpStatusCode ours, JsonElement why, string raw) = await CallAsync("POST",
+            $"/api/v1/mongo-clusters/{ordersId}/backups/cleanup", ApiScopes.DatabasesManage);
+        (HttpStatusCode theirs, _, _) = await CallAsync("POST",
+            $"/api/v1/mongo-clusters/{strangerMongoId}/backups/cleanup", ApiScopes.DatabasesManage);
+
+        ours.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        why.GetProperty("detail").GetString().Should().Contain("could not be listed").And.Contain("kubeconfig");
+        theirs.Should().Be(HttpStatusCode.NotFound);
+    }
+
     // ── Databases ──
 
     [Fact]

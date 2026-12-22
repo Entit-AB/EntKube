@@ -241,6 +241,11 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/unregister"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
             ["POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/rotate-password"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["GET /api/v1/mongo-clusters/{mongoClusterId}/backups"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["GET /api/v1/mongo-clusters/{mongoClusterId}/backup-schedule"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/backups"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["PUT /api/v1/mongo-clusters/{mongoClusterId}/backup-settings"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
+            ["POST /api/v1/mongo-clusters/{mongoClusterId}/backups/cleanup"] = (TenantReach.ConfinedToTheTokenTenant, MongoReach),
             ["GET /api/v1/deployments/{deploymentId}/mongo-bindings"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
             ["POST /api/v1/deployments/{deploymentId}/mongo-bindings"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
             ["DELETE /api/v1/deployments/{deploymentId}/mongo-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, MongoBindingReach),
@@ -529,8 +534,11 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>133 → 149 with the sixteen MongoDB cluster routes, one read each.</para>
     ///
     /// <para>149 → 150 with rotating a MongoDB database's password, one read.</para>
+    ///
+    /// <para>150 → 155 with a MongoDB cluster's backups: listing them, checking the schedule,
+    /// backing up now, setting the schedule and limits, and cleaning up, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 150;
+    private const int ApiV1PrincipalReads = 155;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -601,7 +609,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(148, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(153, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

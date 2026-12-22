@@ -498,6 +498,135 @@ public sealed partial class MongoOperationsApi(
         return await AttemptAsync(() => mongo.RotateDatabasePasswordAsync(tenantId, mongoClusterId, databaseId, ct));
     }
 
+    // ── Backups ──
+
+    public async Task<MongoChange<IReadOnlyList<MongoBackupView>>> ListBackupsAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default)
+    {
+        if (await FindClusterAsync(tenantId, mongoClusterId, ct) is null)
+        {
+            return MongoChange<IReadOnlyList<MongoBackupView>>.NotFound;
+        }
+
+        // Only the cluster's Jobs say which backups ran and how they ended. When they cannot be
+        // read, the answer says so, and is never an empty list that would read as "there are none".
+        return await AttemptAsync(async () =>
+        {
+            List<MongoBackup> backups = await mongo.ListBackupsAsync(tenantId, mongoClusterId, ct);
+            IReadOnlyList<MongoBackupView> views = [.. backups.Select(View)];
+            return views;
+        });
+    }
+
+    public async Task<MongoChange<MongoBackupScheduleView>> GetBackupScheduleAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default)
+    {
+        if (await FindClusterAsync(tenantId, mongoClusterId, ct) is null)
+        {
+            return MongoChange<MongoBackupScheduleView>.NotFound;
+        }
+
+        // The service never throws here: whatever it could not find or read, it says in plain
+        // words as the problem, and that is the answer.
+        MongoScheduledBackupStatus status = await mongo.GetScheduledBackupStatusAsync(tenantId, mongoClusterId, ct);
+
+        return new MongoChange<MongoBackupScheduleView>(MongoOutcome.Done, null, new MongoBackupScheduleView(
+            status.Exists, status.AppliedSchedule, status.Suspended,
+            status.LastScheduleTime, status.LastSuccessfulTime, status.ActiveJobs, status.Problem));
+    }
+
+    public async Task<MongoChange<MongoBackupView>> BackUpAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default)
+    {
+        MongoCluster? stored = await FindClusterAsync(tenantId, mongoClusterId, ct);
+
+        if (stored is null)
+        {
+            return MongoChange<MongoBackupView>.NotFound;
+        }
+
+        // A backup is uploaded to the cluster's bucket; the page offers no button without one.
+        if (stored.StorageLinkId is null)
+        {
+            return new MongoChange<MongoBackupView>(MongoOutcome.Refused,
+                $"{stored.Name} has no backup storage, so there is nowhere to put a backup.", null);
+        }
+
+        // The service records the backup only once its Job is on the cluster.
+        return await AttemptAsync(async () => View(await mongo.BackupAsync(tenantId, mongoClusterId, ct)));
+    }
+
+    public async Task<MongoChange<MongoClusterView>> SetBackupSettingsAsync(
+        Guid tenantId, Guid mongoClusterId, string? schedule, int? retentionDays, int? maxBackups, CancellationToken ct = default)
+    {
+        MongoCluster? stored = await FindClusterAsync(tenantId, mongoClusterId, ct);
+
+        if (stored is null)
+        {
+            return MongoChange<MongoClusterView>.NotFound;
+        }
+
+        // What was not sent stays as it is. The service takes the whole set, and a missing
+        // schedule there means none, so the stored one is passed on when none was sent; an empty
+        // one is a request to stop scheduled backups.
+        string? newSchedule = schedule is null ? stored.BackupSchedule : (string.IsNullOrWhiteSpace(schedule) ? null : schedule.Trim());
+        int retention = retentionDays ?? stored.RetentionDays;
+        int limit = maxBackups ?? stored.MaxBackups;
+
+        string? wrong = (schedule is null ? null : WhyNotASchedule(newSchedule, "schedule"))
+            ?? (retention is < 1 or > 365 ? "retentionDays is 1 to 365." : null)
+            ?? (limit is < 1 or > 200 ? "maxBackups is 1 to 200." : null);
+
+        if (wrong is not null)
+        {
+            return new MongoChange<MongoClusterView>(MongoOutcome.Invalid, wrong, null);
+        }
+
+        // A scheduled dump is uploaded to the cluster's bucket. Without one, the schedule could
+        // never fire, which the service refuses too, but only as a failure.
+        if (newSchedule is not null && stored.StorageLinkId is null)
+        {
+            return new MongoChange<MongoClusterView>(MongoOutcome.Refused,
+                $"{stored.Name} has no backup storage, so a scheduled backup would have nowhere to go.", null);
+        }
+
+        // ⚠️ The service saves first and applies after. On the page a failure in between shows and
+        // the next save tries again; here it would leave settings recorded that the cluster never
+        // got. So a cluster with backup storage, which the settings are applied to, must be one
+        // EntKube can reach before anything is saved.
+        if (stored.StorageLinkId is not null && await clusters.ForAsync(tenantId, stored.KubernetesClusterId, ct) is null)
+        {
+            return new MongoChange<MongoClusterView>(MongoOutcome.Failed,
+                $"EntKube has no stored kubeconfig for the Kubernetes cluster {stored.Name} runs on, so the settings "
+                + "could not be applied there. Nothing was saved.", null);
+        }
+
+        return await AttemptAsync(async () =>
+        {
+            await mongo.UpdateBackupSettingsAsync(tenantId, mongoClusterId, newSchedule, retention, limit, ct);
+            return await ViewOfAsync(tenantId, mongoClusterId, ct);
+        });
+    }
+
+    public async Task<MongoChange<MongoBackupCleanup>> CleanUpBackupsAsync(
+        Guid tenantId, Guid mongoClusterId, CancellationToken ct = default)
+    {
+        MongoCluster? stored = await FindClusterAsync(tenantId, mongoClusterId, ct);
+
+        if (stored is null)
+        {
+            return MongoChange<MongoBackupCleanup>.NotFound;
+        }
+
+        // The service reads every backup Job of the cluster, keeps the newest completed ones up to
+        // the limit, and says so when it cannot read them rather than answering "none removed".
+        // The Jobs are EntKube's own on an adopted cluster too, so it is not refused there.
+        int limit = stored.MaxBackups > 0 ? stored.MaxBackups : 20;
+
+        return await AttemptAsync(async () =>
+            new MongoBackupCleanup(await mongo.CleanupOldBackupsAsync(tenantId, mongoClusterId, ct), limit));
+    }
+
     // ── Bindings ──
 
     public async Task<MongoChange<MongoBindingAdded>> AddBindingAsync(
@@ -692,7 +821,7 @@ public sealed partial class MongoOperationsApi(
     /// The schedule becomes a CronJob's, written into its manifest between quotes. So it is five
     /// fields, or six with seconds first as the page writes them, each made of what cron accepts.
     /// </summary>
-    private static string? WhyNotASchedule(string? schedule)
+    private static string? WhyNotASchedule(string? schedule, string field = "backupSchedule")
     {
         if (schedule is null)
         {
@@ -703,7 +832,7 @@ public sealed partial class MongoOperationsApi(
 
         return fields.Length is 5 or 6 && fields.All(f => CronField().IsMatch(f))
             ? null
-            : "backupSchedule is a cron of five fields, or six with seconds first: '0 2 * * *' is 02:00 every day.";
+            : $"{field} is a cron of five fields, or six with seconds first: '0 2 * * *' is 02:00 every day.";
     }
 
     private static string? WhyNotAQuantity(string? value, string field)
@@ -745,6 +874,9 @@ public sealed partial class MongoOperationsApi(
             c.StorageLinkId, c.StorageLinkId is not null, c.BackupSchedule, c.RetentionDays, c.MaxBackups,
             c.IsExternal, c.Status.ToString(), c.LastError, c.Databases.Count, c.CreatedAt);
     }
+
+    private static MongoBackupView View(MongoBackup b)
+        => new(b.Id, b.Name, b.Type.ToString(), b.Status.ToString(), b.StartedAt, b.CompletedAt);
 
     private static IReadOnlyList<MongoDatabaseView> Databases(MongoCluster cluster)
         => [.. cluster.Databases.OrderBy(d => d.Name, StringComparer.Ordinal).Select(d => View(cluster, d))];

@@ -192,8 +192,8 @@ public static class ApiScopes
     /// <summary>
     /// The tenant's Postgres clusters (CloudNativePG) and MongoDB clusters (the MongoDB Community
     /// Operator), their databases and live state, and which deployments each database is bound to,
-    /// and each Postgres cluster's backups. Names and Secret names only: never a password, nor an
-    /// adopted MongoDB cluster's connection string.
+    /// and each cluster's backups, and whether a MongoDB cluster's backup schedule is firing. Names
+    /// and Secret names only: never a password, nor an adopted MongoDB cluster's connection string.
     /// </summary>
     public const string DatabasesRead = "databases:read";
 
@@ -203,7 +203,8 @@ public static class ApiScopes
     /// credentials, bind them to a deployment, back it up now, set its backup schedule and limits,
     /// and roll it to a new minor version. On a MongoDB cluster: restart and resize it, create
     /// databases and record the ones already on an adopted cluster, rotate their passwords and
-    /// deliver their credentials, and bind them to a deployment.
+    /// deliver their credentials, bind them to a deployment, back it up now, and set its backup
+    /// schedule and limits.
     /// </summary>
     public const string DatabasesWrite = "databases:write";
 
@@ -212,7 +213,7 @@ public static class ApiScopes
     /// version, return one to an earlier moment, delete a database, and clean up old backups — what
     /// the tab keeps at Databases: Manage, because each either starts something that costs, takes a
     /// cluster offline, or ends data. The same for MongoDB clusters: create, adopt, delete and
-    /// unregister one, and delete or unregister a database.
+    /// unregister one, delete or unregister a database, and clean up old backups.
     /// </summary>
     public const string DatabasesManage = "databases:manage";
 
@@ -499,6 +500,8 @@ public static class ApiScopes
                 ["GET /mongo-clusters", "GET /mongo-clusters/{}"]),
             new("which MongoDB databases a deployment is bound to, and the Secret each is delivered in",
                 ["GET /deployments/{}/mongo-bindings"]),
+            new("a MongoDB cluster's backups, and whether its scheduled-backup CronJob is there and firing",
+                ["GET /mongo-clusters/{}/backups", "GET /mongo-clusters/{}/backup-schedule"]),
         ]),
 
         // ⚠️ Rotating and syncing write database credentials into live Secrets, and binding sends
@@ -533,6 +536,8 @@ public static class ApiScopes
                 ]),
             new("a deployment's bindings to MongoDB databases, which put the credentials in its namespace",
                 ["POST /deployments/{}/mongo-bindings", "DELETE /deployments/{}/mongo-bindings/{}"]),
+            new("a backup of a MongoDB cluster taken now, and its backup schedule and how many backups it keeps",
+                ["POST /mongo-clusters/{}/backups", "PUT /mongo-clusters/{}/backup-settings"]),
         ]),
 
         [DatabasesManage] = new("Create, import, restore, upgrade a major version, delete and unregister", [
@@ -558,6 +563,8 @@ public static class ApiScopes
                 ]),
             new("a MongoDB database, dropping its owner on the server, or one on an adopted cluster let go",
                 ["DELETE /mongo-clusters/{}/databases/{}", "POST /mongo-clusters/{}/databases/{}/unregister"]),
+            new("a MongoDB cluster's oldest backups deleted beyond its limit, after which the portal cannot restore from them",
+                ["POST /mongo-clusters/{}/backups/cleanup"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

@@ -234,10 +234,11 @@ old volumes are gone and the recovery is written, which can take minutes. If it 
 delete, the cluster is `Failed` and its backups are untouched; restoring again carries on.
 
 MongoDB clusters (the MongoDB Community Operator) take the same scopes. `databases:read` lists
-them, their databases and their live members; `databases:write` restarts and resizes a cluster,
+them, their databases, their live members and their backups; `databases:write` restarts and resizes a cluster,
 creates databases, records the ones already on an adopted cluster, rotates passwords, delivers
-credentials and binds a database to a deployment; `databases:manage` creates, adopts, deletes and unregisters a cluster,
-and deletes or unregisters a database. As with Postgres, **no operation returns a password**, and
+credentials, binds a database to a deployment, backs a cluster up and sets its backup schedule;
+`databases:manage` creates, adopts, deletes and unregisters a cluster, deletes or unregisters a
+database, and cleans up old backups. As with Postgres, **no operation returns a password**, and
 an adopted cluster's connection string never comes back either.
 
 ```bash
@@ -263,7 +264,24 @@ one is delivered to the cluster's namespace and every bound deployment; if that 
 the answer says so, and `SyncMongoDatabaseCredentials` delivers it again. It is refused on an
 adopted cluster, where EntKube has no admin login.
 
-Backups, restores, upgrades and Atlas migrations of MongoDB clusters are not in the API yet.
+A MongoDB backup is a Job that dumps the cluster and uploads the archive to its backup storage.
+`BackUpMongoCluster` starts one and answers it `Running`; `ListMongoBackups` reads the cluster's
+backup Jobs and shows how each ended, and says why when it cannot read them, rather than answering
+with an empty list. `GetMongoBackupSchedule` checks the scheduled-backup CronJob on the cluster:
+a stored schedule only means EntKube intends one, and its `problem` says what is wrong.
+`SetMongoBackupSettings` takes a cron of five fields; a schedule needs backup storage.
+`CleanUpMongoBackups` deletes the oldest completed backups beyond `maxBackups`, after which the
+portal cannot restore from them, though their archives stay in the bucket. Agents get it only
+from the destructive tier.
+
+```bash
+entkube api BackUpMongoCluster --mongo-cluster-id 4a2...
+entkube api ListMongoBackups --mongo-cluster-id 4a2... --json
+entkube api SetMongoBackupSettings --mongo-cluster-id 4a2... --body '{"schedule":"0 2 * * *","maxBackups":14}'
+```
+
+Restores, upgrades, migrations and Atlas imports of MongoDB clusters are not in the API yet: each
+stays on the page until it has been tried on a live cluster and found safe.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
