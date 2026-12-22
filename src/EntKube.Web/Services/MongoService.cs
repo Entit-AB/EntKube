@@ -971,7 +971,7 @@ public class MongoService(
     /// the replica set. The sourceBackupId must refer to a completed OnDemand or Scheduled
     /// backup whose archive exists in the configured S3 bucket.
     /// </summary>
-    public async Task<MongoBackup> RestoreAsync(
+    public async Task RestoreAsync(
         Guid tenantId, Guid mongoClusterId, Guid sourceBackupId, CancellationToken ct = default)
     {
         using DataServicesDbContext db = dbFactory.CreateDbContext();
@@ -991,18 +991,11 @@ public class MongoService(
             .FirstOrDefaultAsync(b => b.Id == sourceBackupId && b.MongoClusterId == mongo.Id, ct)
             ?? throw new InvalidOperationException("Backup record not found.");
 
+        // The restore is a Job of its own, and not a backup: it is not recorded among the
+        // cluster's backups. A record of it there was never finished by anything, turned
+        // Completed after a day, and was then listed and offered as a backup with no archive.
         string restoreName = $"{mongo.Name}-restore-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
 
-        MongoBackup restoreRecord = new()
-        {
-            Id = Guid.NewGuid(),
-            MongoClusterId = mongo.Id,
-            Name = restoreName,
-            Type = MongoBackupType.OnDemand,
-            Status = MongoBackupStatus.Running
-        };
-
-        db.MongoBackups.Add(restoreRecord);
         mongo.Status = MongoClusterStatus.Restoring;
         await db.SaveChangesAsync(ct);
 
@@ -1015,8 +1008,6 @@ public class MongoService(
 
         string manifest = BuildRestoreManifest(restoreName, mongo, storageLink, sourceBackup.Name, s3SecretName);
         await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct)).ApplyManifestAsync(manifest, ct);
-
-        return restoreRecord;
     }
 
     /// <summary>
