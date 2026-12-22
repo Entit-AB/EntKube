@@ -333,6 +333,14 @@ public class RabbitMQService(
                 c => c.KubernetesClusterId == kubernetesClusterId && c.Name == name && c.Namespace == ns, ct))
             throw new InvalidOperationException($"A RabbitMQ cluster named '{name}' already exists in namespace '{ns}'.");
 
+        // Before anything is written, we make sure EntKube has a way into the Kubernetes cluster,
+        // and that it is this tenant's — a stranger's cluster answers the same as one with no
+        // kubeconfig. Asked after the record, a cluster we cannot reach left a "Failed" broker that
+        // held its name against every retry and could not be deleted, since deleting needs the
+        // same way in. Asked first, it leaves nothing at all.
+
+        Clusters.IClusterClient client = await ClusterFor(tenantId, kubernetesClusterId, ct);
+
         RabbitMQCluster cluster = new()
         {
             Id = Guid.NewGuid(),
@@ -356,14 +364,6 @@ public class RabbitMQService(
 
         try
         {
-            KubernetesCluster k8sCluster = await db.KubernetesClusters
-                .FirstAsync(c => c.Id == kubernetesClusterId, ct);
-            // The ASKING tenant, not the row's own. This read the cluster by id with no tenant
-            // predicate and then handed that row's tenant to the seam, so the check compared the
-            // row to itself — while `tenantId`, which the vault writes in this same method already
-            // use, sat in scope. A foreign cluster id provisioned onto another tenant's cluster.
-            Clusters.IClusterClient client = await ClusterFor(tenantId, k8sCluster.Id, ct);
-
             await client.EnsureNamespaceAsync(ns, ct);
             await client.ApplyManifestAsync(BuildClusterManifest(cluster), ct);
 
