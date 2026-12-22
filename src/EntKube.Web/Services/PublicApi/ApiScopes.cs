@@ -217,6 +217,27 @@ public static class ApiScopes
     /// </summary>
     public const string DatabasesManage = "databases:manage";
 
+    /// <summary>
+    /// The tenant's Redis clusters (the OT-Container-Kit Redis Operator), their live state, and which
+    /// deployments are bound to each, with the Secret, the user and the key prefix of each binding.
+    /// Names only: never the admin password, nor an app's own.
+    /// </summary>
+    public const string CachesRead = "caches:read";
+
+    /// <summary>
+    /// The everyday work on a Redis, as the Cache tab's Edit: bind it to a deployment, which writes
+    /// credentials into the deployment's namespace and gives the app a Redis user of its own; unbind,
+    /// which revokes that user; sync a binding again; change the keys an app may use; and switch an
+    /// older Redis to per-app users, which restarts its pods one at a time.
+    /// </summary>
+    public const string CachesWrite = "caches:write";
+
+    /// <summary>
+    /// Create and delete a Redis cluster — what the tab keeps at Cache: Manage, because one starts
+    /// servers and volumes and the other ends everything cached in it.
+    /// </summary>
+    public const string CachesManage = "caches:manage";
+
     /// <summary>An app's autoscalers in an environment, and the ones actually live on its clusters.</summary>
     public const string AutoscalingRead = "autoscaling:read";
 
@@ -320,6 +341,11 @@ public static class ApiScopes
         DatabasesWrite => [(EntKube.Web.Data.TenantFeature.Databases, EntKube.Web.Data.AccessLevel.Edit)],
         DatabasesManage => [(EntKube.Web.Data.TenantFeature.Databases, EntKube.Web.Data.AccessLevel.Manage)],
 
+        // The Cache tab's levels. Binding a Redis to a deployment is asked on the tab, at Cache: Edit.
+        CachesRead => [(EntKube.Web.Data.TenantFeature.Cache, EntKube.Web.Data.AccessLevel.View)],
+        CachesWrite => [(EntKube.Web.Data.TenantFeature.Cache, EntKube.Web.Data.AccessLevel.Edit)],
+        CachesManage => [(EntKube.Web.Data.TenantFeature.Cache, EntKube.Web.Data.AccessLevel.Manage)],
+
         AutoscalingWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
 
         SecretsRead => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.View)],
@@ -343,7 +369,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -565,6 +591,31 @@ public static class ApiScopes
                 ["DELETE /mongo-clusters/{}/databases/{}", "POST /mongo-clusters/{}/databases/{}/unregister"]),
             new("a MongoDB cluster's oldest backups deleted beyond its limit, after which the portal cannot restore from them",
                 ["POST /mongo-clusters/{}/backups/cleanup"]),
+        ]),
+
+        [CachesRead] = new("Read", [
+            new("Redis clusters, their live leaders, followers and pods, and the apps bound to each",
+                ["GET /redis-clusters", "GET /redis-clusters/{}"]),
+            new("which Redis clusters a deployment is bound to, with the Secret, user and key prefix of each",
+                ["GET /deployments/{}/redis-bindings"]),
+        ]),
+
+        // ⚠️ Binding and syncing write credentials into a deployment's namespace, and the switch
+        // restarts a running Redis: spelled out, as secret delivery is under apps:write.
+        [CachesWrite] = new("Bind, unbind, sync, confine and switch", [
+            new("a deployment's bindings to Redis clusters, which give the app a Redis user and put its credentials in its namespace",
+                [
+                    "POST /deployments/{}/redis-bindings", "DELETE /deployments/{}/redis-bindings/{}",
+                    "POST /deployments/{}/redis-bindings/{}/sync",
+                ]),
+            new("the keys an app may use in its Redis", ["PUT /deployments/{}/redis-bindings/{}/key-prefix"]),
+            new("an older Redis switched to a user per app, restarting its pods one at a time",
+                ["POST /redis-clusters/{}/per-app-users"]),
+        ]),
+
+        [CachesManage] = new("Create and delete", [
+            new("Redis clusters, deleting one with everything cached in it",
+                ["POST /redis-clusters", "DELETE /redis-clusters/{}"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

@@ -283,6 +283,35 @@ entkube api SetMongoBackupSettings --mongo-cluster-id 4a2... --body '{"schedule"
 Restores, upgrades, migrations and Atlas imports of MongoDB clusters are not in the API yet: each
 stays on the page until it has been tried on a live cluster and found safe.
 
+Redis clusters (the OT-Container-Kit Redis Operator) take scopes of their own, as the Cache tab
+has its own permission. `caches:read` lists them, the apps bound to each, and their live leaders,
+followers and pods; `caches:write` binds a Redis to a deployment, unbinds and syncs it, changes the
+keys an app may use, and switches an older Redis to per-app users; `caches:manage` creates and
+deletes a Redis. **No operation returns a password**: the admin password and each app's own go
+from the vault into Secrets, and an answer names the Secret and the user an app connects as.
+
+```bash
+entkube api CreateRedisCluster \
+    --body '{"kubernetesClusterId":"0d8...","name":"cache","namespace":"caching"}'
+entkube api GetRedisCluster --redis-cluster-id 7c1... --json
+entkube api AddRedisBinding --deployment-id 61f... \
+    --body '{"redisClusterId":"7c1...","secretName":"shop-redis","keyPrefix":"shop"}'
+entkube api SetRedisKeyPrefix --deployment-id 61f... --binding-id b40... --body '{"keyPrefix":"shop-v2"}'
+```
+
+A binding gives the app a Redis user of its own, confined to its key prefix, and writes `REDIS_HOST`,
+`REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_URL` and `REDIS_KEY_PREFIX` into the
+Secret named; other keys in that Secret are left alone. Without `keyPrefix` the prefix is made from
+the app's and deployment's names, as on the page; every key is only given with `allKeys: true`.
+A binding whose first delivery fails is not kept. Unbinding revokes the user first, and keeps the
+binding when it cannot, so an app is never shown unbound while its password still works.
+
+`SwitchRedisToPerAppUsers` moves every app bound to a Redis 7 made before per-app users onto a user
+of its own; its pods restart one at a time, and apps keep working on the admin password until
+each is moved. Apps bound before the switch still know that password. A Redis 6 cannot be
+switched. `DeleteRedisCluster` destroys everything cached in it; apps bound to it keep their
+`REDIS_*` keys, which then open nothing.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

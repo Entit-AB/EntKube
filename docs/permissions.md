@@ -75,6 +75,9 @@ Beyond the page:
   Secrets: View/Edit/Manage (an app's vault; no scope reads a value back), `databases:read`/`databases:write`/`databases:manage`
   Databases: View/Edit/Manage (Postgres clusters; creating, importing, deleting or unregistering one, and deleting a database,
   are Manage, as on the tab; binding a database to a deployment is Edit, as on the app's page; no scope reads a password),
+  `caches:read`/`caches:write`/`caches:manage` Cache: View/Edit/Manage (Redis clusters; creating and deleting one are
+  Manage, as on the tab; binding, unbinding, syncing, a key prefix and the switch to per-app users are Edit; no scope
+  reads a password),
   `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.

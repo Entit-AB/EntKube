@@ -991,6 +991,170 @@ public static class PublicApiEndpoints
         }).WithSummary("Unbind a MongoDB database from a deployment. The database stays; the Secret already in the namespace is left as it is.")
             .RequireApiScope("RemoveMongoBinding", ApiScopes.DatabasesWrite);
 
+        // ── Redis clusters (OT-Container-Kit Redis Operator) ──
+        //
+        // The Cache tab's Redis clusters, at its levels: reading is caches:read (Cache: View); binding,
+        // unbinding and syncing an app, the keys it may use, and the switch to per-app users is
+        // caches:write (Edit); creating and deleting a Redis is caches:manage (Manage). No answer
+        // carries a password: the admin password and each app's own go from the vault into Secrets,
+        // and only the Secrets and the user an app connects as are named.
+        //
+        // Every outcome is answered the same way (RedisAnswer): not the tenant's is 404, a request the
+        // form would not send is 400, a clash with what is there is 409, and what the cluster or the
+        // service refused after every check here passed is 422 with its reason. Every route that
+        // changes a cluster declares itself unattended: there is no circuit, and the token is who is
+        // answerable.
+
+        api.MapGet("/redis-clusters",
+            async Task<Ok<RedisClusterListResponse>> (
+            Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.RedisClusterView> clusters =
+                await redis.ListClustersAsync(tenantId, environmentId, ct);
+
+            return TypedResults.Ok(new RedisClusterListResponse([.. clusters.Select(RedisClusterResponse.From)]));
+        }).WithSummary("List the tenant's Redis clusters (OT-Container-Kit Redis Operator), optionally in one environment.")
+            .WithDescription("As EntKube records them, with each one's Kubernetes cluster, shards, version, storage, whether it gives each app its own user, and how many apps are bound to it. `GetRedisCluster` adds the bindings and the live state.")
+            .RequireApiScope("ListRedisClusters", ApiScopes.CachesRead);
+
+        api.MapGet("/redis-clusters/{redisClusterId:guid}",
+            async Task<Results<Ok<RedisClusterDetailResponse>, NotFound>> (
+            Guid redisClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await redis.GetClusterAsync(tenantId, redisClusterId, ct) is { } detail
+                ? TypedResults.Ok(RedisClusterDetailResponse.From(detail))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one Redis cluster: where applications reach it, the apps bound to it with their users and key prefixes, and its live leaders, followers and pods.")
+            .WithDescription("Never a password. Reading the live state also records the Redis as Running once every node is ready, as the page does. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.")
+            .RequireApiScope("GetRedisCluster", ApiScopes.CachesRead);
+
+        api.MapPost("/redis-clusters",
+            async Task<Results<Ok<RedisClusterResponse>, NotFound, ProblemHttpResult>> (
+            RedisClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewRedisCluster(
+                input.KubernetesClusterId, input.Name, input.Namespace, input.ClusterSize, input.RedisVersion,
+                input.StorageSize, input.StorageClass, input.PersistenceEnabled), ct),
+                RedisClusterResponse.From);
+        }).WithSummary("Create a Redis cluster on one of the tenant's Kubernetes clusters, which must run the Redis operator.")
+            .WithDescription("THIS STARTS SERVERS, a leader and a follower per shard, with their volumes. Defaults as on the page: 3 shards, version v7.0.15, 1Gi per node, persistence on. `name` starts with a letter and is at most 43 characters. A Redis 7 is born with a user per app. The answer is the record; when applying it to the cluster failed, its `status` is Failed and `lastError` says why. `GetRedisCluster` shows it come up.")
+            .RequireApiScope("CreateRedisCluster", ApiScopes.CachesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/redis-clusters/{redisClusterId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid redisClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.DeleteClusterAsync(principal.TenantId, redisClusterId, ct));
+        }).WithSummary("Delete a Redis cluster: the RedisCluster, the Secret with its admin password and its users file, its bindings and its passwords in the vault.")
+            .WithDescription("THIS DESTROYS EVERYTHING CACHED IN IT, and cannot be undone. Apps bound to it keep the REDIS_* keys in their Secrets, which then open nothing. Refused (409) when EntKube has no way into the Kubernetes cluster, before anything changes.")
+            .RequireApiScope("DeleteRedisCluster", ApiScopes.CachesManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/redis-clusters/{redisClusterId:guid}/per-app-users",
+            async Task<Results<Ok<RedisPerAppUsersSwitchResponse>, NotFound, ProblemHttpResult>> (
+            Guid redisClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.SwitchToPerAppUsersAsync(principal.TenantId, redisClusterId, ct),
+                RedisPerAppUsersSwitchResponse.From);
+        }).WithSummary("Switch an older Redis to a user per app: every bound app is moved off the admin password onto a user of its own, confined to its key prefix.")
+            .WithDescription("THE REDIS'S PODS RESTART, one at a time; apps keep working on the admin password until each is moved. Apps that could not be moved yet are listed in `notYetMoved` and are moved by the background reconcile within 15 minutes. Apps bound before the switch still know the admin password. Refused (409) on Redis 6, which cannot have per-app users. Sent again, it moves whatever is left.")
+            .RequireApiScope("SwitchRedisToPerAppUsers", ApiScopes.CachesWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/deployments/{deploymentId:guid}/redis-bindings",
+            async Task<Results<Ok<RedisBindingListResponse>, NotFound>> (
+            Guid deploymentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await redis.ListBindingsAsync(tenantId, deploymentId, ct) is { } bindings
+                ? TypedResults.Ok(new RedisBindingListResponse([.. bindings.Select(RedisBindingResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List the Redis clusters a deployment is bound to, with the Secret its credentials are in, the user it connects as and the keys it may use.")
+            .RequireApiScope("ListRedisBindings", ApiScopes.CachesRead);
+
+        api.MapPost("/deployments/{deploymentId:guid}/redis-bindings",
+            async Task<Results<Ok<RedisBindingResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, RedisBindingInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.AddBindingAsync(principal.TenantId, deploymentId,
+                new EntKube.Contracts.DataServices.NewRedisBinding(
+                    input.RedisClusterId, input.SecretName, input.KeyPrefix, input.AllKeys ?? false), ct),
+                RedisBindingResponse.From);
+        }).WithSummary("Bind a Redis to a deployment: the app gets a Redis user of its own, confined to a key prefix, and its credentials are written into a Secret in its namespace.")
+            .WithDescription("Writes REDIS_HOST, REDIS_PORT, REDIS_USERNAME, REDIS_PASSWORD, REDIS_URL and REDIS_KEY_PREFIX into `secretName`, which may be the app's own Secret: other keys in it are left alone. Without `keyPrefix` the prefix is made from the app's and deployment's names, as on the page; `allKeys: true` gives the app every key instead. Two apps may not share a prefix on one Redis, nor two bindings a Secret. On a Redis without per-app users the app gets the admin password. A binding whose first delivery fails is not kept, and the failure comes back (422).")
+            .RequireApiScope("AddRedisBinding", ApiScopes.CachesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/deployments/{deploymentId:guid}/redis-bindings/{bindingId:guid}",
+            async Task<Results<Ok<RedisBindingRemovedResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct),
+                RedisBindingRemovedResponse.From);
+        }).WithSummary("Unbind a Redis from a deployment: the app's Redis user is revoked and its REDIS_* keys are removed from its Secret.")
+            .WithDescription("The user is revoked first; when that cannot be done everywhere, the binding is kept and the reason comes back (422), so an app is never shown unbound while its password still works. `warning` says what could not be taken back: keys left in the Secret, or an admin password the app was once given and still knows.")
+            .RequireApiScope("RemoveRedisBinding", ApiScopes.CachesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/deployments/{deploymentId:guid}/redis-bindings/{bindingId:guid}/sync",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Deliver a binding's credentials into the deployment's Secret again, after making sure the Redis accepts its user.")
+            .RequireApiScope("SyncRedisBinding", ApiScopes.CachesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPut("/deployments/{deploymentId:guid}/redis-bindings/{bindingId:guid}/key-prefix",
+            async Task<Results<Ok<RedisBindingResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, RedisKeyPrefixInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRedisOperations redis,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RedisAnswer(await redis.SetKeyPrefixAsync(
+                principal.TenantId, deploymentId, bindingId, input.KeyPrefix, input.AllKeys ?? false, ct),
+                RedisBindingResponse.From);
+        }).WithSummary("Change the keys an app may use in its Redis: confine its user to a new key prefix, or give it every key with `allKeys: true`.")
+            .WithDescription("⚠️ A tighter prefix applies to the app's open connections at once, from its next command; the app has to be using the prefix first. The prefix is saved before the app is synced. When the sync fails the answer is 422 and says the prefix is saved: Redis may already enforce it while the app's Secret still has the old one, and EntKube syncs again within 15 minutes.")
+            .RequireApiScope("SetRedisKeyPrefix", ApiScopes.CachesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
         // ── Autoscalers ──
         //
         // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
@@ -3441,6 +3605,51 @@ public static class PublicApiEndpoints
 
     /// <summary>A MongoDB cluster's backup settings; what is not sent stays as it is.</summary>
     public sealed record MongoBackupSettingsInput(string? Schedule, int? RetentionDays, int? MaxBackups);
+
+    /// <summary>What the form asks for a new Redis cluster; what is left out takes the form's default.</summary>
+    public sealed record RedisClusterInput(
+        Guid KubernetesClusterId, string? Name, string? Namespace, int? ClusterSize, string? RedisVersion,
+        string? StorageSize, string? StorageClass, bool? PersistenceEnabled);
+
+    /// <summary>
+    /// The Redis to bind, the Secret in the deployment's namespace to deliver it in, and the keys the
+    /// app may use: a prefix, or every key with <c>allKeys</c>.
+    /// </summary>
+    public sealed record RedisBindingInput(Guid RedisClusterId, string? SecretName, string? KeyPrefix, bool? AllKeys);
+
+    /// <summary>The prefix to confine an app's user to, or every key with <c>allKeys</c>.</summary>
+    public sealed record RedisKeyPrefixInput(string? KeyPrefix, bool? AllKeys);
+
+    /// <summary>
+    /// A request about a Redis cluster as an answer: not the tenant's is 404, a request the page would
+    /// not send is 400, a clash with what is there is 409, and what the cluster or the service refused
+    /// after every check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> RedisAnswer(
+        EntKube.Contracts.DataServices.RedisChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.DataServices.RedisOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.DataServices.RedisOutcome.NotFound => TypedResults.NotFound(),
+        _ => RedisRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="RedisAnswer(EntKube.Contracts.DataServices.RedisChange)"/>, with what was made or changed.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> RedisAnswer<T, TResponse>(
+        EntKube.Contracts.DataServices.RedisChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.DataServices.RedisOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.DataServices.RedisOutcome.NotFound => TypedResults.NotFound(),
+            _ => RedisRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult RedisRefusal(EntKube.Contracts.DataServices.RedisOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.DataServices.RedisOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.DataServices.RedisOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
 
     /// <summary>
     /// A request about a MongoDB cluster as an answer: not the tenant's is 404, a request the page

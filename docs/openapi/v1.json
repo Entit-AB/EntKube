@@ -4464,6 +4464,758 @@
         "x-entkube-agent-tier": "destructive"
       }
     },
+    "/api/v1/redis-clusters": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's Redis clusters (OT-Container-Kit Redis Operator), optionally in one environment.",
+        "description": "As EntKube records them, with each one's Kubernetes cluster, shards, version, storage, whether it gives each app its own user, and how many apps are bound to it. `GetRedisCluster` adds the bindings and the live state.\n\nRequires the `caches:read` scope.",
+        "operationId": "ListRedisClusters",
+        "parameters": [
+          {
+            "name": "environmentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisClusterListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create a Redis cluster on one of the tenant's Kubernetes clusters, which must run the Redis operator.",
+        "description": "THIS STARTS SERVERS, a leader and a follower per shard, with their volumes. Defaults as on the page: 3 shards, version v7.0.15, 1Gi per node, persistence on. `name` starts with a letter and is at most 43 characters. A Redis 7 is born with a user per app. The answer is the record; when applying it to the cluster failed, its `status` is Failed and `lastError` says why. `GetRedisCluster` shows it come up.\n\nRequires the `caches:manage` scope.",
+        "operationId": "CreateRedisCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedisClusterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/redis-clusters/{redisClusterId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one Redis cluster: where applications reach it, the apps bound to it with their users and key prefixes, and its live leaders, followers and pods.",
+        "description": "Never a password. Reading the live state also records the Redis as Running once every node is ready, as the page does. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.\n\nRequires the `caches:read` scope.",
+        "operationId": "GetRedisCluster",
+        "parameters": [
+          {
+            "name": "redisClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisClusterDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a Redis cluster: the RedisCluster, the Secret with its admin password and its users file, its bindings and its passwords in the vault.",
+        "description": "THIS DESTROYS EVERYTHING CACHED IN IT, and cannot be undone. Apps bound to it keep the REDIS_* keys in their Secrets, which then open nothing. Refused (409) when EntKube has no way into the Kubernetes cluster, before anything changes.\n\nRequires the `caches:manage` scope.",
+        "operationId": "DeleteRedisCluster",
+        "parameters": [
+          {
+            "name": "redisClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/redis-clusters/{redisClusterId}/per-app-users": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Switch an older Redis to a user per app: every bound app is moved off the admin password onto a user of its own, confined to its key prefix.",
+        "description": "THE REDIS'S PODS RESTART, one at a time; apps keep working on the admin password until each is moved. Apps that could not be moved yet are listed in `notYetMoved` and are moved by the background reconcile within 15 minutes. Apps bound before the switch still know the admin password. Refused (409) on Redis 6, which cannot have per-app users. Sent again, it moves whatever is left.\n\nRequires the `caches:write` scope.",
+        "operationId": "SwitchRedisToPerAppUsers",
+        "parameters": [
+          {
+            "name": "redisClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisPerAppUsersSwitchResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/redis-bindings": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the Redis clusters a deployment is bound to, with the Secret its credentials are in, the user it connects as and the keys it may use.",
+        "description": "Requires the `caches:read` scope.",
+        "operationId": "ListRedisBindings",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisBindingListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Bind a Redis to a deployment: the app gets a Redis user of its own, confined to a key prefix, and its credentials are written into a Secret in its namespace.",
+        "description": "Writes REDIS_HOST, REDIS_PORT, REDIS_USERNAME, REDIS_PASSWORD, REDIS_URL and REDIS_KEY_PREFIX into `secretName`, which may be the app's own Secret: other keys in it are left alone. Without `keyPrefix` the prefix is made from the app's and deployment's names, as on the page; `allKeys: true` gives the app every key instead. Two apps may not share a prefix on one Redis, nor two bindings a Secret. On a Redis without per-app users the app gets the admin password. A binding whose first delivery fails is not kept, and the failure comes back (422).\n\nRequires the `caches:write` scope.",
+        "operationId": "AddRedisBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedisBindingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisBindingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Unbind a Redis from a deployment: the app's Redis user is revoked and its REDIS_* keys are removed from its Secret.",
+        "description": "The user is revoked first; when that cannot be done everywhere, the binding is kept and the reason comes back (422), so an app is never shown unbound while its password still works. `warning` says what could not be taken back: keys left in the Secret, or an admin password the app was once given and still knows.\n\nRequires the `caches:write` scope.",
+        "operationId": "RemoveRedisBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisBindingRemovedResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/sync": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Deliver a binding's credentials into the deployment's Secret again, after making sure the Redis accepts its user.",
+        "description": "Requires the `caches:write` scope.",
+        "operationId": "SyncRedisBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/key-prefix": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Change the keys an app may use in its Redis: confine its user to a new key prefix, or give it every key with `allKeys: true`.",
+        "description": "⚠️ A tighter prefix applies to the app's open connections at once, from its next command; the app has to be using the prefix first. The prefix is saved before the app is synced. When the sync fails the answer is 422 and says the prefix is saved: Redis may already enforce it while the app's Secret still has the old one, and EntKube syncs again within 15 minutes.\n\nRequires the `caches:write` scope.",
+        "operationId": "SetRedisKeyPrefix",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedisKeyPrefixInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedisBindingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/apps/{appId}/environments/{environmentId}/autoscalers": {
       "get": {
         "tags": [
@@ -18791,6 +19543,482 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "RedisBindingInput": {
+        "required": [
+          "redisClusterId",
+          "secretName",
+          "keyPrefix",
+          "allKeys"
+        ],
+        "type": "object",
+        "properties": {
+          "redisClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "secretName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "keyPrefix": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "allKeys": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "RedisBindingListResponse": {
+        "required": [
+          "bindings"
+        ],
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedisBindingResponse"
+            }
+          }
+        }
+      },
+      "RedisBindingRemovedResponse": {
+        "required": [
+          "warning"
+        ],
+        "type": "object",
+        "properties": {
+          "warning": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "RedisBindingResponse": {
+        "required": [
+          "id",
+          "redisClusterId",
+          "redisClusterName",
+          "deploymentId",
+          "deploymentName",
+          "secretName",
+          "keyPrefix",
+          "username",
+          "syncEnabled",
+          "syncPending",
+          "lastSyncedAt",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "redisClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "redisClusterName": {
+            "type": "string"
+          },
+          "deploymentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deploymentName": {
+            "type": "string"
+          },
+          "secretName": {
+            "type": "string"
+          },
+          "keyPrefix": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "syncPending": {
+            "type": "boolean"
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RedisClusterDetailResponse": {
+        "required": [
+          "cluster",
+          "host",
+          "port",
+          "bindings",
+          "live",
+          "liveError"
+        ],
+        "type": "object",
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/RedisClusterResponse"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedisBindingResponse"
+            }
+          },
+          "live": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RedisLiveStateResponse"
+              }
+            ]
+          },
+          "liveError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "RedisClusterInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace",
+          "clusterSize",
+          "redisVersion",
+          "storageSize",
+          "storageClass",
+          "persistenceEnabled"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "clusterSize": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "redisVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "persistenceEnabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "RedisClusterListResponse": {
+        "required": [
+          "clusters"
+        ],
+        "type": "object",
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedisClusterResponse"
+            }
+          }
+        }
+      },
+      "RedisClusterResponse": {
+        "required": [
+          "id",
+          "name",
+          "namespace",
+          "kubernetesClusterId",
+          "kubernetesClusterName",
+          "environmentId",
+          "environmentName",
+          "redisVersion",
+          "clusterSize",
+          "storageSize",
+          "storageClass",
+          "persistenceEnabled",
+          "perAppUsers",
+          "status",
+          "lastError",
+          "bindingCount",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kubernetesClusterName": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environmentName": {
+            "type": "string"
+          },
+          "redisVersion": {
+            "type": "string"
+          },
+          "clusterSize": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "storageSize": {
+            "type": "string"
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "persistenceEnabled": {
+            "type": "boolean"
+          },
+          "perAppUsers": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bindingCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RedisKeyPrefixInput": {
+        "required": [
+          "keyPrefix",
+          "allKeys"
+        ],
+        "type": "object",
+        "properties": {
+          "keyPrefix": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "allKeys": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "RedisLiveStateResponse": {
+        "required": [
+          "phase",
+          "readyLeaders",
+          "readyFollowers",
+          "pods"
+        ],
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string"
+          },
+          "readyLeaders": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "readyFollowers": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "pods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RedisPodResponse"
+            }
+          }
+        }
+      },
+      "RedisPerAppUsersSwitchResponse": {
+        "required": [
+          "moved",
+          "notYetMoved"
+        ],
+        "type": "object",
+        "properties": {
+          "moved": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "notYetMoved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RedisPodResponse": {
+        "required": [
+          "name",
+          "role",
+          "status",
+          "ready",
+          "node",
+          "startTime",
+          "restarts"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "node": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "startTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "restarts": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },

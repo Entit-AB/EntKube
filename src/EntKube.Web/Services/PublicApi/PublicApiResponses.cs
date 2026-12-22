@@ -2818,3 +2818,113 @@ public sealed record MongoBindingAddedResponse(MongoBindingResponse Binding, boo
     public static MongoBindingAddedResponse From(EntKube.Contracts.DataServices.MongoBindingAdded added) =>
         new(MongoBindingResponse.From(added.Binding), added.Delivered, added.DeliveryError);
 }
+
+/// <summary>
+/// A Redis cluster as EntKube records it. <c>clusterSize</c> is its shards, each a leader and a
+/// follower. <c>perAppUsers</c> says whether every bound app gets a user of its own rather than the
+/// admin password. <c>status</c> is Creating, Running, Failed or Deleting. Never a password.
+/// </summary>
+public sealed record RedisClusterResponse(
+    Guid Id,
+    string Name,
+    string Namespace,
+    Guid KubernetesClusterId,
+    string KubernetesClusterName,
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string RedisVersion,
+    int ClusterSize,
+    string StorageSize,
+    string? StorageClass,
+    bool PersistenceEnabled,
+    bool PerAppUsers,
+    string Status,
+    string? LastError,
+    int BindingCount,
+    DateTime CreatedAt)
+{
+    public static RedisClusterResponse From(EntKube.Contracts.DataServices.RedisClusterView c) =>
+        new(c.Id, c.Name, c.Namespace, c.KubernetesClusterId, c.KubernetesClusterName, c.EnvironmentId, c.EnvironmentName,
+            c.RedisVersion, c.ClusterSize, c.StorageSize, c.StorageClass, c.PersistenceEnabled,
+            c.PerAppUsers, c.Status, c.LastError, c.BindingCount, c.CreatedAt);
+}
+
+/// <summary>The tenant's Redis clusters.</summary>
+public sealed record RedisClusterListResponse(IReadOnlyList<RedisClusterResponse> Clusters);
+
+/// <summary>
+/// A deployment's binding to a Redis: the Secret in its namespace that carries the credentials, the
+/// user it connects as (its own on a Redis with per-app users, <c>default</c> on one without), and
+/// the key prefix that user is confined to, null for every key. <c>syncPending</c> means a changed
+/// prefix has not reached the app's Secret yet. Never a password.
+/// </summary>
+public sealed record RedisBindingResponse(
+    Guid Id,
+    Guid RedisClusterId,
+    string RedisClusterName,
+    Guid DeploymentId,
+    string DeploymentName,
+    string SecretName,
+    string? KeyPrefix,
+    string Username,
+    bool SyncEnabled,
+    bool SyncPending,
+    DateTime? LastSyncedAt,
+    DateTime CreatedAt)
+{
+    public static RedisBindingResponse From(EntKube.Contracts.DataServices.RedisBindingView b) =>
+        new(b.Id, b.RedisClusterId, b.RedisClusterName, b.DeploymentId, b.DeploymentName, b.SecretName,
+            b.KeyPrefix, b.Username, b.SyncEnabled, b.SyncPending, b.LastSyncedAt, b.CreatedAt);
+}
+
+/// <summary>A deployment's Redis bindings.</summary>
+public sealed record RedisBindingListResponse(IReadOnlyList<RedisBindingResponse> Bindings);
+
+/// <summary>One leader's or follower's pod. <c>role</c> is leader or follower.</summary>
+public sealed record RedisPodResponse(
+    string Name, string Role, string Status, bool Ready, string? Node, DateTime? StartTime, int Restarts);
+
+/// <summary>What the operator says about the Redis now: how many leaders and followers are ready, and the pods.</summary>
+public sealed record RedisLiveStateResponse(
+    string Phase, int ReadyLeaders, int ReadyFollowers, IReadOnlyList<RedisPodResponse> Pods);
+
+/// <summary>
+/// One Redis with the apps bound to it and its live state. <c>live</c> is null when the cluster could
+/// not be read, and <c>liveError</c> says why. <c>host</c> and <c>port</c> are where applications
+/// reach it inside the Kubernetes cluster.
+/// </summary>
+public sealed record RedisClusterDetailResponse(
+    RedisClusterResponse Cluster,
+    string Host,
+    int Port,
+    IReadOnlyList<RedisBindingResponse> Bindings,
+    RedisLiveStateResponse? Live,
+    string? LiveError)
+{
+    public static RedisClusterDetailResponse From(EntKube.Contracts.DataServices.RedisClusterDetailView d) =>
+        new(RedisClusterResponse.From(d.Cluster), d.Host, d.Port, [.. d.Bindings.Select(RedisBindingResponse.From)],
+            d.Live is not { } live ? null : new RedisLiveStateResponse(
+                live.Phase, live.ReadyLeaders, live.ReadyFollowers,
+                [.. live.Pods.Select(p => new RedisPodResponse(p.Name, p.Role, p.Status, p.Ready, p.Node, p.StartTime, p.Restarts))]),
+            d.LiveError);
+}
+
+/// <summary>
+/// A binding removed. <c>warning</c> says what could not be taken back: REDIS_* keys left in the
+/// app's Secret, or an admin password the app was once given and still knows. Null when nothing was left.
+/// </summary>
+public sealed record RedisBindingRemovedResponse(string? Warning)
+{
+    public static RedisBindingRemovedResponse From(EntKube.Contracts.DataServices.RedisBindingRemoved removed) =>
+        new(removed.Warning);
+}
+
+/// <summary>
+/// A switch to per-app users: how many bound apps now have a user of their own, and why each of the
+/// others has not moved yet. Those keep working on the admin password and are moved in the background.
+/// </summary>
+public sealed record RedisPerAppUsersSwitchResponse(int Moved, IReadOnlyList<string> NotYetMoved)
+{
+    public static RedisPerAppUsersSwitchResponse From(EntKube.Contracts.DataServices.RedisPerAppUsersSwitch done) =>
+        new(done.Moved, done.NotYetMoved);
+}
