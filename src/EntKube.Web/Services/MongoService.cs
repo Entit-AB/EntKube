@@ -3487,7 +3487,7 @@ public class MongoService(
 
     /// <summary>
     /// Builds a CronJob manifest that runs mongodump on a schedule and uploads
-    /// each archive to S3 at {bucket}/{name}/scheduled-{timestamp}.archive.
+    /// each archive to S3 at {bucket}/{name}/{job name}.archive, the name a restore looks for.
     /// The CronJob uses the mongo image matching the cluster version so upgrades
     /// keep the dump tool and server in sync.
     /// </summary>
@@ -3552,8 +3552,18 @@ public class MongoService(
         sb.AppendLine("            - name: upload");
         sb.AppendLine("              image: amazon/aws-cli");
         sb.AppendLine("              command: [\"/bin/sh\", \"-c\"]");
-        sb.AppendLine($"              args: [\"aws s3 cp /backup/dump.archive {s3Base}/scheduled-$(date -u +%Y%m%dT%H%M%SZ).archive --endpoint-url {storageLink.Endpoint}\"]");
+        // The archive is named after the Job that makes it. EntKube records a scheduled backup
+        // under its Job's name, and a restore and the expiry of old backups look for
+        // {backup name}.archive; an archive named by the time of the upload was one they could
+        // never find. The name comes from the job-name label Kubernetes puts on the Job's pod.
+        // Without it the upload stops, because an empty name would overwrite one archive with
+        // the next.
+        sb.AppendLine($"              args: [\": \\\"${{JOB_NAME:?the pod has no job-name label, so the archive would have no name}}\\\" && aws s3 cp /backup/dump.archive \\\"{s3Base}/${{JOB_NAME}}.archive\\\" --endpoint-url {storageLink.Endpoint}\"]");
         sb.AppendLine("              env:");
+        sb.AppendLine("                - name: JOB_NAME");
+        sb.AppendLine("                  valueFrom:");
+        sb.AppendLine("                    fieldRef:");
+        sb.AppendLine("                      fieldPath: metadata.labels['job-name']");
         sb.AppendLine("                - name: AWS_ACCESS_KEY_ID");
         sb.AppendLine("                  valueFrom:");
         sb.AppendLine("                    secretKeyRef:");
