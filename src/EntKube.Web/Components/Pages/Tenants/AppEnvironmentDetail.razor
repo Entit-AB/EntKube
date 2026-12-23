@@ -3900,7 +3900,18 @@ else
 
         confirmUnbindStorageId = null;
         storageBindingSyncErrors.Remove(bindingId);
-        await StorageService.UnbindStorageAsync(TenantId, bindingId);
+
+        // The binding goes only once the bucket's keys are out of the app's Secret. When they
+        // cannot be taken out it is kept, and the reason is shown on its row.
+        try
+        {
+            await StorageService.UnbindStorageAsync(TenantId, bindingId);
+        }
+        catch (InvalidOperationException ex)
+        {
+            storageBindingSyncErrors[bindingId] = ex.Message;
+        }
+
         await LoadAppStorageBindings();
     }
 

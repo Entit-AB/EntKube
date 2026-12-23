@@ -594,18 +594,21 @@ public class OpenStackS3Service(VaultService vaultService, OpenStackHttpFactory 
     // ──────── EC2 Credential Rotation ────────
 
     /// <summary>
-    /// Rotates the EC2 credentials for a Cleura S3 storage link.
-    /// This creates new credentials via Keystone, updates the vault,
-    /// and deletes the old credentials. The bucket itself is not affected —
-    /// only the access/secret key pair changes.
+    /// Makes a new pair of EC2 keys for a Cleura S3 storage link. The bucket itself is not
+    /// affected — only the access/secret key pair changes.
     ///
     /// Flow:
     /// 1. Authenticate with Keystone using the stored password
     /// 2. Create new EC2 credentials
     /// 3. Verify the new credentials work (list bucket)
-    /// 4. Return the new credentials (caller updates vault)
+    /// 4. Return the new credentials (caller updates the vault and delivers them)
+    ///
+    /// <para>⚠️ The old credential is NOT deleted (this said it was). Keystone keeps it, and the
+    /// old keys keep working until someone revokes them.</para>
+    ///
+    /// <para>Virtual so a test can stand in for Keystone and the object store.</para>
     /// </summary>
-    public async Task<(string AccessKey, string SecretKey)> RotateCredentialsAsync(
+    public virtual async Task<(string AccessKey, string SecretKey)> RotateCredentialsAsync(
         Guid tenantId, OpenStackConnection connection, string bucketName, CancellationToken ct = default)
     {
         // Retrieve the OpenStack password from vault.

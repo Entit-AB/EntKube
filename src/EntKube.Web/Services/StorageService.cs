@@ -9,6 +9,13 @@ using Microsoft.EntityFrameworkCore;
 namespace EntKube.Web.Services;
 
 /// <summary>
+/// Asks a CubeFS object gateway to make the bucket a storage link names, using the given keys and
+/// reaching the gateway through the cluster of the link's component.
+/// </summary>
+public delegate Task CubeFsBucketMaker(
+    StorageLink link, string accessKey, string secretKey, CancellationToken ct);
+
+/// <summary>
 /// A MinIO bucket discovered from a cluster's MinIO tenant/instance.
 /// </summary>
 public class MinioBucketInfo
@@ -41,7 +48,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     // Optional, and last, so the existing positional constructions keep compiling. Safe to be
     // absent: BeginOperation only ever suppresses the second and later questions of one action,
     // never a refusal — so a null gate means more dialogs, never fewer.
-    EntKube.Web.Services.ClusterChanges.IClusterChangeGate? gate = null)
+    EntKube.Web.Services.ClusterChanges.IClusterChangeGate? gate = null,
+    // The one call that reaches a CubeFS gateway, so the decisions around it (what is recorded,
+    // and when) can be tested without a cluster. Left null, the real gateway call is used.
+    CubeFsBucketMaker? makeCubeFsBucket = null)
 {
     // CubeFS service coordinates for in-cluster access, overridable per deployment via config
     // (the CubeFS Helm chart's service names/ports can differ). Defaults match the chart's
@@ -334,6 +344,18 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+        // The ids handed to us decide where this bucket lives and how it is reached later: the
+        // environment it is filed under, and for Cleura the OpenStack project whose password and
+        // egress route every bucket call will use. Both must be this tenant's own, and that is
+        // checked before anything is written — a link carrying a stranger's connection would
+        // later send our traffic out through their proxy.
+        await EnsureOwnEnvironmentAsync(db, tenantId, environmentId, ct);
+
+        if (openStackConnectionId.HasValue)
+        {
+            await EnsureOwnOpenStackConnectionAsync(db, tenantId, openStackConnectionId.Value, ct);
+        }
+
         StorageLink link = new()
         {
             Id = Guid.NewGuid(),
@@ -463,7 +485,9 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     }
 
     /// <summary>
-    /// Deletes a storage link and its associated vault secrets.
+    /// Deletes a storage link and its associated vault secrets — but only once nothing uses it.
+    /// While anything still does, the delete is refused before anything changes, and the refusal
+    /// names every user so the operator knows what to move first.
     /// </summary>
     public async Task DeleteStorageLinkAsync(Guid tenantId, Guid linkId, CancellationToken ct = default)
     {
@@ -480,6 +504,11 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
             return;
         }
 
+        // Before anything goes, we ask who still leans on this bucket. The database's delete
+        // rules would otherwise answer for us, quietly: bindings and dump records vanish with the
+        // link, and every cluster, realm and registry pointing at it is left pointing at nothing.
+        await RefuseWhileStorageLinkInUseAsync(db, tenantId, link, ct);
+
         // Remove vault secrets associated with this link.
 
         List<VaultSecret> secrets = await vaultService.GetStorageLinkSecretsAsync(tenantId, linkId, ct);
@@ -491,6 +520,266 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
 
         db.StorageLinks.Remove(link);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Refuses, in plain words, while anything of this tenant's still uses the link. Returns
+    /// quietly when nothing does, so the caller can go on and delete.
+    /// </summary>
+    private async Task RefuseWhileStorageLinkInUseAsync(
+        ApplicationDbContext db, Guid tenantId, StorageLink link, CancellationToken ct)
+    {
+        List<string> uses = await DescribeStorageLinkUsesAsync(db, tenantId, link.Id, ct);
+
+        if (uses.Count == 0)
+        {
+            return;
+        }
+
+        // One refusal that lists everything, so the operator does not move one thing, try again
+        // and only then learn about the next. The Storage tab shows this message as it is.
+        throw new InvalidOperationException(
+            $"The storage link '{link.Name}' is still in use, so nothing was deleted. "
+            + $"Used by: {string.Join("; ", uses)}. "
+            + "Point these at another storage link, or remove them, and try again.");
+    }
+
+    /// <summary>
+    /// Everything of this tenant's that still leans on a storage link, in the words an operator
+    /// would use to go and find it. Empty means the link can go.
+    ///
+    /// <para><b>What counts as a use, and why.</b> Something counts when deleting the link would
+    /// break it, or strand data in the bucket, without anyone being told:</para>
+    /// <list type="bullet">
+    ///   <item>A storage binding — the link's keys are synced into that workload's namespace, and
+    ///   the binding is cascade-deleted with the link, so the workload silently loses its storage.</item>
+    ///   <item>A Postgres, MongoDB or RabbitMQ cluster, or a Keycloak realm, that backs up to it —
+    ///   the database sets their link to null, so their backups stop having anywhere to go.</item>
+    ///   <item>Backups, dumps and snapshots already kept in it (RabbitMQ, Keycloak, Postgres dumps,
+    ///   etcd) — those records are what a restore reads; without the link they point at a bucket
+    ///   EntKube can no longer reach, and the dump records are cascade-deleted outright.</item>
+    ///   <item>Harbor's image storage, an Elasticsearch or bare-metal cluster's snapshot target,
+    ///   the mail server's message store, the tenant's telemetry storage and its support
+    ///   attachment storage — all of them write there, and none would be told it had gone.</item>
+    ///   <item>Stored ticket attachments — the files a customer sent live in that bucket.</item>
+    ///   <item>A component whose own configuration names the link — Loki, Mimir, Tempo and Velero
+    ///   keep it there rather than in a table of their own.</item>
+    /// </list>
+    /// <para><b>What does not count.</b> An app's storage <em>allowance</em> says the app may use
+    /// the bucket; it is a permission, not a use, and it goes with the link. The link's own vault
+    /// keys are part of the link and are deleted with it.</para>
+    ///
+    /// <para>Every lookup is this tenant's own. A stranger's row carrying this link's id is
+    /// neither counted nor named: naming it would read another tenant's data out to us.</para>
+    /// </summary>
+    private async Task<List<string>> DescribeStorageLinkUsesAsync(
+        ApplicationDbContext db, Guid tenantId, Guid linkId, CancellationToken ct)
+    {
+        List<string> uses = [];
+
+        // Components are Catalog's, so their names and settings come from Catalog's contract,
+        // asked as this tenant, rather than from its table.
+        IReadOnlyList<EntKube.Contracts.Catalog.InstalledComponent> components =
+            await catalog.GetComponentsForTenantAsync(tenantId, ct);
+
+        Dictionary<Guid, EntKube.Contracts.Catalog.InstalledComponent> componentsById =
+            components.ToDictionary(c => c.Id);
+
+        // App deployments that have the bucket's keys synced in through a binding. A deployment
+        // has no tenant of its own; it is the tenant's through its app's customer.
+        List<string> boundDeployments = await db.StorageBindings
+            .Where(b => b.StorageLinkId == linkId
+                     && b.AppDeploymentId != null
+                     && b.AppDeployment!.App.Customer.TenantId == tenantId)
+            .Select(b => b.AppDeployment!.Name)
+            .ToListAsync(ct);
+
+        foreach (string name in boundDeployments.Order())
+        {
+            uses.Add($"the app deployment '{name}' through a storage binding");
+        }
+
+        // Cluster components bound the same way. Only the tenant's own components can be named,
+        // so a binding to anything Catalog does not give us is left out.
+        List<Guid> boundComponentIds = await db.StorageBindings
+            .Where(b => b.StorageLinkId == linkId && b.ComponentId != null)
+            .Select(b => b.ComponentId!.Value)
+            .ToListAsync(ct);
+
+        foreach (string described in boundComponentIds
+                     .Where(componentsById.ContainsKey)
+                     .Select(id => DescribeComponent(componentsById[id]))
+                     .Order())
+        {
+            uses.Add($"{described} through a storage binding");
+        }
+
+        // Databases, brokers and realms that write their backups here.
+        uses.AddRange(Named("the Postgres cluster", "for backups", await db.CnpgClusters
+            .Where(c => c.TenantId == tenantId && c.StorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the MongoDB cluster", "for backups", await db.MongoClusters
+            .Where(c => c.TenantId == tenantId && c.StorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the RabbitMQ cluster", "for backups", await db.RabbitMQClusters
+            .Where(c => c.TenantId == tenantId && c.StorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the Keycloak realm", "for backups", await db.KeycloakRealms
+            .Where(r => r.TenantId == tenantId && r.StorageLinkId == linkId)
+            .Select(r => r.RealmName)
+            .ToListAsync(ct)));
+
+        // Backups, dumps and snapshots already kept in the bucket, counted per thing they are of.
+        uses.AddRange(Kept("backup", "backups", "of the RabbitMQ cluster", await db.RabbitMQBackups
+            .Where(b => b.TenantId == tenantId && b.StorageLinkId == linkId)
+            .Select(b => b.ClusterName)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Kept("backup", "backups", "of the Keycloak realm", await db.KeycloakBackups
+            .Where(b => b.TenantId == tenantId && b.StorageLinkId == linkId)
+            .Select(b => b.RealmName)
+            .ToListAsync(ct)));
+
+        // A dump carries no tenant; it is the tenant's through the registered Postgres server
+        // its database lives on.
+        uses.AddRange(Kept("Postgres dump", "Postgres dumps", "of the database", await db.RegisteredPostgresDumps
+            .Where(d => d.StorageLinkId == linkId
+                     && d.RegisteredPostgresDatabase.RegisteredPostgresInstance.TenantId == tenantId)
+            .Select(d => d.RegisteredPostgresDatabase.Name)
+            .ToListAsync(ct)));
+
+        // Bare-metal clusters are known by their Kubernetes cluster's name, and an etcd snapshot
+        // by the bare-metal cluster it was taken of — both joined as this tenant's.
+        IQueryable<KubernetesCluster> ourClusters = db.KubernetesClusters.Where(k => k.TenantId == tenantId);
+        IQueryable<BareMetalCluster> ourBareMetal = db.BareMetalClusters.Where(b => b.TenantId == tenantId);
+
+        uses.AddRange(Kept("etcd snapshot", "etcd snapshots", "of the cluster", await db.EtcdSnapshots
+            .Where(s => s.StorageLinkId == linkId)
+            .Join(ourBareMetal, s => s.BareMetalClusterId, b => b.Id, (s, b) => b.ClusterId)
+            .Join(ourClusters, id => id, k => k.Id, (id, k) => k.Name)
+            .ToListAsync(ct)));
+
+        // Things that write into the bucket as they run.
+        foreach (Guid componentId in (await db.HarborComponentConfigs
+                     .Where(h => h.TenantId == tenantId && h.StorageLinkId == linkId)
+                     .Select(h => h.ClusterComponentId)
+                     .ToListAsync(ct)))
+        {
+            string registry = componentsById.TryGetValue(componentId, out EntKube.Contracts.Catalog.InstalledComponent? harbor)
+                ? $"the Harbor registry '{harbor.Name}' on cluster '{harbor.ClusterName}'"
+                : "a Harbor registry";
+
+            uses.Add($"{registry} for its image storage");
+        }
+
+        uses.AddRange(Named("the Elasticsearch cluster", "for snapshots", await db.ElasticsearchClusters
+            .Where(c => c.TenantId == tenantId && c.SnapshotStorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the bare-metal cluster", "for etcd snapshots", await ourBareMetal
+            .Where(b => b.SnapshotStorageLinkId == linkId)
+            .Join(ourClusters, b => b.ClusterId, k => k.Id, (b, k) => k.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the mail server", "for message storage", await db.StalwartComponentConfigs
+            .Where(s => s.TenantId == tenantId && s.BlobStorageLinkId == linkId)
+            .Select(s => s.DisplayName ?? s.Hostname)
+            .ToListAsync(ct)));
+
+        if (await db.TelemetryStorageSettings.AnyAsync(s => s.TenantId == tenantId && s.StorageLinkId == linkId, ct))
+        {
+            uses.Add("this tenant's telemetry storage (logs, traces and RUM)");
+        }
+
+        if (await db.SupportAttachmentSettings.AnyAsync(s => s.TenantId == tenantId && s.StorageLinkId == linkId, ct))
+        {
+            uses.Add("support ticket attachments, which are kept in it");
+        }
+
+        // Only attachments that actually reached the bucket are lost with it; one that was never
+        // stored has nothing there to lose.
+        int storedAttachments = await db.TicketAttachments
+            .CountAsync(a => a.TenantId == tenantId && a.StorageLinkId == linkId && a.Stored, ct);
+
+        if (storedAttachments > 0)
+        {
+            uses.Add($"{Counted(storedAttachments, "ticket attachment", "ticket attachments")} kept in it");
+        }
+
+        // Components that keep the link in their own configuration rather than in a table.
+        foreach (string described in components
+                     .Where(c => ConfigurationNamesStorageLink(c.Configuration, linkId))
+                     .Select(DescribeComponent)
+                     .Order())
+        {
+            uses.Add($"{described} for its storage");
+        }
+
+        return uses;
+    }
+
+    /// <summary>"the Postgres cluster 'orders' for backups", one line per name.</summary>
+    private static IEnumerable<string> Named(string what, string why, List<string> names)
+        => names.Order().Select(name => $"{what} '{name}' {why}");
+
+    /// <summary>"2 backups of the RabbitMQ cluster 'events' kept in it", one line per owner.</summary>
+    private static IEnumerable<string> Kept(string one, string many, string of, List<string> owners)
+        => owners
+            .GroupBy(owner => owner)
+            .OrderBy(group => group.Key)
+            .Select(group => $"{Counted(group.Count(), one, many)} {of} '{group.Key}' kept in it");
+
+    private static string Counted(int count, string one, string many)
+        => count == 1 ? $"1 {one}" : $"{count} {many}";
+
+    private static string DescribeComponent(EntKube.Contracts.Catalog.InstalledComponent installed)
+        => $"the component '{installed.Name}' on cluster '{installed.ClusterName}'";
+
+    /// <summary>
+    /// Whether a component's stored configuration names this link as where it writes. Loki,
+    /// Mimir, Tempo and Velero all keep it as a top-level <c>StorageLinkId</c>. Configuration
+    /// that is not JSON names nothing.
+    /// </summary>
+    private static bool ConfigurationNamesStorageLink(string? configuration, Guid linkId)
+    {
+        if (string.IsNullOrWhiteSpace(configuration))
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(configuration);
+
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (JsonProperty property in document.RootElement.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "StorageLinkId", StringComparison.OrdinalIgnoreCase)
+                    && property.Value.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(property.Value.GetString(), out Guid named)
+                    && named == linkId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     // ──────── Cleura S3 Bucket Provisioning ────────
@@ -517,7 +806,13 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
-        // Load the OpenStack connection.
+        // The environment is checked first, because the next step creates a real bucket in a
+        // real project: a refusal that arrived after Keystone had made it would leave a bucket
+        // behind that no link in EntKube points at.
+        await EnsureOwnEnvironmentAsync(db, tenantId, environmentId, ct);
+
+        // Load the OpenStack connection — under this tenant, so another tenant's project is
+        // never the one asked to make the bucket.
 
         OpenStackConnection connection = await db.OpenStackConnections
             .FirstOrDefaultAsync(c => c.Id == openStackConnectionId && c.TenantId == tenantId, ct)
@@ -583,6 +878,12 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         string? notes,
         CancellationToken ct = default)
     {
+        // Before anything is written, make sure the component is this tenant's CubeFS and that
+        // EntKube holds a way into its cluster. The link's component later decides whose cluster
+        // the gateway is reached through, so a stranger's id, or one we cannot reach, stops here.
+
+        await ResolveCubeFSComponentAsync(tenantId, componentId, ct);
+
         StorageLink link = new()
         {
             Id = Guid.NewGuid(),
@@ -597,13 +898,40 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
             ComponentId = componentId
         };
 
+        // Make the bucket FIRST, and only then remember it. The link used to be recorded and its
+        // keys vaulted before the gateway was asked, so a refusal left a link to a bucket that did
+        // not exist, with live-looking credentials for anything bound to it. Making it first means
+        // a failure has nothing to undo — which is simpler and safer than writing everything and
+        // then trying to take it back (a clean-up that can itself fail). It only works because the
+        // gateway can be reached with the keys we were handed: the link above is not saved, but it
+        // already names the component and endpoint that decide which cluster the call goes through.
+
+        try
+        {
+            await (makeCubeFsBucket ?? MakeCubeFSBucketAsync)(link, accessKey, secretKey, ct);
+        }
+        catch (Amazon.S3.AmazonS3Exception ex) when (
+            ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
+        {
+            // A retry, or a bucket made earlier: it exists, so the link may point at it.
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Anything else means there is no bucket. Nothing has been written yet, and the
+            // operator is told so, along with what the gateway said.
+            throw new InvalidOperationException(
+                $"The bucket '{bucketName}' was not created on CubeFS, so nothing was saved: {ex.Message}", ex);
+        }
+
+        // The bucket is there. Now record the link, and put the keys that reach it in the vault —
+        // the full set any app or component bound to this link will be given.
+
         using (ApplicationDbContext db = dbFactory.CreateDbContext())
         {
             db.StorageLinks.Add(link);
             await db.SaveChangesAsync(ct);
         }
 
-        // Credentials must exist before we build the S3 client (the factory reads them back).
         await vaultService.InitializeVaultAsync(tenantId, ct);
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "ACCESS_KEY", accessKey, ct);
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "SECRET_KEY", secretKey, ct);
@@ -611,24 +939,66 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "BUCKET_NAME", bucketName, ct);
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "REGION", link.Region!, ct);
 
-        // Create the bucket through CubeFS's S3 gateway (idempotent — tolerate "already exists").
-        (Amazon.S3.AmazonS3Client s3, IDisposable? cleanup) = await storageClientFactory.CreateClientAsync(tenantId, link, ct);
+        return link;
+    }
+
+    /// <summary>
+    /// The real gateway call behind <see cref="CubeFsBucketMaker"/>: an S3 PutBucket through the
+    /// Kubernetes API-server proxy of the link's cluster, signed with the keys we were handed —
+    /// not read back from the vault, because at this point nothing has been vaulted yet.
+    /// </summary>
+    private async Task MakeCubeFSBucketAsync(
+        StorageLink link, string accessKey, string secretKey, CancellationToken ct)
+    {
+        (Amazon.S3.AmazonS3Client s3, IDisposable? cleanup) =
+            await storageClientFactory.CreateClientAsync(link, accessKey, secretKey, ct);
+
         try
         {
-            await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest { BucketName = bucketName }, ct);
-        }
-        catch (Amazon.S3.AmazonS3Exception ex) when (
-            ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
-        {
-            // Bucket already present — fine, the link still points at it.
+            await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest { BucketName = link.BucketName }, ct);
         }
         finally
         {
             s3.Dispose();
             cleanup?.Dispose();
         }
+    }
 
-        return link;
+    /// <summary>
+    /// Finds the CubeFS component a bucket is being made on, and the way into its cluster.
+    /// Refuses, with a message saying nothing was saved, when the component is not this tenant's,
+    /// is not CubeFS, or sits on a cluster EntKube holds no kubeconfig for.
+    /// </summary>
+    private async Task<(EntKube.Contracts.Catalog.InstalledComponent Component, EntKube.Web.Services.Clusters.IClusterClient Cluster)>
+        ResolveCubeFSComponentAsync(Guid tenantId, Guid componentId, CancellationToken ct)
+    {
+        const string NothingSaved = "The bucket was not created and nothing was saved.";
+
+        // The catalog only answers about this tenant's components, so another tenant's id comes
+        // back as "not found" — the same answer as an id that never existed.
+
+        EntKube.Contracts.Catalog.InstalledComponent component =
+            await catalog.GetComponentAsync(tenantId, componentId, ct)
+            ?? throw new InvalidOperationException($"CubeFS component not found. {NothingSaved}");
+
+        // Ours, but it must actually be CubeFS: a link pointed at some other component would send
+        // the gateway calls to whichever cluster that component happens to live on.
+
+        if (!string.Equals(component.Name, "cubefs", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Component '{component.Name}' is not a CubeFS component. {NothingSaved}");
+        }
+
+        // And we need a way into its cluster. Without one the gateway cannot be reached, and the
+        // client would otherwise fall back to dialling the cluster-internal URL directly.
+
+        EntKube.Web.Services.Clusters.IClusterClient cluster =
+            await clusterClients.ForAsync(tenantId, component.ClusterId, ct)
+            ?? throw new InvalidOperationException(
+                $"CubeFS component's cluster has no kubeconfig, so its object gateway cannot be reached. {NothingSaved}");
+
+        return (component, cluster);
     }
 
     /// <summary>
@@ -646,12 +1016,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         Guid tenantId, Guid environmentId, Guid cubefsComponentId, string bucketName,
         string? displayName = null, string? notes = null, CancellationToken ct = default)
     {
-        EntKube.Contracts.Catalog.InstalledComponent component = await catalog.GetComponentAsync(tenantId, cubefsComponentId, ct)
-            ?? throw new InvalidOperationException("CubeFS component not found.");
+        // The same refusals as a bucket made by hand: this tenant's CubeFS, on a cluster we can reach.
 
-        EntKube.Web.Services.Clusters.IClusterClient clusterAccess =
-            await clusterClients.ForAsync(tenantId, component.ClusterId, ct)
-            ?? throw new InvalidOperationException("CubeFS component's cluster has no kubeconfig.");
+        (EntKube.Contracts.Catalog.InstalledComponent component, EntKube.Web.Services.Clusters.IClusterClient clusterAccess) =
+            await ResolveCubeFSComponentAsync(tenantId, cubefsComponentId, ct);
 
         string ns = string.IsNullOrWhiteSpace(component.Namespace) ? "cubefs-system" : component.Namespace;
         string endpoint = $"http://{CubeFsObjectNodeService}.{ns}.svc.cluster.local:{CubeFsObjectNodePort}";
@@ -756,8 +1124,12 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         {
             using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+            // Only the link's own tenant's connection counts. A link that somehow carries a
+            // stranger's connection id must not authenticate against their project or leave
+            // through their egress; it is treated as having no connection and falls back to
+            // the stored EC2 credentials below.
             OpenStackConnection? connection = await db.OpenStackConnections
-                .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value, ct);
+                .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value && c.TenantId == link.TenantId, ct);
 
             if (connection is not null)
             {
@@ -789,6 +1161,13 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         Guid tenantId, Guid linkId, CancellationToken ct = default)
     {
         StorageLink link = await GetCleuraLinkOrThrowAsync(tenantId, linkId, ct);
+
+        // The bucket goes first and the link second, so the in-use question has to be asked
+        // before either. Asked any later, the refusal would arrive after the data was gone.
+        using (ApplicationDbContext db = dbFactory.CreateDbContext())
+        {
+            await RefuseWhileStorageLinkInUseAsync(db, tenantId, link, ct);
+        }
 
         // Only attempt S3 deletion when we have all the connection details.
         // If any field is missing the bucket may not exist (or was never fully provisioned),
@@ -960,9 +1339,17 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     }
 
     /// <summary>
-    /// Rotates the EC2 credentials for a Cleura S3 storage link.
-    /// Creates new credentials, verifies they work, and updates the vault.
-    /// The old credentials become invalid after this operation.
+    /// Gives a Cleura S3 storage link a new pair of EC2 keys, and delivers them to every app
+    /// bound to the link.
+    ///
+    /// <para>The rotation once stopped at the vault. Every bound app kept the keys in its own
+    /// Secret, so the operator believed the old keys were retired while every app went on using
+    /// them. Now each bound deployment is synced, and a deployment that could not be reached is
+    /// named in the error, which says the keys did change.</para>
+    ///
+    /// <para>⚠️ The old credential is not revoked. Keystone is asked for a new one and nothing
+    /// deletes the old, so the old keys keep working. That is what makes a failed delivery
+    /// harmless today; revoking them belongs after every app has the new ones.</para>
     /// </summary>
     public async Task RotateCleuraS3CredentialsAsync(
         Guid tenantId, Guid linkId, CancellationToken ct = default)
@@ -977,15 +1364,74 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
             .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("OpenStack connection not found.");
 
-        // Rotate credentials via Keystone (creates new EC2 credentials and verifies them).
+        // Keystone makes the new pair, and it is checked against the bucket before anything else
+        // happens. The old credential is left as it is, so the keys every app holds still work.
 
         (string newAccessKey, string newSecretKey) = await openStackS3.RotateCredentialsAsync(
             tenantId, connection, link.BucketName!, ct);
 
-        // Update the vault with the new credentials.
+        // The vault takes both keys in one save. Written one at a time, a refusal between them
+        // left the new access key beside the old secret key, a pair no credential has. If the
+        // vault refuses, it keeps the old pair, which still works, and nothing is delivered.
 
-        await vaultService.SetStorageLinkSecretAsync(tenantId, linkId, "ACCESS_KEY", newAccessKey, ct);
-        await vaultService.SetStorageLinkSecretAsync(tenantId, linkId, "SECRET_KEY", newSecretKey, ct);
+        try
+        {
+            await vaultService.SetStorageLinkSecretsAsync(tenantId, linkId, new Dictionary<string, string>
+            {
+                ["ACCESS_KEY"] = newAccessKey,
+                ["SECRET_KEY"] = newSecretKey,
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The vault did not store the new keys of '{link.Name}' ({ex.GetBaseException().Message}), "
+                + "so nothing changed: the vault and every app keep the old keys, which still work.", ex);
+        }
+
+        // Then the keys go where the old ones were: the Secret of every deployment bound to this
+        // link. A binding has no tenant of its own, so it is this tenant's when its deployment's
+        // cluster is, the same test the sync makes. A binding with sync turned off is a record
+        // only; its app is given keys by hand.
+
+        List<(Guid BindingId, string App, string Namespace)> bound = (await db.Set<StorageBinding>()
+            .Where(b => b.StorageLinkId == linkId && b.SyncEnabled && b.AppDeploymentId.HasValue
+                     && b.AppDeployment!.Cluster.TenantId == tenantId)
+            .Select(b => new { b.Id, App = b.AppDeployment!.App.Name, b.AppDeployment.Namespace })
+            .ToListAsync(ct))
+            .Select(b => (b.Id, b.App, b.Namespace))
+            .ToList();
+
+        // Each deployment on its own: an unreachable cluster costs its own apps the new keys, not
+        // everyone's. All of it is one press of "Rotate", so the operator is asked once; each
+        // sync's own operation nests inside this one.
+
+        using IDisposable? operation = gate?.BeginOperation("deliver rotated storage keys to bound apps");
+
+        List<string> missed = [];
+
+        foreach ((Guid bindingId, string app, string ns) in bound)
+        {
+            try
+            {
+                await SyncStorageBindingAsync(tenantId, bindingId, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                missed.Add($"'{app}' in {ns} ({ex.Message})");
+            }
+        }
+
+        // The keys did change. An app that missed them needs a sync, not another rotation,
+        // which would only make yet another pair and miss the same app again.
+
+        if (missed.Count > 0)
+        {
+            throw new StorageKeysNotDeliveredException(
+                $"The keys of '{link.Name}' were changed and stored, but did not reach {string.Join(", ", missed)}. "
+                + "Those apps still hold the old keys; sync their storage credentials to deliver the new ones. "
+                + "Rotating again is not needed.");
+        }
     }
 
     // ──────── Private Helpers ────────
@@ -1009,10 +1455,46 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
 
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+        // The connection is looked up under the link's own tenant. Another tenant's connection
+        // is the same as no connection at all: their proxy, relay or egress agent is never
+        // the way our bucket traffic leaves.
         OpenStackConnection? connection = await db.OpenStackConnections
-            .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value, ct);
+            .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value && c.TenantId == link.TenantId, ct);
 
         return connection is null ? null : await keystone.ResolveEgressAsync(connection, ct);
+    }
+
+    /// <summary>
+    /// Refuses an environment id that is not one of this tenant's. Every caller that files a
+    /// link under an environment asks this before writing, so a public caller cannot file our
+    /// bucket under somebody else's environment.
+    /// </summary>
+    private static async Task EnsureOwnEnvironmentAsync(
+        ApplicationDbContext db, Guid tenantId, Guid environmentId, CancellationToken ct)
+    {
+        bool owned = await db.Set<Data.Environment>()
+            .AnyAsync(e => e.Id == environmentId && e.TenantId == tenantId, ct);
+
+        if (!owned)
+        {
+            throw new InvalidOperationException("Environment not found.");
+        }
+    }
+
+    /// <summary>
+    /// Refuses an OpenStack connection id that is not one of this tenant's. The message matches
+    /// the one provisioning already gives, so the Storage tab shows the same words either way.
+    /// </summary>
+    private static async Task EnsureOwnOpenStackConnectionAsync(
+        ApplicationDbContext db, Guid tenantId, Guid openStackConnectionId, CancellationToken ct)
+    {
+        bool owned = await db.OpenStackConnections
+            .AnyAsync(c => c.Id == openStackConnectionId && c.TenantId == tenantId, ct);
+
+        if (!owned)
+        {
+            throw new InvalidOperationException("OpenStack connection not found.");
+        }
     }
 
     /// <summary>
@@ -1057,22 +1539,35 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     private async Task<string?> ResolveMinioKubeconfigAsync(StorageLink link, CancellationToken ct)
     {
         if (link.Provider is not (StorageProvider.MinIO or StorageProvider.CubeFS))
+        {
             return null;
+        }
 
         // Only proxy through K8s for internal cluster-local endpoints.
         // External endpoints are reached directly — no proxy needed.
-        if (KubernetesS3Proxy.ParseInternalServiceUrl(link.Endpoint ?? "") is null)
-            return null;
+        (string Service, string Namespace, int Port)? parsed = KubernetesS3Proxy.ParseInternalServiceUrl(link.Endpoint ?? "");
 
-        // Fast path: ComponentId was set at registration time.
-        string? kubeconfig = link.Component?.Cluster?.Kubeconfig;
+        if (parsed is null)
+        {
+            return null;
+        }
+
+        // Fast path: ComponentId was set at registration time. But the cluster that component
+        // sits on must be the link's own tenant's — the kubeconfig is materialised under the
+        // cluster's tenant, not ours, so without this check a link carrying a stranger's
+        // component id would have its S3 calls proxied with their cluster credential. A
+        // foreign component is treated as if the link had none: we fall through to the same
+        // tenant-scoped search that older links use, which can only find our own clusters.
+        KubernetesCluster? linkedCluster = link.Component?.Cluster;
+        string? kubeconfig = linkedCluster?.TenantId == link.TenantId ? linkedCluster?.Kubeconfig : null;
+
         if (!string.IsNullOrWhiteSpace(kubeconfig))
+        {
             return kubeconfig;
+        }
 
         // Fallback for links registered before ComponentId tracking.
-        // Parse the namespace from the internal endpoint and find a matching cluster.
-        var parsed = KubernetesS3Proxy.ParseInternalServiceUrl(link.Endpoint ?? "");
-
+        // Use the namespace from the internal endpoint to find a matching cluster.
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
         IQueryable<ClusterComponent> query = db.ClusterComponents
@@ -1082,9 +1577,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
                 && c.Status == ComponentStatus.Installed
                 && c.Cluster.KubeconfigSecretId != null);
 
-        // Prefer the component whose namespace matches the endpoint namespace.
-        if (parsed is not null)
-            query = query.OrderByDescending(c => c.Namespace == parsed.Value.Namespace);
+        // Prefer the component whose namespace matches the endpoint namespace. The endpoint was
+        // already parsed above (an unparseable one never gets this far), so this always applies.
+        string endpointNamespace = parsed.Value.Namespace;
+        query = query.OrderByDescending(c => c.Namespace == endpointNamespace);
 
         ClusterComponent? component = await query.FirstOrDefaultAsync(ct);
         return component?.Cluster?.Kubeconfig;
@@ -1814,9 +2310,13 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     }
 
     /// <summary>
-    /// Removes a storage binding. When unbound, the vault secrets for the storage
-    /// link have their K8s sync disabled — the platform will no longer project
-    /// credentials into the workload's namespace.
+    /// Removes a storage binding, once the bucket's keys are out of the app's Secret. When unbound,
+    /// the vault secrets for the storage link have their K8s sync disabled — the platform will no
+    /// longer project credentials into the workload's namespace.
+    ///
+    /// <para>Returns false when there is no such binding of this tenant's. Throws
+    /// <see cref="InvalidOperationException"/> when the keys could not be taken out: the binding is
+    /// then kept exactly as it was, and the message says why.</para>
     /// </summary>
     /// <param name="tenantId">
     /// Whose binding. Unbinding disables the K8s sync on the link's secrets, so with a bare id
@@ -1828,14 +2328,33 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+        // The binding must be this tenant's: its link, and — for an app's binding — the cluster the
+        // keys are taken out of.
         StorageBinding? binding = await db.Set<StorageBinding>()
             .Include(b => b.StorageLink)
+            .Include(b => b.AppDeployment)
             .FirstOrDefaultAsync(
-                b => b.Id == bindingId && b.StorageLink.TenantId == tenantId, ct);
+                b => b.Id == bindingId && b.StorageLink.TenantId == tenantId
+                  && (b.AppDeploymentId == null || b.AppDeployment!.Cluster.TenantId == tenantId), ct);
 
         if (binding is null)
         {
             return false;
+        }
+
+        // The binding handed the app the link's access key and secret key, and those belong to the
+        // link, not to the app: a link can carry a whole MinIO tenant's keys or an OpenStack
+        // project's, which open other customers' buckets too. So what undoes the binding is taking
+        // them back out of the app. Until they are out, the app can still reach the bucket, and the
+        // binding is kept rather than shown gone; the operator is told why.
+        //
+        // A component binding has nothing to take out. The sync writes keys only for an app's
+        // binding; a component's binding only ever set the link's vault entries to sync, and turning
+        // that off below is the whole of its undoing — so it unbinds without reaching a cluster.
+
+        if (binding.AppDeployment is not null)
+        {
+            await TakeKeysOutOfAppAsync(tenantId, binding, binding.AppDeployment, db, ct);
         }
 
         // Disable K8s sync on the storage link's secrets since this binding is going away.
@@ -1845,6 +2364,72 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         db.Set<StorageBinding>().Remove(binding);
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    /// <summary>
+    /// Takes an app binding's keys out of the app's Secret, or throws with the reason the binding
+    /// has to be kept.
+    /// </summary>
+    private async Task TakeKeysOutOfAppAsync(
+        Guid tenantId, StorageBinding binding, AppDeployment deployment, ApplicationDbContext db, CancellationToken ct)
+    {
+        // First, who else writes into this Secret. The storage writer owns the STORAGE_* names in
+        // it, not one binding's copy of them, so two storage bindings into the same Secret share
+        // those keys, and the Secret holds whichever of them synced last.
+
+        List<StorageBinding> sharing = await db.Set<StorageBinding>().AsNoTracking()
+            .Where(b => b.Id != binding.Id
+                     && b.KubernetesSecretName == binding.KubernetesSecretName
+                     && b.AppDeployment!.ClusterId == deployment.ClusterId
+                     && b.AppDeployment!.Namespace == deployment.Namespace
+                     && b.AppDeployment!.Cluster.TenantId == tenantId
+                     && b.StorageLink.TenantId == tenantId)
+            .ToListAsync(ct);
+
+        // Another binding of the same bucket hands the app these very keys. They are still its to
+        // hold, and taking them out would cut off an app that is still bound.
+
+        if (sharing.Any(b => b.StorageLinkId == binding.StorageLinkId))
+        {
+            return;
+        }
+
+        try
+        {
+            if (sharing.Count > 0)
+            {
+                // Another bucket's binding shares the Secret, so the keys in it may be ours or its.
+                // Writing its keys again settles it: ours are written over, and the app keeps the
+                // bucket it is still bound to, with no moment in between when it has none.
+                StorageBinding survivor = sharing
+                    .OrderByDescending(b => b.LastSyncedAt)
+                    .ThenByDescending(b => b.CreatedAt)
+                    .First();
+
+                await SyncStorageBindingAsync(tenantId, survivor.Id, ct);
+            }
+            else
+            {
+                // Nobody else's: the storage keys come out, and only those — the binding may share
+                // the app's own Secret, and deleting the object would take the app's secrets too.
+                EntKube.Web.Services.Clusters.IClusterClient clusterAccess =
+                    await clusterClients.ForAsync(tenantId, deployment.ClusterId, ct)
+                    ?? throw new InvalidOperationException("The deployment's cluster has no kubeconfig.");
+
+                await EntKube.Web.Services.Clusters.SharedSecretKeys.RemoveAsync(
+                    clusterAccess, binding.KubernetesSecretName, deployment.Namespace,
+                    EntKube.Web.Services.Clusters.SharedSecretKeys.Owners.Storage,
+                    $"Remove storage credentials from '{binding.KubernetesSecretName}' in {deployment.Namespace}",
+                    ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The storage credentials could not be taken out of '{binding.KubernetesSecretName}' in "
+                + $"{deployment.Namespace}, so the binding is kept: the app still holds keys that open the bucket. "
+                + ex.Message, ex);
+        }
     }
 
     // ──────── Internal ────────
@@ -2028,3 +2613,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         return new Kubernetes(config);
     }
 }
+
+/// <summary>
+/// A storage link's keys were changed and stored, but some bound apps did not get them. Not a
+/// failed rotation: the page says the keys changed and which apps to sync, so the operator does
+/// not rotate again.
+/// </summary>
+public sealed class StorageKeysNotDeliveredException(string message) : InvalidOperationException(message);
