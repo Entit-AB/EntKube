@@ -75,11 +75,15 @@ public class RabbitMQBindTakesBackTests : IDisposable
     /// <summary>
     /// A tenant with a cluster, an app deployed there and a broker on it. <paramref name="external"/>
     /// is a broker adopted from a Helm chart, always driven through rabbitmqctl.
+    /// <paramref name="appsClusterReachable"/>, when given, puts the app on a cluster of its own, which
+    /// EntKube has a kubeconfig for only when it is true; <paramref name="withKubeconfig"/> is then
+    /// the broker's cluster alone.
     /// </summary>
     private async Task<(Guid TenantId, Guid DeploymentId, Guid BrokerId)> SeedAsync(
-        string label, bool external, bool withKubeconfig = true)
+        string label, bool external, bool withKubeconfig = true, bool? appsClusterReachable = null)
     {
         Guid tenantId = Guid.NewGuid(), envId = Guid.NewGuid(), k8sId = Guid.NewGuid();
+        Guid appsK8sId = appsClusterReachable is null ? k8sId : Guid.NewGuid();
         Guid customerId = Guid.NewGuid(), appId = Guid.NewGuid(), deploymentId = Guid.NewGuid();
         Guid brokerId = Guid.NewGuid();
 
@@ -90,6 +94,16 @@ public class RabbitMQBindTakesBackTests : IDisposable
             Id = k8sId, TenantId = tenantId, EnvironmentId = envId,
             Name = $"{label}-k8s", ApiServerUrl = $"https://{label}.example",
         });
+
+        if (appsK8sId != k8sId)
+        {
+            db.KubernetesClusters.Add(new KubernetesCluster
+            {
+                Id = appsK8sId, TenantId = tenantId, EnvironmentId = envId,
+                Name = $"{label}-apps-k8s", ApiServerUrl = $"https://apps.{label}.example",
+            });
+        }
+
         await db.SaveChangesAsync();
 
         db.Customers.Add(new Customer { Id = customerId, TenantId = tenantId, Name = $"{label} customer" });
@@ -99,7 +113,7 @@ public class RabbitMQBindTakesBackTests : IDisposable
         db.AppDeployments.Add(new AppDeployment
         {
             Id = deploymentId, AppId = appId, Name = "web",
-            Type = DeploymentType.Manual, ClusterId = k8sId, EnvironmentId = envId, Namespace = label,
+            Type = DeploymentType.Manual, ClusterId = appsK8sId, EnvironmentId = envId, Namespace = label,
         });
         db.RabbitMQClusters.Add(new RabbitMQCluster
         {
@@ -114,6 +128,11 @@ public class RabbitMQBindTakesBackTests : IDisposable
         if (withKubeconfig)
         {
             await testDb.SeedKubeconfigAsync(vault, tenantId, k8sId, TestKubeconfig.Valid);
+        }
+
+        if (appsClusterReachable == true)
+        {
+            await testDb.SeedKubeconfigAsync(vault, tenantId, appsK8sId, TestKubeconfig.Valid);
         }
 
         return (tenantId, deploymentId, brokerId);
@@ -194,6 +213,35 @@ public class RabbitMQBindTakesBackTests : IDisposable
         (await BindingsAsync(tenantId)).Should().Be(0);
     }
 
+    /// <summary>
+    /// The user is made and its password vaulted, and then the app's Secret cannot be written. The
+    /// password goes with the user: a vaulted password for a binding that no longer exists would be
+    /// handed to nothing, and would open nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_first_sync_that_fails_at_the_apps_Secret_takes_back_the_vaulted_password_too()
+    {
+        (Guid tenantId, Guid deploymentId, Guid brokerId) = await SeedAsync("shop", external: true);
+        Rabbitmqctl(noSuchVhost: false);
+        k8s.Setup(x => x.MergeSecretKeysAsync(
+                It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyDictionary<string, string?>>(),
+                It.IsAny<IReadOnlyDictionary<string, string>?>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("secrets \"amqp\" is forbidden"));
+
+        Func<Task> bind = () => sut.CreateMessagingBindingAsync(
+            tenantId, brokerId, deploymentId, "/shop", "orders", null, "amqp");
+
+        (await bind.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should().Contain("forbidden");
+
+        ctl.Should().Contain(c => c.StartsWith("rabbitmqctl set_permissions"), "the user was made and given its rights first");
+        ctl.Should().Contain(c => c.StartsWith("rabbitmqctl delete_user mb-"));
+        (await BindingsAsync(tenantId)).Should().Be(0);
+        (await VaultedBindingPasswordsAsync(brokerId)).Should().Be(0);
+    }
+
     [Fact]
     public async Task A_first_sync_that_succeeds_keeps_the_binding()
     {
@@ -243,6 +291,32 @@ public class RabbitMQBindTakesBackTests : IDisposable
             .Which.Message.Should().Contain("kubeconfig").And.NotContain("kept");
 
         (await BindingsAsync(tenantId)).Should().Be(0);
+        ctl.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The broker and the app may run on different Kubernetes clusters, and each needs its own way
+    /// in: without the broker's, no user can be made or taken back; without the app's, its Secret
+    /// cannot be written. Either one missing is refused before anything is recorded or run.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Either_cluster_with_no_kubeconfig_records_nothing_and_runs_nothing(
+        bool brokersClusterReachable, bool appsClusterReachable)
+    {
+        (Guid tenantId, Guid deploymentId, Guid brokerId) = await SeedAsync(
+            "shop", external: true, withKubeconfig: brokersClusterReachable, appsClusterReachable: appsClusterReachable);
+        Rabbitmqctl(noSuchVhost: false);
+
+        Func<Task> bind = () => sut.CreateMessagingBindingAsync(
+            tenantId, brokerId, deploymentId, "/shop", "orders", null, "amqp");
+
+        (await bind.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should().Contain("kubeconfig").And.NotContain("kept");
+
+        (await BindingsAsync(tenantId)).Should().Be(0);
+        (await VaultedBindingPasswordsAsync(brokerId)).Should().Be(0);
         ctl.Should().BeEmpty();
     }
 
