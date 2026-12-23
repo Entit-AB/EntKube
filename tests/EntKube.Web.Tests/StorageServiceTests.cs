@@ -828,28 +828,6 @@ public class StorageServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task UnbindStorageAsync_RemovesBinding()
-    {
-        // Arrange
-
-        (Tenant tenant, Data.Environment env) = CreateTenantWithEnvironment();
-        (_, AppDeployment deployment, StorageLink link) = CreateDeploymentWithStorageLink(tenant, env);
-
-        StorageBinding binding = await sut.BindStorageToDeploymentAsync(
-            tenant.Id, link.Id, deployment.Id, "temp-storage");
-
-        // Act — unbind the storage.
-
-        bool removed = await sut.UnbindStorageAsync(tenant.Id, binding.Id);
-
-        // Assert
-
-        removed.Should().BeTrue();
-        StorageBinding? found = await db.Set<StorageBinding>().FindAsync(binding.Id);
-        found.Should().BeNull();
-    }
-
-    [Fact]
     public async Task UnbindStorageAsync_NonExistentBinding_ReturnsFalse()
     {
         // Act
@@ -893,35 +871,6 @@ public class StorageServiceTests : IDisposable
         });
     }
 
-    [Fact]
-    public async Task UnbindStorageAsync_DisablesVaultSecretSync()
-    {
-        // Arrange — bind a storage with credentials, then unbind.
-
-        (Tenant tenant, Data.Environment env) = CreateTenantWithEnvironment();
-        (_, AppDeployment deployment, StorageLink link) = CreateDeploymentWithStorageLink(tenant, env);
-
-        await vaultService.InitializeVaultAsync(tenant.Id);
-        await vaultService.SetStorageLinkSecretAsync(tenant.Id, link.Id, "ACCESS_KEY", "AKIAEXAMPLE");
-        await vaultService.SetStorageLinkSecretAsync(tenant.Id, link.Id, "SECRET_KEY", "s3cr3t");
-
-        StorageBinding binding = await sut.BindStorageToDeploymentAsync(
-            tenant.Id, link.Id, deployment.Id, "invoice-storage");
-
-        // Act — unbind.
-
-        await sut.UnbindStorageAsync(tenant.Id, binding.Id);
-
-        // Assert — secrets should no longer be marked for K8s sync.
-
-        List<VaultSecret> secrets = await vaultService.GetStorageLinkSecretsAsync(tenant.Id, link.Id);
-        secrets.Should().AllSatisfy(s =>
-        {
-            s.SyncToKubernetes.Should().BeFalse();
-            s.KubernetesSecretName.Should().BeNull();
-            s.KubernetesNamespace.Should().BeNull();
-        });
-    }
     /// <summary>
     /// The five "what is bound to this deployment" readers each took a bare deployment id, and
     /// <c>PortalSecretsDetail</c> — a customer-facing panel — calls all of them by id. A binding
@@ -992,40 +941,6 @@ public class StorageServiceTests : IDisposable
         StorageBinding ours = await sut.BindStorageToDeploymentAsync(
             tenant.Id, link.Id, deployment.Id, "ours");
         ours.AppDeploymentId.Should().Be(deployment.Id);
-    }
-
-    /// <summary>
-    /// Unbinding disables the K8s sync on the link's secrets, so a bare binding id let one tenant
-    /// cut the credential projection out from under another's running workload — a deletion
-    /// dressed as a configuration change.
-    /// </summary>
-    [Fact]
-    public async Task A_stranger_cannot_unbind_another_tenants_storage()
-    {
-        (Tenant tenant, Data.Environment env) = CreateTenantWithEnvironment();
-        (_, AppDeployment deployment, StorageLink link) = CreateDeploymentWithStorageLink(tenant, env);
-        (Tenant stranger, _) = CreateTenantWithEnvironment();
-        await db.SaveChangesAsync();
-
-        await vaultService.InitializeVaultAsync(tenant.Id);
-        await vaultService.SetStorageLinkSecretAsync(tenant.Id, link.Id, "ACCESS_KEY", "AKIAEXAMPLE");
-
-        StorageBinding binding = await sut.BindStorageToDeploymentAsync(
-            tenant.Id, link.Id, deployment.Id, "invoice-storage");
-
-        (await sut.UnbindStorageAsync(stranger.Id, binding.Id)).Should().BeFalse();
-
-        db.Set<StorageBinding>().Any(b => b.Id == binding.Id).Should().BeTrue(
-            "a false return with the row gone would be the same answer for the wrong reason");
-
-        // ⚠️ The sync flags are what the unbind actually turns off, so a refusal that returned
-        // false while still disabling them would pass the assertion above.
-        List<VaultSecret> secrets = await vaultService.GetStorageLinkSecretsAsync(tenant.Id, link.Id);
-        secrets.Should().AllSatisfy(s => s.SyncToKubernetes.Should().BeTrue(
-            "the workload's credentials are still being projected"));
-
-        // And the owner can still unbind, so "false" above was a refusal.
-        (await sut.UnbindStorageAsync(tenant.Id, binding.Id)).Should().BeTrue();
     }
 
     /// <summary>

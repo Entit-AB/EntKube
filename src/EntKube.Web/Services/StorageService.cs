@@ -1814,9 +1814,13 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     }
 
     /// <summary>
-    /// Removes a storage binding. When unbound, the vault secrets for the storage
-    /// link have their K8s sync disabled — the platform will no longer project
-    /// credentials into the workload's namespace.
+    /// Removes a storage binding, once the bucket's keys are out of the app's Secret. When unbound,
+    /// the vault secrets for the storage link have their K8s sync disabled — the platform will no
+    /// longer project credentials into the workload's namespace.
+    ///
+    /// <para>Returns false when there is no such binding of this tenant's. Throws
+    /// <see cref="InvalidOperationException"/> when the keys could not be taken out: the binding is
+    /// then kept exactly as it was, and the message says why.</para>
     /// </summary>
     /// <param name="tenantId">
     /// Whose binding. Unbinding disables the K8s sync on the link's secrets, so with a bare id
@@ -1828,14 +1832,33 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+        // The binding must be this tenant's: its link, and — for an app's binding — the cluster the
+        // keys are taken out of.
         StorageBinding? binding = await db.Set<StorageBinding>()
             .Include(b => b.StorageLink)
+            .Include(b => b.AppDeployment)
             .FirstOrDefaultAsync(
-                b => b.Id == bindingId && b.StorageLink.TenantId == tenantId, ct);
+                b => b.Id == bindingId && b.StorageLink.TenantId == tenantId
+                  && (b.AppDeploymentId == null || b.AppDeployment!.Cluster.TenantId == tenantId), ct);
 
         if (binding is null)
         {
             return false;
+        }
+
+        // The binding handed the app the link's access key and secret key, and those belong to the
+        // link, not to the app: a link can carry a whole MinIO tenant's keys or an OpenStack
+        // project's, which open other customers' buckets too. So what undoes the binding is taking
+        // them back out of the app. Until they are out, the app can still reach the bucket, and the
+        // binding is kept rather than shown gone; the operator is told why.
+        //
+        // A component binding has nothing to take out. The sync writes keys only for an app's
+        // binding; a component's binding only ever set the link's vault entries to sync, and turning
+        // that off below is the whole of its undoing — so it unbinds without reaching a cluster.
+
+        if (binding.AppDeployment is not null)
+        {
+            await TakeKeysOutOfAppAsync(tenantId, binding, binding.AppDeployment, db, ct);
         }
 
         // Disable K8s sync on the storage link's secrets since this binding is going away.
@@ -1845,6 +1868,72 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         db.Set<StorageBinding>().Remove(binding);
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    /// <summary>
+    /// Takes an app binding's keys out of the app's Secret, or throws with the reason the binding
+    /// has to be kept.
+    /// </summary>
+    private async Task TakeKeysOutOfAppAsync(
+        Guid tenantId, StorageBinding binding, AppDeployment deployment, ApplicationDbContext db, CancellationToken ct)
+    {
+        // First, who else writes into this Secret. The storage writer owns the STORAGE_* names in
+        // it, not one binding's copy of them, so two storage bindings into the same Secret share
+        // those keys, and the Secret holds whichever of them synced last.
+
+        List<StorageBinding> sharing = await db.Set<StorageBinding>().AsNoTracking()
+            .Where(b => b.Id != binding.Id
+                     && b.KubernetesSecretName == binding.KubernetesSecretName
+                     && b.AppDeployment!.ClusterId == deployment.ClusterId
+                     && b.AppDeployment!.Namespace == deployment.Namespace
+                     && b.AppDeployment!.Cluster.TenantId == tenantId
+                     && b.StorageLink.TenantId == tenantId)
+            .ToListAsync(ct);
+
+        // Another binding of the same bucket hands the app these very keys. They are still its to
+        // hold, and taking them out would cut off an app that is still bound.
+
+        if (sharing.Any(b => b.StorageLinkId == binding.StorageLinkId))
+        {
+            return;
+        }
+
+        try
+        {
+            if (sharing.Count > 0)
+            {
+                // Another bucket's binding shares the Secret, so the keys in it may be ours or its.
+                // Writing its keys again settles it: ours are written over, and the app keeps the
+                // bucket it is still bound to, with no moment in between when it has none.
+                StorageBinding survivor = sharing
+                    .OrderByDescending(b => b.LastSyncedAt)
+                    .ThenByDescending(b => b.CreatedAt)
+                    .First();
+
+                await SyncStorageBindingAsync(tenantId, survivor.Id, ct);
+            }
+            else
+            {
+                // Nobody else's: the storage keys come out, and only those — the binding may share
+                // the app's own Secret, and deleting the object would take the app's secrets too.
+                EntKube.Web.Services.Clusters.IClusterClient clusterAccess =
+                    await clusterClients.ForAsync(tenantId, deployment.ClusterId, ct)
+                    ?? throw new InvalidOperationException("The deployment's cluster has no kubeconfig.");
+
+                await EntKube.Web.Services.Clusters.SharedSecretKeys.RemoveAsync(
+                    clusterAccess, binding.KubernetesSecretName, deployment.Namespace,
+                    EntKube.Web.Services.Clusters.SharedSecretKeys.Owners.Storage,
+                    $"Remove storage credentials from '{binding.KubernetesSecretName}' in {deployment.Namespace}",
+                    ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The storage credentials could not be taken out of '{binding.KubernetesSecretName}' in "
+                + $"{deployment.Namespace}, so the binding is kept: the app still holds keys that open the bucket. "
+                + ex.Message, ex);
+        }
     }
 
     // ──────── Internal ────────
