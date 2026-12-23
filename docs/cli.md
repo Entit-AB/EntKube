@@ -338,6 +338,54 @@ only makes EntKube forget it (`brokerDeleted: false`), and refuses while apps ar
 broker EntKube made it destroys every message in it. Changing a broker's version, replicas or
 storage, its vhosts, queues, exchanges, users and permissions, and its backups are not in the API yet.
 
+Elasticsearch clusters (ECK) take the Databases scopes, as the Search tab sits under Databases:
+`databases:read` lists clusters, their users and the apps bound to them; `databases:write` makes
+users, changes and re-applies their access, deletes them, and binds, unbinds and syncs an app;
+`databases:manage` creates and deletes a cluster. **No operation returns a password**: a user's
+goes into the Secret `es-user-{username}` in the cluster's namespace, and an app's binding into
+the app's own Secret.
+
+```bash
+entkube api CreateElasticsearchCluster \
+    --body '{"kubernetesClusterId":"0d8...","name":"logs","hot":{"count":3,"storage":"200Gi"}}'
+entkube api GetElasticsearchCluster --elasticsearch-cluster-id 9b4... --json
+entkube api CreateElasticsearchUser --elasticsearch-cluster-id 9b4... \
+    --body '{"username":"shop","indexPattern":"shop-*","access":"Writer","kibanaAccess":"Read"}'
+entkube api AddElasticsearchBinding --deployment-id 61f... \
+    --body '{"elasticsearchClusterId":"9b4...","userId":"a07...","secretName":"shop-search"}'
+```
+
+A new cluster gets what the page gives it unless told otherwise: namespace `search`, version
+9.5.0 (8.x or 9.x), three masters (500m, 2Gi, 5Gi), two hot nodes (1 CPU, 4Gi, 100Gi), no warm,
+cold or ingest tier, and one Kibana (500m, 1Gi); a tier left out, or a field of one, keeps its
+default. Each tier takes `count`, `cpu`, `memory` and `storage`, and `kibana` takes `enabled`,
+`count`, `cpu` and `memory`; `storageClass`, `allowMmap` (true when not sent) and `zoneAware` are
+optional. The name starts with a letter and is at most 36 characters. Masters must be odd, a
+cluster with no data tier is exactly one node that does everything, and every node has at least
+1Gi. The Kubernetes cluster must run the eck-operator component. When it has not the room for
+the topology the create is refused, listing what does not fit; send `"acknowledgeCapacity": true`
+only when the cluster is about to grow.
+
+A user is a username of lower-case letters, digits and `-` (at most 63), an `indexPattern`
+(`shop-*`), an `access` of `Viewer`, `Writer` or `Manager`, and a `kibanaAccess` of `None` (when
+not sent), `Read` or `All`, optionally in one `kibanaSpaceId`. Elasticsearch's built-in users and
+EntKube's own exporter user are refused. A user Elasticsearch did not take is kept with its
+`lastError`, and `ApplyElasticsearchUser` tries again. `SetElasticsearchUserAccess` sends the
+whole access, as the form does; when Elasticsearch refuses it, the old access stays.
+`DeleteElasticsearchUser` refuses a user apps are bound as, and keeps one Elasticsearch could not
+take off.
+
+A binding writes `ELASTICSEARCH_URL`, `ELASTICSEARCH_USERNAME`, `ELASTICSEARCH_PASSWORD` and
+`ELASTICSEARCH_CA_CRT` into the Secret named (`elasticsearch` when none is sent); other keys in it
+are left alone, but two Elasticsearch bindings of one deployment may not share it. Unbinding takes
+those keys out first, and keeps the binding when it cannot; the user stays on the cluster.
+
+`DeleteElasticsearchCluster` destroys every index in it. Its bindings go with it, and their keys
+are taken out of each app where EntKube can reach the app's cluster; it is refused when EntKube has
+no kubeconfig for the cluster it runs on. ILM policies, data views, ingest pipelines, Kibana
+spaces, remote clusters, monitoring, snapshots and restores, version upgrades, password resets and
+changing a cluster's topology are not in the API yet.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

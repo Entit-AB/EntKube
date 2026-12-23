@@ -131,6 +131,19 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "otherwise), and a binding must be that deployment's own and this tenant's, on a broker of the "
         + "tenant's; a new binding's broker must be one of the tenant's.";
 
+    private const string ElasticsearchReach =
+        "ElasticsearchOperationsApi answers not-found unless the cluster's TenantId is the token's, "
+        + "before ElasticsearchService is called — and every service call is keyed on the same tenant.";
+
+    private const string ElasticsearchUserReach =
+        "As for the cluster, and the user must be on that cluster, its own TenantId and its cluster's "
+        + "both the token's: a user named through another cluster is not found.";
+
+    private const string ElasticsearchBindingReach =
+        "ElasticsearchOperationsApi asks Delivery for the deployment with the token's tenant (not found "
+        + "otherwise), and a binding must be that deployment's own and this tenant's, on a cluster and as a "
+        + "user of the tenant's; a new binding's user must be on a cluster of the tenant's.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -293,6 +306,23 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
             ["DELETE /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
             ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
+            ["GET /api/v1/elasticsearch-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant, "ElasticsearchOperationsApi.ListClustersAsync: Where(c => c.TenantId == tenantId)."),
+            ["GET /api/v1/elasticsearch-clusters/{elasticsearchClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchReach),
+            ["POST /api/v1/elasticsearch-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The Kubernetes cluster is asked of Fleet with the token's tenant before anything is created, and "
+                 + "ElasticsearchService asks the cluster seam with that tenant before it records; the record is stamped with it."),
+            ["DELETE /api/v1/elasticsearch-clusters/{elasticsearchClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchReach),
+            ["GET /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchReach),
+            ["POST /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchReach),
+            ["PUT /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/access"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchUserReach),
+            ["POST /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/apply"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchUserReach),
+            ["DELETE /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchUserReach),
+            ["GET /api/v1/deployments/{deploymentId}/elasticsearch-bindings"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
+            ["DELETE /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
 
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
@@ -585,8 +615,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>155 → 165 with the ten Redis cluster routes, one read each.</para>
     ///
     /// <para>165 → 173 with the eight RabbitMQ broker routes, one read each.</para>
+    ///
+    /// <para>173 → 186 with the thirteen Elasticsearch cluster, user and binding routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 173;
+    private const int ApiV1PrincipalReads = 186;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -657,7 +689,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(171, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(184, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

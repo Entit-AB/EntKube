@@ -3024,3 +3024,143 @@ public sealed record RabbitMQClusterRemovedResponse(bool BrokerDeleted)
     public static RabbitMQClusterRemovedResponse From(EntKube.Contracts.DataServices.RabbitMQClusterRemoved removed) =>
         new(removed.BrokerDeleted);
 }
+
+/// <summary>
+/// One tier of an Elasticsearch cluster's nodes: how many, the CPU each requests (there is no CPU
+/// limit, on purpose), each one's memory (request and limit alike; the JVM heap is half of it, at most
+/// 31Gi) and each one's volume. A count of 0 means the tier is not there.
+/// </summary>
+public sealed record ElasticsearchTierResponse(int Count, string Cpu, string Memory, string Storage)
+{
+    public static ElasticsearchTierResponse From(EntKube.Contracts.DataServices.ElasticsearchTierView t) =>
+        new(t.Count, t.Cpu, t.Memory, t.Storage);
+}
+
+/// <summary>The cluster's Kibana: whether it has one, how many instances, and what each is given.</summary>
+public sealed record ElasticsearchKibanaResponse(bool Enabled, int Count, string Cpu, string Memory);
+
+/// <summary>
+/// A tenant's Elasticsearch cluster as EntKube records it. <c>master</c> is the master-eligible nodes;
+/// with no hot, warm or cold tier they are the whole cluster, one node holding every role. With no
+/// <c>ingest</c> nodes the hot tier runs the ingest pipelines. <c>status</c> is Creating, Running,
+/// Updating, Failed or Deleting; <c>health</c> is what Elasticsearch last said of itself (green, yellow
+/// or red). Never a password.
+/// </summary>
+public sealed record ElasticsearchClusterResponse(
+    Guid Id,
+    string Name,
+    string Namespace,
+    Guid KubernetesClusterId,
+    string KubernetesClusterName,
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string Version,
+    ElasticsearchTierResponse Master,
+    ElasticsearchTierResponse Hot,
+    ElasticsearchTierResponse Warm,
+    ElasticsearchTierResponse Cold,
+    ElasticsearchTierResponse Ingest,
+    string? StorageClass,
+    ElasticsearchKibanaResponse Kibana,
+    string Status,
+    string? Health,
+    string? LastError,
+    int UserCount,
+    int BindingCount,
+    DateTime CreatedAt)
+{
+    public static ElasticsearchClusterResponse From(EntKube.Contracts.DataServices.ElasticsearchClusterView c) =>
+        new(c.Id, c.Name, c.Namespace, c.KubernetesClusterId, c.KubernetesClusterName, c.EnvironmentId, c.EnvironmentName,
+            c.Version, ElasticsearchTierResponse.From(c.Master), ElasticsearchTierResponse.From(c.Hot),
+            ElasticsearchTierResponse.From(c.Warm), ElasticsearchTierResponse.From(c.Cold), ElasticsearchTierResponse.From(c.Ingest),
+            c.StorageClass, new ElasticsearchKibanaResponse(c.Kibana.Enabled, c.Kibana.Count, c.Kibana.Cpu, c.Kibana.Memory),
+            c.Status, c.Health, c.LastError, c.UserCount, c.BindingCount, c.CreatedAt);
+}
+
+/// <summary>The tenant's Elasticsearch clusters.</summary>
+public sealed record ElasticsearchClusterListResponse(IReadOnlyList<ElasticsearchClusterResponse> Clusters);
+
+/// <summary>
+/// A user on an Elasticsearch cluster: a role confined to <c>indexPattern</c>, and the user that holds
+/// it. <c>access</c> is Viewer (read), Writer (write and create indices) or Manager (everything on its
+/// indices); <c>kibanaAccess</c> is None, Read or All, confined to <c>kibanaSpaceId</c> when one is
+/// named. The password is in the Secret <c>credentialsSecretName</c> in the cluster's namespace, and is
+/// never answered here. <c>lastError</c> says why the last apply did not go through; null once it did.
+/// </summary>
+public sealed record ElasticsearchUserResponse(
+    Guid Id,
+    Guid ElasticsearchClusterId,
+    string Username,
+    string IndexPattern,
+    string Access,
+    string KibanaAccess,
+    string? KibanaSpaceId,
+    string CredentialsSecretName,
+    DateTime? PasswordSetAt,
+    DateTime? LastAppliedAt,
+    string? LastError,
+    DateTime CreatedAt)
+{
+    public static ElasticsearchUserResponse From(EntKube.Contracts.DataServices.ElasticsearchUserView u) =>
+        new(u.Id, u.ElasticsearchClusterId, u.Username, u.IndexPattern, u.Access, u.KibanaAccess, u.KibanaSpaceId,
+            u.CredentialsSecretName, u.PasswordSetAt, u.LastAppliedAt, u.LastError, u.CreatedAt);
+}
+
+/// <summary>A cluster's users.</summary>
+public sealed record ElasticsearchUserListResponse(IReadOnlyList<ElasticsearchUserResponse> Users);
+
+/// <summary>
+/// A deployment's binding to an Elasticsearch cluster: the user it connects as, and the Secret in its
+/// namespace that carries the endpoint, that user's credentials and the cluster's CA. Never a password.
+/// </summary>
+public sealed record ElasticsearchBindingResponse(
+    Guid Id,
+    Guid ElasticsearchClusterId,
+    string ElasticsearchClusterName,
+    Guid DeploymentId,
+    string DeploymentName,
+    Guid UserId,
+    string Username,
+    string SecretName,
+    bool SyncEnabled,
+    DateTime? LastSyncedAt,
+    DateTime CreatedAt)
+{
+    public static ElasticsearchBindingResponse From(EntKube.Contracts.DataServices.ElasticsearchBindingView b) =>
+        new(b.Id, b.ElasticsearchClusterId, b.ElasticsearchClusterName, b.DeploymentId, b.DeploymentName,
+            b.UserId, b.Username, b.SecretName, b.SyncEnabled, b.LastSyncedAt, b.CreatedAt);
+}
+
+/// <summary>A deployment's Elasticsearch bindings.</summary>
+public sealed record ElasticsearchBindingListResponse(IReadOnlyList<ElasticsearchBindingResponse> Bindings);
+
+/// <summary>
+/// What the cluster's Kubernetes cluster says of it now: <c>ready</c> when the operator reports it
+/// Ready, its health, the phase in words as the page shows it, and how many of its pods (Kibana's
+/// included) are ready.
+/// </summary>
+public sealed record ElasticsearchLiveStateResponse(
+    bool Ready, string? Health, string Phase, int AvailableNodes, int PodsReady, int PodsTotal, string? KibanaHealth);
+
+/// <summary>
+/// One Elasticsearch cluster with its users, the apps bound to it and its live state. <c>endpoint</c>
+/// is where applications reach it over TLS inside the Kubernetes cluster, <c>kibanaEndpoint</c> where
+/// Kibana answers (null without Kibana). <c>live</c> is null when the cluster could not be read, and
+/// <c>liveError</c> says why.
+/// </summary>
+public sealed record ElasticsearchClusterDetailResponse(
+    ElasticsearchClusterResponse Cluster,
+    string Endpoint,
+    string? KibanaEndpoint,
+    IReadOnlyList<ElasticsearchUserResponse> Users,
+    IReadOnlyList<ElasticsearchBindingResponse> Bindings,
+    ElasticsearchLiveStateResponse? Live,
+    string? LiveError)
+{
+    public static ElasticsearchClusterDetailResponse From(EntKube.Contracts.DataServices.ElasticsearchClusterDetailView d) =>
+        new(ElasticsearchClusterResponse.From(d.Cluster), d.Endpoint, d.KibanaEndpoint,
+            [.. d.Users.Select(ElasticsearchUserResponse.From)], [.. d.Bindings.Select(ElasticsearchBindingResponse.From)],
+            d.Live is not { } live ? null : new ElasticsearchLiveStateResponse(
+                live.Ready, live.Health, live.Phase, live.AvailableNodes, live.PodsReady, live.PodsTotal, live.KibanaHealth),
+            d.LiveError);
+}

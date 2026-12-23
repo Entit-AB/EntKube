@@ -74,7 +74,9 @@ Beyond the page:
   Deployments: Edit (their own scopes, not `apps:write`), `secrets:read`/`secrets:write`/`secrets:manage`
   Secrets: View/Edit/Manage (an app's vault; no scope reads a value back), `databases:read`/`databases:write`/`databases:manage`
   Databases: View/Edit/Manage (Postgres clusters; creating, importing, deleting or unregistering one, and deleting a database,
-  are Manage, as on the tab; binding a database to a deployment is Edit, as on the app's page; no scope reads a password),
+  are Manage, as on the tab; binding a database to a deployment is Edit, as on the app's page; Elasticsearch clusters
+  too, as the Search tab sits under Databases: creating and deleting one are Manage, its users and an app's binding
+  Edit; no scope reads a password),
   `caches:read`/`caches:write`/`caches:manage` Cache: View/Edit/Manage (Redis clusters; creating and deleting one are
   Manage, as on the tab; binding, unbinding, syncing, a key prefix and the switch to per-app users are Edit; no scope
   reads a password),

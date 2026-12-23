@@ -1287,6 +1287,220 @@ public static class PublicApiEndpoints
         }).WithSummary("Deliver a binding's credentials into the deployment's Secret again.")
             .RequireApiScope("SyncRabbitMQBinding", ApiScopes.MessagingWrite, StatusCodes.Status422UnprocessableEntity);
 
+        // ── Elasticsearch clusters (ECK) ──
+        //
+        // The Search tab's clusters, their users and the apps bound to them, at the tab's levels (it is
+        // under Databases): reading is databases:read (View); users, their access and bindings are
+        // databases:write (Edit); creating and deleting a cluster is databases:manage (Manage). No
+        // answer carries a password: the elastic superuser's and each user's stay in Secrets in the
+        // cluster's namespace, and only the Secrets are named.
+        //
+        // A user is reached only through its own cluster, and a binding only through its own
+        // deployment. Every outcome is answered the same way (ElasticsearchAnswer): not the tenant's is
+        // 404, a request the form would not send is 400, a clash with what is there is 409, and what
+        // the cluster or the service refused after every check here passed is 422 with its reason.
+        // Every route that changes a cluster declares itself unattended: there is no circuit, and the
+        // token is who is answerable.
+
+        api.MapGet("/elasticsearch-clusters",
+            async Task<Ok<ElasticsearchClusterListResponse>> (
+            Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.ElasticsearchClusterView> clusters =
+                await elastic.ListClustersAsync(tenantId, environmentId, ct);
+
+            return TypedResults.Ok(new ElasticsearchClusterListResponse([.. clusters.Select(ElasticsearchClusterResponse.From)]));
+        }).WithSummary("List the tenant's Elasticsearch clusters, optionally in one environment.")
+            .WithDescription("As EntKube records them, with each one's Kubernetes cluster, version, tiers (master, hot, warm, cold, ingest), Kibana, health, and how many users and app bindings it has. `GetElasticsearchCluster` adds the users, the bindings, the endpoints and the live state.")
+            .RequireApiScope("ListElasticsearchClusters", ApiScopes.DatabasesRead);
+
+        api.MapGet("/elasticsearch-clusters/{elasticsearchClusterId:guid}",
+            async Task<Results<Ok<ElasticsearchClusterDetailResponse>, NotFound>> (
+            Guid elasticsearchClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await elastic.GetClusterAsync(tenantId, elasticsearchClusterId, ct) is { } detail
+                ? TypedResults.Ok(ElasticsearchClusterDetailResponse.From(detail))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one Elasticsearch cluster: where applications and Kibana answer, its users, the apps bound to it, and whether it is ready.")
+            .WithDescription("Never a password. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.")
+            .RequireApiScope("GetElasticsearchCluster", ApiScopes.DatabasesRead);
+
+        api.MapPost("/elasticsearch-clusters",
+            async Task<Results<Ok<ElasticsearchClusterResponse>, NotFound, ProblemHttpResult>> (
+            ElasticsearchClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.CreateClusterAsync(principal.TenantId,
+                new EntKube.Contracts.DataServices.NewElasticsearchCluster(
+                    input.KubernetesClusterId, input.Name, input.Namespace, input.Version, input.StorageClass,
+                    input.AllowMmap, input.ZoneAware,
+                    ElasticsearchTier(input.Master), ElasticsearchTier(input.Hot), ElasticsearchTier(input.Warm),
+                    ElasticsearchTier(input.Cold), ElasticsearchTier(input.Ingest),
+                    input.Kibana is not { } kibana ? null
+                        : new EntKube.Contracts.DataServices.NewElasticsearchKibana(kibana.Enabled, kibana.Count, kibana.Cpu, kibana.Memory),
+                    input.AcknowledgeCapacity ?? false), ct),
+                ElasticsearchClusterResponse.From);
+        }).WithSummary("Create an Elasticsearch cluster, and its Kibana, on one of the tenant's Kubernetes clusters, which must run the ECK operator.")
+            .WithDescription("THIS STARTS SERVERS, one per node, each with its volume. Defaults as on the page: namespace search, version 9.5.0, 3 masters (500m, 2Gi, 5Gi), 2 hot nodes (1 CPU, 4Gi, 100Gi), no warm, cold or ingest tier, and one Kibana (500m, 1Gi); a tier left out, or a field of one, keeps its default. `name` starts with a letter and is at most 36 characters. Masters are an odd number; with no data tier there is exactly one, which holds every role; a node has at least 1Gi. Refused (409) when the Kubernetes cluster has not the room for it, with what does not fit; send `acknowledgeCapacity: true` only when it is about to grow. Snapshots and monitoring are not set up here. The answer is the record; when applying it failed, its `status` is Failed and `lastError` says why. `GetElasticsearchCluster` shows it come up.")
+            .RequireApiScope("CreateElasticsearchCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/elasticsearch-clusters/{elasticsearchClusterId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid elasticsearchClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.DeleteClusterAsync(principal.TenantId, elasticsearchClusterId, ct));
+        }).WithSummary("Delete an Elasticsearch cluster, with its Kibana, its users and its apps' bindings.")
+            .WithDescription("THIS DESTROYS EVERY INDEX IN IT, with the volumes they are on, and cannot be undone. Its bindings go with it: EntKube takes the apps' ELASTICSEARCH_* keys out of their Secrets where it can reach them, and where it cannot they keep keys that open nothing. Refused (409) when EntKube has no way into the Kubernetes cluster, before anything changes.")
+            .RequireApiScope("DeleteElasticsearchCluster", ApiScopes.DatabasesManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/elasticsearch-clusters/{elasticsearchClusterId:guid}/users",
+            async Task<Results<Ok<ElasticsearchUserListResponse>, NotFound>> (
+            Guid elasticsearchClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await elastic.ListUsersAsync(tenantId, elasticsearchClusterId, ct) is { } users
+                ? TypedResults.Ok(new ElasticsearchUserListResponse([.. users.Select(ElasticsearchUserResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List an Elasticsearch cluster's users, with the indices and Kibana access each has and the Secret its password is in.")
+            .RequireApiScope("ListElasticsearchUsers", ApiScopes.DatabasesRead);
+
+        api.MapPost("/elasticsearch-clusters/{elasticsearchClusterId:guid}/users",
+            async Task<Results<Ok<ElasticsearchUserResponse>, NotFound, ProblemHttpResult>> (
+            Guid elasticsearchClusterId, ElasticsearchUserInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.CreateUserAsync(principal.TenantId, elasticsearchClusterId,
+                new EntKube.Contracts.DataServices.NewElasticsearchUser(
+                    input.Username, input.IndexPattern, input.Access, input.KibanaAccess, input.KibanaSpaceId), ct),
+                ElasticsearchUserResponse.From);
+        }).WithSummary("Make a user on an Elasticsearch cluster, confined to one index pattern, for an app or a person to sign in as.")
+            .WithDescription("`access` is Viewer (read), Writer (write and create indices) or Manager (everything on its indices), on the indices `indexPattern` names, such as shop-*. `kibanaAccess` is None (the default), Read or All, in `kibanaSpaceId` when given. A password is generated into the Secret es-user-{username} in the cluster's namespace and is never answered; bind the user to a deployment to deliver it. Elasticsearch's own users, EntKube's exporter's, and a name another user has are refused (409). When the cluster did not take the user, it is kept with `lastError` and the reason comes back (422); `ApplyElasticsearchUser` tries again.")
+            .RequireApiScope("CreateElasticsearchUser", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPut("/elasticsearch-clusters/{elasticsearchClusterId:guid}/users/{userId:guid}/access",
+            async Task<Results<Ok<ElasticsearchUserResponse>, NotFound, ProblemHttpResult>> (
+            Guid elasticsearchClusterId, Guid userId, ElasticsearchUserAccessInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.SetUserAccessAsync(principal.TenantId, elasticsearchClusterId, userId,
+                new EntKube.Contracts.DataServices.ElasticsearchUserAccess(
+                    input.IndexPattern, input.Access, input.KibanaAccess, input.KibanaSpaceId), ct),
+                ElasticsearchUserResponse.From);
+        }).WithSummary("Change what a user may do: its index pattern, its access and its Kibana access. Its password stays as it is.")
+            .WithDescription("All of it, as the form sends it: a `kibanaAccess` left out is None. Apps connecting as the user are affected at once. When Elasticsearch does not take the change, the user keeps its old access and the reason comes back (422).")
+            .RequireApiScope("SetElasticsearchUserAccess", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/elasticsearch-clusters/{elasticsearchClusterId:guid}/users/{userId:guid}/apply",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid elasticsearchClusterId, Guid userId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.ApplyUserAsync(principal.TenantId, elasticsearchClusterId, userId, ct));
+        }).WithSummary("Put a user and its role on Elasticsearch again, as EntKube records them: after a failed apply, or a cluster that was rebuilt.")
+            .RequireApiScope("ApplyElasticsearchUser", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/elasticsearch-clusters/{elasticsearchClusterId:guid}/users/{userId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid elasticsearchClusterId, Guid userId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.DeleteUserAsync(principal.TenantId, elasticsearchClusterId, userId, ct));
+        }).WithSummary("Take a user and its role off Elasticsearch, with the Secret its password is in.")
+            .WithDescription("Refused (409) while apps are bound as it: they would keep a password that quietly stops working. When Elasticsearch cannot take it off, the user is kept and the reason comes back (422).")
+            .RequireApiScope("DeleteElasticsearchUser", ApiScopes.DatabasesWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/deployments/{deploymentId:guid}/elasticsearch-bindings",
+            async Task<Results<Ok<ElasticsearchBindingListResponse>, NotFound>> (
+            Guid deploymentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await elastic.ListBindingsAsync(tenantId, deploymentId, ct) is { } bindings
+                ? TypedResults.Ok(new ElasticsearchBindingListResponse([.. bindings.Select(ElasticsearchBindingResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List the Elasticsearch clusters a deployment is bound to, with the user it connects as and the Secret its credentials are in.")
+            .RequireApiScope("ListElasticsearchBindings", ApiScopes.DatabasesRead);
+
+        api.MapPost("/deployments/{deploymentId:guid}/elasticsearch-bindings",
+            async Task<Results<Ok<ElasticsearchBindingResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, ElasticsearchBindingInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.AddBindingAsync(principal.TenantId, deploymentId,
+                new EntKube.Contracts.DataServices.NewElasticsearchBinding(input.ElasticsearchClusterId, input.UserId, input.SecretName), ct),
+                ElasticsearchBindingResponse.From);
+        }).WithSummary("Bind an Elasticsearch cluster to a deployment as one of its users: the endpoint, the user's credentials and the cluster's CA are written into a Secret in its namespace.")
+            .WithDescription("Writes ELASTICSEARCH_URL, ELASTICSEARCH_USERNAME, ELASTICSEARCH_PASSWORD and ELASTICSEARCH_CA_CRT into `secretName` (elasticsearch when not given), which may be the app's own Secret: other keys in it are left alone. `userId` is a user on that cluster. Two Elasticsearch bindings of one deployment may not share a Secret (409). When the first sync fails the binding is kept, and the failure comes back (422); `SyncElasticsearchBinding` tries again.")
+            .RequireApiScope("AddElasticsearchBinding", ApiScopes.DatabasesWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/deployments/{deploymentId:guid}/elasticsearch-bindings/{bindingId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Unbind an Elasticsearch cluster from a deployment: its ELASTICSEARCH_* keys are taken out of its Secret.")
+            .WithDescription("The keys come out first; when they cannot, the binding is kept and the reason comes back (422), so an app is never shown unbound while it still holds a password that opens the cluster. The user stays on the cluster; `DeleteElasticsearchUser` takes it off.")
+            .RequireApiScope("RemoveElasticsearchBinding", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/deployments/{deploymentId:guid}/elasticsearch-bindings/{bindingId:guid}/sync",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return ElasticsearchAnswer(await elastic.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Deliver a binding's credentials into the deployment's Secret again.")
+            .RequireApiScope("SyncElasticsearchBinding", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
+
         // ── Autoscalers ──
         //
         // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
@@ -3791,6 +4005,67 @@ public static class PublicApiEndpoints
         {
             EntKube.Contracts.DataServices.RabbitMQOutcome.Refused => StatusCodes.Status409Conflict,
             EntKube.Contracts.DataServices.RabbitMQOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
+
+    /// <summary>
+    /// What the form asks for a new Elasticsearch cluster; what is left out takes the form's default,
+    /// a tier as a whole or a field of it.
+    /// </summary>
+    public sealed record ElasticsearchClusterInput(
+        Guid KubernetesClusterId, string? Name, string? Namespace, string? Version, string? StorageClass,
+        bool? AllowMmap, bool? ZoneAware,
+        ElasticsearchTierInput? Master, ElasticsearchTierInput? Hot, ElasticsearchTierInput? Warm,
+        ElasticsearchTierInput? Cold, ElasticsearchTierInput? Ingest, ElasticsearchKibanaInput? Kibana,
+        bool? AcknowledgeCapacity);
+
+    /// <summary>One tier as asked for: how many nodes, the CPU each requests, its memory and its volume.</summary>
+    public sealed record ElasticsearchTierInput(int? Count, string? Cpu, string? Memory, string? Storage);
+
+    /// <summary>Kibana as asked for: whether there is one, how many, and what each is given.</summary>
+    public sealed record ElasticsearchKibanaInput(bool? Enabled, int? Count, string? Cpu, string? Memory);
+
+    /// <summary>A user to make: its name, the indices it may reach and how, and its Kibana access.</summary>
+    public sealed record ElasticsearchUserInput(
+        string? Username, string? IndexPattern, string? Access, string? KibanaAccess, string? KibanaSpaceId);
+
+    /// <summary>A user's access, all of it, as the form sends it.</summary>
+    public sealed record ElasticsearchUserAccessInput(string? IndexPattern, string? Access, string? KibanaAccess, string? KibanaSpaceId);
+
+    /// <summary>The cluster to bind, the user on it the app connects as, and the Secret to deliver it in (elasticsearch when not given).</summary>
+    public sealed record ElasticsearchBindingInput(Guid ElasticsearchClusterId, Guid UserId, string? SecretName);
+
+    private static EntKube.Contracts.DataServices.NewElasticsearchTier? ElasticsearchTier(ElasticsearchTierInput? tier)
+        => tier is null ? null : new(tier.Count, tier.Cpu, tier.Memory, tier.Storage);
+
+    /// <summary>
+    /// A request about an Elasticsearch cluster as an answer: not the tenant's is 404, a request the
+    /// page would not send is 400, a clash with what is there is 409, and what the cluster or the
+    /// service refused after every check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> ElasticsearchAnswer(
+        EntKube.Contracts.DataServices.ElasticsearchChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.DataServices.ElasticsearchOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.DataServices.ElasticsearchOutcome.NotFound => TypedResults.NotFound(),
+        _ => ElasticsearchRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="ElasticsearchAnswer(EntKube.Contracts.DataServices.ElasticsearchChange)"/>, with what was made or changed.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> ElasticsearchAnswer<T, TResponse>(
+        EntKube.Contracts.DataServices.ElasticsearchChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.DataServices.ElasticsearchOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.DataServices.ElasticsearchOutcome.NotFound => TypedResults.NotFound(),
+            _ => ElasticsearchRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult ElasticsearchRefusal(EntKube.Contracts.DataServices.ElasticsearchOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.DataServices.ElasticsearchOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.DataServices.ElasticsearchOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
             _ => StatusCodes.Status400BadRequest,
         });
 
