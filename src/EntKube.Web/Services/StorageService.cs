@@ -1339,9 +1339,17 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     }
 
     /// <summary>
-    /// Rotates the EC2 credentials for a Cleura S3 storage link.
-    /// Creates new credentials, verifies they work, and updates the vault.
-    /// The old credentials become invalid after this operation.
+    /// Gives a Cleura S3 storage link a new pair of EC2 keys, and delivers them to every app
+    /// bound to the link.
+    ///
+    /// <para>The rotation once stopped at the vault. Every bound app kept the keys in its own
+    /// Secret, so the operator believed the old keys were retired while every app went on using
+    /// them. Now each bound deployment is synced, and a deployment that could not be reached is
+    /// named in the error, which says the keys did change.</para>
+    ///
+    /// <para>⚠️ The old credential is not revoked. Keystone is asked for a new one and nothing
+    /// deletes the old, so the old keys keep working. That is what makes a failed delivery
+    /// harmless today; revoking them belongs after every app has the new ones.</para>
     /// </summary>
     public async Task RotateCleuraS3CredentialsAsync(
         Guid tenantId, Guid linkId, CancellationToken ct = default)
@@ -1356,15 +1364,74 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
             .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("OpenStack connection not found.");
 
-        // Rotate credentials via Keystone (creates new EC2 credentials and verifies them).
+        // Keystone makes the new pair, and it is checked against the bucket before anything else
+        // happens. The old credential is left as it is, so the keys every app holds still work.
 
         (string newAccessKey, string newSecretKey) = await openStackS3.RotateCredentialsAsync(
             tenantId, connection, link.BucketName!, ct);
 
-        // Update the vault with the new credentials.
+        // The vault takes both keys in one save. Written one at a time, a refusal between them
+        // left the new access key beside the old secret key, a pair no credential has. If the
+        // vault refuses, it keeps the old pair, which still works, and nothing is delivered.
 
-        await vaultService.SetStorageLinkSecretAsync(tenantId, linkId, "ACCESS_KEY", newAccessKey, ct);
-        await vaultService.SetStorageLinkSecretAsync(tenantId, linkId, "SECRET_KEY", newSecretKey, ct);
+        try
+        {
+            await vaultService.SetStorageLinkSecretsAsync(tenantId, linkId, new Dictionary<string, string>
+            {
+                ["ACCESS_KEY"] = newAccessKey,
+                ["SECRET_KEY"] = newSecretKey,
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The vault did not store the new keys of '{link.Name}' ({ex.GetBaseException().Message}), "
+                + "so nothing changed: the vault and every app keep the old keys, which still work.", ex);
+        }
+
+        // Then the keys go where the old ones were: the Secret of every deployment bound to this
+        // link. A binding has no tenant of its own, so it is this tenant's when its deployment's
+        // cluster is, the same test the sync makes. A binding with sync turned off is a record
+        // only; its app is given keys by hand.
+
+        List<(Guid BindingId, string App, string Namespace)> bound = (await db.Set<StorageBinding>()
+            .Where(b => b.StorageLinkId == linkId && b.SyncEnabled && b.AppDeploymentId.HasValue
+                     && b.AppDeployment!.Cluster.TenantId == tenantId)
+            .Select(b => new { b.Id, App = b.AppDeployment!.App.Name, b.AppDeployment.Namespace })
+            .ToListAsync(ct))
+            .Select(b => (b.Id, b.App, b.Namespace))
+            .ToList();
+
+        // Each deployment on its own: an unreachable cluster costs its own apps the new keys, not
+        // everyone's. All of it is one press of "Rotate", so the operator is asked once; each
+        // sync's own operation nests inside this one.
+
+        using IDisposable? operation = gate?.BeginOperation("deliver rotated storage keys to bound apps");
+
+        List<string> missed = [];
+
+        foreach ((Guid bindingId, string app, string ns) in bound)
+        {
+            try
+            {
+                await SyncStorageBindingAsync(tenantId, bindingId, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                missed.Add($"'{app}' in {ns} ({ex.Message})");
+            }
+        }
+
+        // The keys did change. An app that missed them needs a sync, not another rotation,
+        // which would only make yet another pair and miss the same app again.
+
+        if (missed.Count > 0)
+        {
+            throw new StorageKeysNotDeliveredException(
+                $"The keys of '{link.Name}' were changed and stored, but did not reach {string.Join(", ", missed)}. "
+                + "Those apps still hold the old keys; sync their storage credentials to deliver the new ones. "
+                + "Rotating again is not needed.");
+        }
     }
 
     // ──────── Private Helpers ────────
@@ -2546,3 +2613,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         return new Kubernetes(config);
     }
 }
+
+/// <summary>
+/// A storage link's keys were changed and stored, but some bound apps did not get them. Not a
+/// failed rotation: the page says the keys changed and which apps to sync, so the operator does
+/// not rotate again.
+/// </summary>
+public sealed class StorageKeysNotDeliveredException(string message) : InvalidOperationException(message);

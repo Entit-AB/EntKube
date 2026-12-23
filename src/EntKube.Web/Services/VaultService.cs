@@ -1351,6 +1351,57 @@ public class VaultService(
     }
 
     /// <summary>
+    /// Creates or updates several secrets of a storage link in one save, so they change together
+    /// or not at all.
+    ///
+    /// <para>For keys that only work as a pair. An access key and a secret key written one at a
+    /// time leave, when the second write is refused, the new access key beside the old secret
+    /// key: a pair that matches no credential, which every later sync hands to the apps.</para>
+    /// </summary>
+    public async Task SetStorageLinkSecretsAsync(
+        Guid tenantId, Guid storageLinkId, IReadOnlyDictionary<string, string> values, CancellationToken ct = default)
+    {
+        using SecretsDbContext db = dbFactory.CreateDbContext();
+
+        byte[] dataKey = await UnsealVaultAsync(tenantId, ct);
+        SecretVault vault = (await GetVaultAsync(tenantId, ct))!;
+
+        // Each value is staged on the one context: an existing secret keeps its old value as a
+        // version and takes the new one; a missing one is added.
+
+        foreach (KeyValuePair<string, string> value in values)
+        {
+            VaultSecret? existing = await db.Set<VaultSecret>()
+                .FirstOrDefaultAsync(s => s.Vault.TenantId == tenantId && s.StorageLinkId == storageLinkId && s.Name == value.Key, ct);
+
+            (byte[] ciphertext, byte[] nonce) = encryption.Encrypt(dataKey, value.Value);
+
+            if (existing is not null)
+            {
+                await ArchiveVersionAsync(db, existing, ct);
+                existing.EncryptedValue = ciphertext;
+                existing.Nonce = nonce;
+                existing.UpdatedAt = DateTime.UtcNow;
+                continue;
+            }
+
+            db.Set<VaultSecret>().Add(new VaultSecret
+            {
+                Id = Guid.NewGuid(),
+                VaultId = vault.Id,
+                Name = value.Key,
+                EncryptedValue = ciphertext,
+                Nonce = nonce,
+                StorageLinkId = storageLinkId
+            });
+        }
+
+        // One save is one transaction: if the database refuses any of them, it keeps none.
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
     /// Returns all secrets scoped to a storage link.
     /// </summary>
     public async Task<List<VaultSecret>> GetStorageLinkSecretsAsync(
