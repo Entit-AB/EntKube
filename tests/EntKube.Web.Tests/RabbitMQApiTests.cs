@@ -406,6 +406,42 @@ public sealed class RabbitMQApiTests : IDisposable
         raw.Should().NotContain("stray-amqp");
     }
 
+    /// <summary>
+    /// A row stored under this tenant, on its own deployment, that names another tenant's broker. The
+    /// tenant has no claim to that broker or to what its row holds, so it is neither listed nor reached:
+    /// unbinding it would take a user off a stranger's broker, and syncing it would make one there.
+    /// </summary>
+    [Fact]
+    public async Task ARowOfTheTenantsOwnThatNamesAStrangersBroker_IsNeitherListedNorReached()
+    {
+        Guid strayId = Guid.NewGuid();
+
+        using (ApplicationDbContext db = Db())
+        {
+            db.MessagingBindings.Add(new MessagingBinding
+            {
+                Id = strayId, TenantId = fixture.TokenTenantId, RabbitMQClusterId = strangerBrokerId,
+                AppDeploymentId = shopWorkerDeploymentId, Vhost = "/", KubernetesSecretName = "stray-amqp",
+            });
+            db.SaveChanges();
+        }
+
+        (HttpStatusCode listed, JsonElement body, string raw) =
+            await CallAsync("GET", $"/api/v1/deployments/{shopWorkerDeploymentId}/rabbitmq-bindings", ApiScopes.MessagingRead);
+        (HttpStatusCode removed, _, string removedRaw) = await CallAsync(
+            "DELETE", $"/api/v1/deployments/{shopWorkerDeploymentId}/rabbitmq-bindings/{strayId}", ApiScopes.MessagingWrite);
+        (HttpStatusCode synced, _, string syncedRaw) = await CallAsync(
+            "POST", $"/api/v1/deployments/{shopWorkerDeploymentId}/rabbitmq-bindings/{strayId}/sync", ApiScopes.MessagingWrite);
+
+        listed.Should().Be(HttpStatusCode.OK, raw);
+        body.GetProperty("bindings").EnumerateArray().Select(b => b.GetProperty("id").GetGuid())
+            .Should().Equal([workerBindingId]);
+        raw.Should().NotContain("stray-amqp");
+        removed.Should().Be(HttpStatusCode.NotFound, removedRaw);
+        synced.Should().Be(HttpStatusCode.NotFound, syncedRaw);
+        StoredBinding(strayId).Should().NotBeNull();
+    }
+
     // ── Creating and deleting a broker ──
 
     /// <summary>
