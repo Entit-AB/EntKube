@@ -1155,6 +1155,138 @@ public static class PublicApiEndpoints
             .RequireApiScope("SetRedisKeyPrefix", ApiScopes.CachesWrite,
                 StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
 
+        // ── RabbitMQ brokers (RabbitMQ Cluster Operator, and brokers adopted from Helm charts) ──
+        //
+        // The Messaging tab's brokers, at its levels: reading is messaging:read (Messaging: View);
+        // binding, unbinding and syncing an app is messaging:write (Edit); creating and deleting a
+        // broker is messaging:manage (Manage). No answer carries a password: the broker's admin password
+        // and each app's own stay in the vault and in Secrets, and only the Secrets and the user an app
+        // connects as are named.
+        //
+        // Every outcome is answered the same way (RabbitMQAnswer): not the tenant's is 404, a request the
+        // form would not send is 400, a clash with what is there is 409, and what the cluster or the
+        // service refused after every check here passed is 422 with its reason. Every route that
+        // changes a cluster declares itself unattended: there is no circuit, and the token is who is
+        // answerable.
+
+        api.MapGet("/rabbitmq-clusters",
+            async Task<Ok<RabbitMQClusterListResponse>> (
+            Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRabbitMQOperations rabbit, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.RabbitMQClusterView> clusters =
+                await rabbit.ListClustersAsync(tenantId, environmentId, ct);
+
+            return TypedResults.Ok(new RabbitMQClusterListResponse([.. clusters.Select(RabbitMQClusterResponse.From)]));
+        }).WithSummary("List the tenant's RabbitMQ brokers, optionally in one environment.")
+            .WithDescription("As EntKube records them, with each one's Kubernetes cluster, replicas, version, storage, whether EntKube made it or only adopted it from a Helm chart, and how many apps are bound to it. `GetRabbitMQCluster` adds the bindings and the live state.")
+            .RequireApiScope("ListRabbitMQClusters", ApiScopes.MessagingRead);
+
+        api.MapGet("/rabbitmq-clusters/{rabbitmqClusterId:guid}",
+            async Task<Results<Ok<RabbitMQClusterDetailResponse>, NotFound>> (
+            Guid rabbitmqClusterId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRabbitMQOperations rabbit, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await rabbit.GetClusterAsync(tenantId, rabbitmqClusterId, ct) is { } detail
+                ? TypedResults.Ok(RabbitMQClusterDetailResponse.From(detail))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one RabbitMQ broker: where applications reach it over AMQP, the apps bound to it with their vhosts and users, and whether it is serving.")
+            .WithDescription("Never a password. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.")
+            .RequireApiScope("GetRabbitMQCluster", ApiScopes.MessagingRead);
+
+        api.MapPost("/rabbitmq-clusters",
+            async Task<Results<Ok<RabbitMQClusterResponse>, NotFound, ProblemHttpResult>> (
+            RabbitMQClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RabbitMQAnswer(await rabbit.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewRabbitMQCluster(
+                input.KubernetesClusterId, input.Name, input.Namespace, input.RabbitMQVersion, input.Replicas,
+                input.StorageSize, input.StorageClass), ct),
+                RabbitMQClusterResponse.From);
+        }).WithSummary("Create a RabbitMQ broker on one of the tenant's Kubernetes clusters, which must run the RabbitMQ Cluster Operator.")
+            .WithDescription("THIS STARTS SERVERS, one per replica, with their volumes. Defaults as on the page: namespace rabbitmq, version 3.13, 3 replicas, 10Gi each. `name` starts with a letter and is at most 45 characters. Backups are not set up here. The answer is the record; when applying it to the cluster failed, its `status` is Failed and `lastError` says why. `GetRabbitMQCluster` shows it come up.")
+            .RequireApiScope("CreateRabbitMQCluster", ApiScopes.MessagingManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/rabbitmq-clusters/{rabbitmqClusterId:guid}",
+            async Task<Results<Ok<RabbitMQClusterRemovedResponse>, NotFound, ProblemHttpResult>> (
+            Guid rabbitmqClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RabbitMQAnswer(await rabbit.DeleteClusterAsync(principal.TenantId, rabbitmqClusterId, ct),
+                RabbitMQClusterRemovedResponse.From);
+        }).WithSummary("Delete a RabbitMQ broker EntKube made, or forget one it adopted from a Helm chart.")
+            .WithDescription("FOR A BROKER ENTKUBE MADE, THIS DESTROYS EVERY MESSAGE IN IT, and cannot be undone; its bindings and their passwords in the vault go with it, and apps bound to it keep RABBITMQ_* keys in their Secrets that then open nothing. Refused (409) when EntKube has no way into the Kubernetes cluster, before anything changes. An adopted broker is only forgotten and keeps running (`brokerDeleted` is false); that is refused (409) while apps are bound to it, as their users would stay on it.")
+            .RequireApiScope("DeleteRabbitMQCluster", ApiScopes.MessagingManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/deployments/{deploymentId:guid}/rabbitmq-bindings",
+            async Task<Results<Ok<RabbitMQBindingListResponse>, NotFound>> (
+            Guid deploymentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRabbitMQOperations rabbit, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await rabbit.ListBindingsAsync(tenantId, deploymentId, ct) is { } bindings
+                ? TypedResults.Ok(new RabbitMQBindingListResponse([.. bindings.Select(RabbitMQBindingResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List the RabbitMQ brokers a deployment is bound to, with the vhost, the Secret its credentials are in and the user it connects as.")
+            .RequireApiScope("ListRabbitMQBindings", ApiScopes.MessagingRead);
+
+        api.MapPost("/deployments/{deploymentId:guid}/rabbitmq-bindings",
+            async Task<Results<Ok<RabbitMQBindingResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, RabbitMQBindingInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RabbitMQAnswer(await rabbit.AddBindingAsync(principal.TenantId, deploymentId,
+                new EntKube.Contracts.DataServices.NewRabbitMQBinding(
+                    input.RabbitMQClusterId, input.Vhost, input.Queue, input.Exchange, input.SecretName), ct),
+                RabbitMQBindingResponse.From);
+        }).WithSummary("Bind a RabbitMQ broker to a deployment: the app gets a user of its own with full rights on one vhost, and its credentials are written into a Secret in its namespace.")
+            .WithDescription("Writes RABBITMQ_HOST, RABBITMQ_PORT, RABBITMQ_VHOST, RABBITMQ_USERNAME, RABBITMQ_PASSWORD and RABBITMQ_URL, and RABBITMQ_QUEUE and RABBITMQ_EXCHANGE when given, into `secretName`, which may be the app's own Secret: other keys in it are left alone. `vhost` is / when not given, and must already exist on the broker. Two bindings of one deployment may not share a Secret (409). A binding whose first sync fails is not kept, and the failure comes back (422).")
+            .RequireApiScope("AddRabbitMQBinding", ApiScopes.MessagingWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/deployments/{deploymentId:guid}/rabbitmq-bindings/{bindingId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RabbitMQAnswer(await rabbit.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Unbind a RabbitMQ broker from a deployment: the app's user comes off the broker and its RABBITMQ_* keys are removed from its Secret.")
+            .WithDescription("The user comes off first; when it cannot, the binding and its password are kept and the reason comes back (422), so an app is never shown unbound while its password still opens the broker.")
+            .RequireApiScope("RemoveRabbitMQBinding", ApiScopes.MessagingWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/deployments/{deploymentId:guid}/rabbitmq-bindings/{bindingId:guid}/sync",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return RabbitMQAnswer(await rabbit.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Deliver a binding's credentials into the deployment's Secret again.")
+            .RequireApiScope("SyncRabbitMQBinding", ApiScopes.MessagingWrite, StatusCodes.Status422UnprocessableEntity);
+
         // ── Autoscalers ──
         //
         // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
@@ -3619,6 +3751,48 @@ public static class PublicApiEndpoints
 
     /// <summary>The prefix to confine an app's user to, or every key with <c>allKeys</c>.</summary>
     public sealed record RedisKeyPrefixInput(string? KeyPrefix, bool? AllKeys);
+
+    /// <summary>What the form asks for a new RabbitMQ broker; what is left out takes the form's default.</summary>
+    public sealed record RabbitMQClusterInput(
+        Guid KubernetesClusterId, string? Name, string? Namespace, string? RabbitMQVersion, int? Replicas,
+        string? StorageSize, string? StorageClass);
+
+    /// <summary>
+    /// The broker to bind, the vhost the app's user gets full rights on (/ when not given), the queue and
+    /// exchange the app is told about, and the Secret in the deployment's namespace to deliver it in.
+    /// </summary>
+    public sealed record RabbitMQBindingInput(Guid RabbitMQClusterId, string? Vhost, string? Queue, string? Exchange, string? SecretName);
+
+    /// <summary>
+    /// A request about a RabbitMQ broker as an answer: not the tenant's is 404, a request the page would
+    /// not send is 400, a clash with what is there is 409, and what the cluster or the service refused
+    /// after every check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> RabbitMQAnswer(
+        EntKube.Contracts.DataServices.RabbitMQChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.DataServices.RabbitMQOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.DataServices.RabbitMQOutcome.NotFound => TypedResults.NotFound(),
+        _ => RabbitMQRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="RabbitMQAnswer(EntKube.Contracts.DataServices.RabbitMQChange)"/>, with what was made or changed.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> RabbitMQAnswer<T, TResponse>(
+        EntKube.Contracts.DataServices.RabbitMQChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.DataServices.RabbitMQOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.DataServices.RabbitMQOutcome.NotFound => TypedResults.NotFound(),
+            _ => RabbitMQRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult RabbitMQRefusal(EntKube.Contracts.DataServices.RabbitMQOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.DataServices.RabbitMQOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.DataServices.RabbitMQOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
 
     /// <summary>
     /// A request about a Redis cluster as an answer: not the tenant's is 404, a request the page would

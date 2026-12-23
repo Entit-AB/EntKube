@@ -2928,3 +2928,99 @@ public sealed record RedisPerAppUsersSwitchResponse(int Moved, IReadOnlyList<str
     public static RedisPerAppUsersSwitchResponse From(EntKube.Contracts.DataServices.RedisPerAppUsersSwitch done) =>
         new(done.Moved, done.NotYetMoved);
 }
+
+/// <summary>
+/// A RabbitMQ broker as EntKube records it. <c>managedByEntKube</c> is true for one EntKube made
+/// through the RabbitMQ Cluster Operator, false for one adopted from a Helm chart, which EntKube binds
+/// apps to but does not change or delete. <c>status</c> is Creating, Running, Failed or Deleting.
+/// Never a password.
+/// </summary>
+public sealed record RabbitMQClusterResponse(
+    Guid Id,
+    string Name,
+    string Namespace,
+    Guid KubernetesClusterId,
+    string KubernetesClusterName,
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string RabbitMQVersion,
+    int Replicas,
+    string StorageSize,
+    string? StorageClass,
+    bool ManagedByEntKube,
+    string Status,
+    string? LastError,
+    int BindingCount,
+    DateTime CreatedAt)
+{
+    public static RabbitMQClusterResponse From(EntKube.Contracts.DataServices.RabbitMQClusterView c) =>
+        new(c.Id, c.Name, c.Namespace, c.KubernetesClusterId, c.KubernetesClusterName, c.EnvironmentId, c.EnvironmentName,
+            c.RabbitMQVersion, c.Replicas, c.StorageSize, c.StorageClass, c.ManagedByEntKube,
+            c.Status, c.LastError, c.BindingCount, c.CreatedAt);
+}
+
+/// <summary>The tenant's RabbitMQ brokers.</summary>
+public sealed record RabbitMQClusterListResponse(IReadOnlyList<RabbitMQClusterResponse> Clusters);
+
+/// <summary>
+/// A deployment's binding to a broker: the vhost its user has full rights on, the queue and exchange
+/// it is told about (null when none), the Secret in its namespace that carries the credentials, and
+/// the user it connects as. Never a password.
+/// </summary>
+public sealed record RabbitMQBindingResponse(
+    Guid Id,
+    Guid RabbitMQClusterId,
+    string RabbitMQClusterName,
+    Guid DeploymentId,
+    string DeploymentName,
+    string Vhost,
+    string? Queue,
+    string? Exchange,
+    string SecretName,
+    string Username,
+    bool SyncEnabled,
+    DateTime? LastSyncedAt,
+    DateTime CreatedAt)
+{
+    public static RabbitMQBindingResponse From(EntKube.Contracts.DataServices.RabbitMQBindingView b) =>
+        new(b.Id, b.RabbitMQClusterId, b.RabbitMQClusterName, b.DeploymentId, b.DeploymentName, b.Vhost,
+            b.Queue, b.Exchange, b.SecretName, b.Username, b.SyncEnabled, b.LastSyncedAt, b.CreatedAt);
+}
+
+/// <summary>A deployment's RabbitMQ bindings.</summary>
+public sealed record RabbitMQBindingListResponse(IReadOnlyList<RabbitMQBindingResponse> Bindings);
+
+/// <summary>
+/// What the broker's cluster says of it now: <c>available</c> when it is serving, and whether every
+/// replica is ready, which is false while a restart or scale-up is under way.
+/// </summary>
+public sealed record RabbitMQLiveStateResponse(bool Available, bool AllReplicasReady, int ReadyReplicas);
+
+/// <summary>
+/// One broker with the apps bound to it and its live state. <c>live</c> is null when the cluster
+/// could not be read, and <c>liveError</c> says why. <c>host</c> and <c>port</c> are where
+/// applications reach it over AMQP inside the Kubernetes cluster.
+/// </summary>
+public sealed record RabbitMQClusterDetailResponse(
+    RabbitMQClusterResponse Cluster,
+    string Host,
+    int Port,
+    IReadOnlyList<RabbitMQBindingResponse> Bindings,
+    RabbitMQLiveStateResponse? Live,
+    string? LiveError)
+{
+    public static RabbitMQClusterDetailResponse From(EntKube.Contracts.DataServices.RabbitMQClusterDetailView d) =>
+        new(RabbitMQClusterResponse.From(d.Cluster), d.Host, d.Port, [.. d.Bindings.Select(RabbitMQBindingResponse.From)],
+            d.Live is not { } live ? null : new RabbitMQLiveStateResponse(live.Available, live.AllReplicasReady, live.ReadyReplicas),
+            d.LiveError);
+}
+
+/// <summary>
+/// A broker removed from EntKube. <c>brokerDeleted</c> is false for one EntKube only adopted: its
+/// record is gone and the broker keeps running, as its Helm release owns it.
+/// </summary>
+public sealed record RabbitMQClusterRemovedResponse(bool BrokerDeleted)
+{
+    public static RabbitMQClusterRemovedResponse From(EntKube.Contracts.DataServices.RabbitMQClusterRemoved removed) =>
+        new(removed.BrokerDeleted);
+}

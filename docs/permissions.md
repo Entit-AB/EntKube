@@ -78,6 +78,8 @@ Beyond the page:
   `caches:read`/`caches:write`/`caches:manage` Cache: View/Edit/Manage (Redis clusters; creating and deleting one are
   Manage, as on the tab; binding, unbinding, syncing, a key prefix and the switch to per-app users are Edit; no scope
   reads a password),
+  `messaging:read`/`messaging:write`/`messaging:manage` Messaging: View/Edit/Manage (RabbitMQ brokers; creating and
+  deleting one are Manage, as on the tab; binding, unbinding and syncing an app are Edit; no scope reads a password),
   `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.

@@ -122,6 +122,15 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "otherwise), and a binding must be that deployment's own and this tenant's; the Redis bound "
         + "must be one of the tenant's.";
 
+    private const string RabbitMQReach =
+        "RabbitMQOperationsApi answers not-found unless the broker's TenantId is the token's, "
+        + "before RabbitMQService is called — and every service call is keyed on the same tenant.";
+
+    private const string RabbitMQBindingReach =
+        "RabbitMQOperationsApi asks Delivery for the deployment with the token's tenant (not found "
+        + "otherwise), and a binding must be that deployment's own and this tenant's, on a broker of the "
+        + "tenant's; a new binding's broker must be one of the tenant's.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -272,6 +281,18 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["DELETE /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, RedisBindingReach),
             ["POST /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, RedisBindingReach),
             ["PUT /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/key-prefix"] = (TenantReach.ConfinedToTheTokenTenant, RedisBindingReach),
+            ["GET /api/v1/rabbitmq-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant, "RabbitMQService.GetClustersAsync: Where(c => c.TenantId == tenantId)."),
+            ["GET /api/v1/rabbitmq-clusters/{rabbitmqClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQReach),
+            ["POST /api/v1/rabbitmq-clusters"] =
+                (TenantReach.ConfinedToTheTokenTenant,
+                 "The Kubernetes cluster is asked of Fleet with the token's tenant before anything is created, and "
+                 + "RabbitMQService asks the cluster seam with that tenant before it records; the record is stamped with it."),
+            ["DELETE /api/v1/rabbitmq-clusters/{rabbitmqClusterId}"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQReach),
+            ["GET /api/v1/deployments/{deploymentId}/rabbitmq-bindings"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
+            ["DELETE /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, RabbitMQBindingReach),
 
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
@@ -562,8 +583,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// backing up now, setting the schedule and limits, and cleaning up, one read each.</para>
     ///
     /// <para>155 → 165 with the ten Redis cluster routes, one read each.</para>
+    ///
+    /// <para>165 → 173 with the eight RabbitMQ broker routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 165;
+    private const int ApiV1PrincipalReads = 173;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -634,7 +657,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(163, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(171, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

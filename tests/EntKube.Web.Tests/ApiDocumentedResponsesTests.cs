@@ -72,8 +72,11 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     ///
     /// <para>23 → 25: deleting a Redis cluster, and syncing a Redis binding. Unbinding is not among
     /// them: it answers what could not be taken back.</para>
+    ///
+    /// <para>25 → 27: unbinding and syncing a RabbitMQ binding. Deleting a broker is not among them:
+    /// it answers whether the broker itself was deleted or only forgotten.</para>
     /// </summary>
-    private const int BodylessSuccesses = 25;
+    private const int BodylessSuccesses = 27;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -424,6 +427,11 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["DELETE /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}"] = ["422"],
             ["POST /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/sync"] = ["422"],
             ["PUT /api/v1/deployments/{deploymentId}/redis-bindings/{bindingId}/key-prefix"] = ["400", "422"],
+            ["POST /api/v1/rabbitmq-clusters"] = ["400", "409", "422"],
+            ["DELETE /api/v1/rabbitmq-clusters/{rabbitmqClusterId}"] = ["409", "422"],
+            ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings"] = ["400", "409", "422"],
+            ["DELETE /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}"] = ["422"],
+            ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}/sync"] = ["422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

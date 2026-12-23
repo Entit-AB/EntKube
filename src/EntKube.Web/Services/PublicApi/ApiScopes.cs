@@ -238,6 +238,26 @@ public static class ApiScopes
     /// </summary>
     public const string CachesManage = "caches:manage";
 
+    /// <summary>
+    /// The tenant's RabbitMQ brokers, their live state, and which deployments are bound to each, with
+    /// the vhost, the Secret and the user of each binding. Names only: never the admin password, nor
+    /// an app's own.
+    /// </summary>
+    public const string MessagingRead = "messaging:read";
+
+    /// <summary>
+    /// The everyday work on a broker, as the Messaging tab's Edit: bind it to a deployment, which
+    /// gives the app a user of its own on a vhost and writes its credentials into the deployment's
+    /// namespace; unbind, which takes that user off the broker; and sync a binding again.
+    /// </summary>
+    public const string MessagingWrite = "messaging:write";
+
+    /// <summary>
+    /// Create and delete a broker — what the tab keeps at Messaging: Manage, because one starts
+    /// servers and volumes and the other ends every message queued in it.
+    /// </summary>
+    public const string MessagingManage = "messaging:manage";
+
     /// <summary>An app's autoscalers in an environment, and the ones actually live on its clusters.</summary>
     public const string AutoscalingRead = "autoscaling:read";
 
@@ -345,6 +365,9 @@ public static class ApiScopes
         CachesRead => [(EntKube.Web.Data.TenantFeature.Cache, EntKube.Web.Data.AccessLevel.View)],
         CachesWrite => [(EntKube.Web.Data.TenantFeature.Cache, EntKube.Web.Data.AccessLevel.Edit)],
         CachesManage => [(EntKube.Web.Data.TenantFeature.Cache, EntKube.Web.Data.AccessLevel.Manage)],
+        MessagingRead => [(EntKube.Web.Data.TenantFeature.Messaging, EntKube.Web.Data.AccessLevel.View)],
+        MessagingWrite => [(EntKube.Web.Data.TenantFeature.Messaging, EntKube.Web.Data.AccessLevel.Edit)],
+        MessagingManage => [(EntKube.Web.Data.TenantFeature.Messaging, EntKube.Web.Data.AccessLevel.Manage)],
 
         AutoscalingWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
 
@@ -369,7 +392,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -616,6 +639,28 @@ public static class ApiScopes
         [CachesManage] = new("Create and delete", [
             new("Redis clusters, deleting one with everything cached in it",
                 ["POST /redis-clusters", "DELETE /redis-clusters/{}"]),
+        ]),
+
+        [MessagingRead] = new("Read", [
+            new("RabbitMQ brokers, their live state, and the apps bound to each",
+                ["GET /rabbitmq-clusters", "GET /rabbitmq-clusters/{}"]),
+            new("which RabbitMQ brokers a deployment is bound to, with the vhost, Secret and user of each",
+                ["GET /deployments/{}/rabbitmq-bindings"]),
+        ]),
+
+        // ⚠️ Binding and syncing write credentials into a deployment's namespace: spelled out, as
+        // secret delivery is under apps:write.
+        [MessagingWrite] = new("Bind, unbind and sync", [
+            new("a deployment's bindings to RabbitMQ brokers, which give the app a user on a vhost and put its credentials in its namespace",
+                [
+                    "POST /deployments/{}/rabbitmq-bindings", "DELETE /deployments/{}/rabbitmq-bindings/{}",
+                    "POST /deployments/{}/rabbitmq-bindings/{}/sync",
+                ]),
+        ]),
+
+        [MessagingManage] = new("Create and delete", [
+            new("RabbitMQ brokers, deleting one EntKube made with every message in it, or forgetting one it adopted",
+                ["POST /rabbitmq-clusters", "DELETE /rabbitmq-clusters/{}"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

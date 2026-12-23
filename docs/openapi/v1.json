@@ -5216,6 +5216,589 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/rabbitmq-clusters": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's RabbitMQ brokers, optionally in one environment.",
+        "description": "As EntKube records them, with each one's Kubernetes cluster, replicas, version, storage, whether EntKube made it or only adopted it from a Helm chart, and how many apps are bound to it. `GetRabbitMQCluster` adds the bindings and the live state.\n\nRequires the `messaging:read` scope.",
+        "operationId": "ListRabbitMQClusters",
+        "parameters": [
+          {
+            "name": "environmentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RabbitMQClusterListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create a RabbitMQ broker on one of the tenant's Kubernetes clusters, which must run the RabbitMQ Cluster Operator.",
+        "description": "THIS STARTS SERVERS, one per replica, with their volumes. Defaults as on the page: namespace rabbitmq, version 3.13, 3 replicas, 10Gi each. `name` starts with a letter and is at most 45 characters. Backups are not set up here. The answer is the record; when applying it to the cluster failed, its `status` is Failed and `lastError` says why. `GetRabbitMQCluster` shows it come up.\n\nRequires the `messaging:manage` scope.",
+        "operationId": "CreateRabbitMQCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RabbitMQClusterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RabbitMQClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/rabbitmq-clusters/{rabbitmqClusterId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one RabbitMQ broker: where applications reach it over AMQP, the apps bound to it with their vhosts and users, and whether it is serving.",
+        "description": "Never a password. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.\n\nRequires the `messaging:read` scope.",
+        "operationId": "GetRabbitMQCluster",
+        "parameters": [
+          {
+            "name": "rabbitmqClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RabbitMQClusterDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a RabbitMQ broker EntKube made, or forget one it adopted from a Helm chart.",
+        "description": "FOR A BROKER ENTKUBE MADE, THIS DESTROYS EVERY MESSAGE IN IT, and cannot be undone; its bindings and their passwords in the vault go with it, and apps bound to it keep RABBITMQ_* keys in their Secrets that then open nothing. Refused (409) when EntKube has no way into the Kubernetes cluster, before anything changes. An adopted broker is only forgotten and keeps running (`brokerDeleted` is false); that is refused (409) while apps are bound to it, as their users would stay on it.\n\nRequires the `messaging:manage` scope.",
+        "operationId": "DeleteRabbitMQCluster",
+        "parameters": [
+          {
+            "name": "rabbitmqClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RabbitMQClusterRemovedResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/rabbitmq-bindings": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the RabbitMQ brokers a deployment is bound to, with the vhost, the Secret its credentials are in and the user it connects as.",
+        "description": "Requires the `messaging:read` scope.",
+        "operationId": "ListRabbitMQBindings",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RabbitMQBindingListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Bind a RabbitMQ broker to a deployment: the app gets a user of its own with full rights on one vhost, and its credentials are written into a Secret in its namespace.",
+        "description": "Writes RABBITMQ_HOST, RABBITMQ_PORT, RABBITMQ_VHOST, RABBITMQ_USERNAME, RABBITMQ_PASSWORD and RABBITMQ_URL, and RABBITMQ_QUEUE and RABBITMQ_EXCHANGE when given, into `secretName`, which may be the app's own Secret: other keys in it are left alone. `vhost` is / when not given, and must already exist on the broker. Two bindings of one deployment may not share a Secret (409). A binding whose first sync fails is not kept, and the failure comes back (422).\n\nRequires the `messaging:write` scope.",
+        "operationId": "AddRabbitMQBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RabbitMQBindingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RabbitMQBindingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Unbind a RabbitMQ broker from a deployment: the app's user comes off the broker and its RABBITMQ_* keys are removed from its Secret.",
+        "description": "The user comes off first; when it cannot, the binding and its password are kept and the reason comes back (422), so an app is never shown unbound while its password still opens the broker.\n\nRequires the `messaging:write` scope.",
+        "operationId": "RemoveRabbitMQBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}/sync": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Deliver a binding's credentials into the deployment's Secret again.",
+        "description": "Requires the `messaging:write` scope.",
+        "operationId": "SyncRabbitMQBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/apps/{appId}/environments/{environmentId}/autoscalers": {
       "get": {
         "tags": [
@@ -19543,6 +20126,379 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "RabbitMQBindingInput": {
+        "required": [
+          "rabbitMQClusterId",
+          "vhost",
+          "queue",
+          "exchange",
+          "secretName"
+        ],
+        "type": "object",
+        "properties": {
+          "rabbitMQClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vhost": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "queue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "exchange": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "secretName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "RabbitMQBindingListResponse": {
+        "required": [
+          "bindings"
+        ],
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RabbitMQBindingResponse"
+            }
+          }
+        }
+      },
+      "RabbitMQBindingResponse": {
+        "required": [
+          "id",
+          "rabbitMQClusterId",
+          "rabbitMQClusterName",
+          "deploymentId",
+          "deploymentName",
+          "vhost",
+          "queue",
+          "exchange",
+          "secretName",
+          "username",
+          "syncEnabled",
+          "lastSyncedAt",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rabbitMQClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rabbitMQClusterName": {
+            "type": "string"
+          },
+          "deploymentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deploymentName": {
+            "type": "string"
+          },
+          "vhost": {
+            "type": "string"
+          },
+          "queue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "exchange": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "secretName": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RabbitMQClusterDetailResponse": {
+        "required": [
+          "cluster",
+          "host",
+          "port",
+          "bindings",
+          "live",
+          "liveError"
+        ],
+        "type": "object",
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/RabbitMQClusterResponse"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RabbitMQBindingResponse"
+            }
+          },
+          "live": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RabbitMQLiveStateResponse"
+              }
+            ]
+          },
+          "liveError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "RabbitMQClusterInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace",
+          "rabbitMQVersion",
+          "replicas",
+          "storageSize",
+          "storageClass"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "rabbitMQVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "replicas": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "storageSize": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "RabbitMQClusterListResponse": {
+        "required": [
+          "clusters"
+        ],
+        "type": "object",
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RabbitMQClusterResponse"
+            }
+          }
+        }
+      },
+      "RabbitMQClusterRemovedResponse": {
+        "required": [
+          "brokerDeleted"
+        ],
+        "type": "object",
+        "properties": {
+          "brokerDeleted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RabbitMQClusterResponse": {
+        "required": [
+          "id",
+          "name",
+          "namespace",
+          "kubernetesClusterId",
+          "kubernetesClusterName",
+          "environmentId",
+          "environmentName",
+          "rabbitMQVersion",
+          "replicas",
+          "storageSize",
+          "storageClass",
+          "managedByEntKube",
+          "status",
+          "lastError",
+          "bindingCount",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kubernetesClusterName": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environmentName": {
+            "type": "string"
+          },
+          "rabbitMQVersion": {
+            "type": "string"
+          },
+          "replicas": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "storageSize": {
+            "type": "string"
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "managedByEntKube": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bindingCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RabbitMQLiveStateResponse": {
+        "required": [
+          "available",
+          "allReplicasReady",
+          "readyReplicas"
+        ],
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "allReplicasReady": {
+            "type": "boolean"
+          },
+          "readyReplicas": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
