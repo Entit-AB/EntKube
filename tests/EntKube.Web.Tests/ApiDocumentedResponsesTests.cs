@@ -75,8 +75,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     ///
     /// <para>25 → 27: unbinding and syncing a RabbitMQ binding. Deleting a broker is not among them:
     /// it answers whether the broker itself was deleted or only forgotten.</para>
+    ///
+    /// <para>27 → 32: deleting an Elasticsearch cluster, re-applying and deleting a user, and
+    /// unbinding and syncing a binding. Making a user and changing its access are not among them:
+    /// they answer the user as it now is.</para>
     /// </summary>
-    private const int BodylessSuccesses = 27;
+    private const int BodylessSuccesses = 32;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -432,6 +436,15 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings"] = ["400", "409", "422"],
             ["DELETE /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}"] = ["422"],
             ["POST /api/v1/deployments/{deploymentId}/rabbitmq-bindings/{bindingId}/sync"] = ["422"],
+            ["POST /api/v1/elasticsearch-clusters"] = ["400", "409", "422"],
+            ["DELETE /api/v1/elasticsearch-clusters/{elasticsearchClusterId}"] = ["409", "422"],
+            ["POST /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users"] = ["400", "409", "422"],
+            ["PUT /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/access"] = ["400", "422"],
+            ["POST /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/apply"] = ["422"],
+            ["DELETE /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}"] = ["409", "422"],
+            ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings"] = ["400", "409", "422"],
+            ["DELETE /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}"] = ["422"],
+            ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}/sync"] = ["422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

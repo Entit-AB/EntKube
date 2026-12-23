@@ -1845,6 +1845,379 @@ public sealed record DriftResultResponse
     public string? Note { get; init; }
 }
 
+/// <summary>The <c>ElasticsearchBindingInput</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchBindingInput
+{
+    [JsonPropertyName("elasticsearchClusterId")]
+    public Guid ElasticsearchClusterId { get; init; }
+
+    [JsonPropertyName("userId")]
+    public Guid UserId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchBindingListResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchBindingListResponse
+{
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<ElasticsearchBindingResponse?>? Bindings { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchBindingResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchBindingResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("elasticsearchClusterId")]
+    public Guid ElasticsearchClusterId { get; init; }
+
+    [JsonPropertyName("elasticsearchClusterName")]
+    public string? ElasticsearchClusterName { get; init; }
+
+    [JsonPropertyName("deploymentId")]
+    public Guid DeploymentId { get; init; }
+
+    [JsonPropertyName("deploymentName")]
+    public string? DeploymentName { get; init; }
+
+    [JsonPropertyName("userId")]
+    public Guid UserId { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("syncEnabled")]
+    public bool SyncEnabled { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchClusterDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchClusterDetailResponse
+{
+    [JsonPropertyName("cluster")]
+    public ElasticsearchClusterResponse? Cluster { get; init; }
+
+    [JsonPropertyName("endpoint")]
+    public string? Endpoint { get; init; }
+
+    [JsonPropertyName("kibanaEndpoint")]
+    public string? KibanaEndpoint { get; init; }
+
+    [JsonPropertyName("users")]
+    public IReadOnlyList<ElasticsearchUserResponse?>? Users { get; init; }
+
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<ElasticsearchBindingResponse?>? Bindings { get; init; }
+
+    [JsonPropertyName("live")]
+    public object? Live { get; init; }
+
+    [JsonPropertyName("liveError")]
+    public string? LiveError { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchClusterInput</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchClusterInput
+{
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("allowMmap")]
+    public bool? AllowMmap { get; init; }
+
+    [JsonPropertyName("zoneAware")]
+    public bool? ZoneAware { get; init; }
+
+    [JsonPropertyName("master")]
+    public object? Master { get; init; }
+
+    [JsonPropertyName("hot")]
+    public object? Hot { get; init; }
+
+    [JsonPropertyName("warm")]
+    public object? Warm { get; init; }
+
+    [JsonPropertyName("cold")]
+    public object? Cold { get; init; }
+
+    [JsonPropertyName("ingest")]
+    public object? Ingest { get; init; }
+
+    [JsonPropertyName("kibana")]
+    public object? Kibana { get; init; }
+
+    [JsonPropertyName("acknowledgeCapacity")]
+    public bool? AcknowledgeCapacity { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchClusterListResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchClusterListResponse
+{
+    [JsonPropertyName("clusters")]
+    public IReadOnlyList<ElasticsearchClusterResponse?>? Clusters { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchClusterResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchClusterResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("kubernetesClusterId")]
+    public Guid KubernetesClusterId { get; init; }
+
+    [JsonPropertyName("kubernetesClusterName")]
+    public string? KubernetesClusterName { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+
+    [JsonPropertyName("master")]
+    public ElasticsearchTierResponse? Master { get; init; }
+
+    [JsonPropertyName("hot")]
+    public ElasticsearchTierResponse? Hot { get; init; }
+
+    [JsonPropertyName("warm")]
+    public ElasticsearchTierResponse? Warm { get; init; }
+
+    [JsonPropertyName("cold")]
+    public ElasticsearchTierResponse? Cold { get; init; }
+
+    [JsonPropertyName("ingest")]
+    public ElasticsearchTierResponse? Ingest { get; init; }
+
+    [JsonPropertyName("storageClass")]
+    public string? StorageClass { get; init; }
+
+    [JsonPropertyName("kibana")]
+    public ElasticsearchKibanaResponse? Kibana { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("health")]
+    public string? Health { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("userCount")]
+    public int UserCount { get; init; }
+
+    [JsonPropertyName("bindingCount")]
+    public int BindingCount { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchKibanaInput</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchKibanaInput
+{
+    [JsonPropertyName("enabled")]
+    public bool? Enabled { get; init; }
+
+    [JsonPropertyName("count")]
+    public int? Count { get; init; }
+
+    [JsonPropertyName("cpu")]
+    public string? Cpu { get; init; }
+
+    [JsonPropertyName("memory")]
+    public string? Memory { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchKibanaResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchKibanaResponse
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; init; }
+
+    [JsonPropertyName("count")]
+    public int Count { get; init; }
+
+    [JsonPropertyName("cpu")]
+    public string? Cpu { get; init; }
+
+    [JsonPropertyName("memory")]
+    public string? Memory { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchLiveStateResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchLiveStateResponse
+{
+    [JsonPropertyName("ready")]
+    public bool Ready { get; init; }
+
+    [JsonPropertyName("health")]
+    public string? Health { get; init; }
+
+    [JsonPropertyName("phase")]
+    public string? Phase { get; init; }
+
+    [JsonPropertyName("availableNodes")]
+    public int AvailableNodes { get; init; }
+
+    [JsonPropertyName("podsReady")]
+    public int PodsReady { get; init; }
+
+    [JsonPropertyName("podsTotal")]
+    public int PodsTotal { get; init; }
+
+    [JsonPropertyName("kibanaHealth")]
+    public string? KibanaHealth { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchTierInput</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchTierInput
+{
+    [JsonPropertyName("count")]
+    public int? Count { get; init; }
+
+    [JsonPropertyName("cpu")]
+    public string? Cpu { get; init; }
+
+    [JsonPropertyName("memory")]
+    public string? Memory { get; init; }
+
+    [JsonPropertyName("storage")]
+    public string? Storage { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchTierResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchTierResponse
+{
+    [JsonPropertyName("count")]
+    public int Count { get; init; }
+
+    [JsonPropertyName("cpu")]
+    public string? Cpu { get; init; }
+
+    [JsonPropertyName("memory")]
+    public string? Memory { get; init; }
+
+    [JsonPropertyName("storage")]
+    public string? Storage { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchUserAccessInput</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchUserAccessInput
+{
+    [JsonPropertyName("indexPattern")]
+    public string? IndexPattern { get; init; }
+
+    [JsonPropertyName("access")]
+    public string? Access { get; init; }
+
+    [JsonPropertyName("kibanaAccess")]
+    public string? KibanaAccess { get; init; }
+
+    [JsonPropertyName("kibanaSpaceId")]
+    public string? KibanaSpaceId { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchUserInput</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchUserInput
+{
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("indexPattern")]
+    public string? IndexPattern { get; init; }
+
+    [JsonPropertyName("access")]
+    public string? Access { get; init; }
+
+    [JsonPropertyName("kibanaAccess")]
+    public string? KibanaAccess { get; init; }
+
+    [JsonPropertyName("kibanaSpaceId")]
+    public string? KibanaSpaceId { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchUserListResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchUserListResponse
+{
+    [JsonPropertyName("users")]
+    public IReadOnlyList<ElasticsearchUserResponse?>? Users { get; init; }
+}
+
+/// <summary>The <c>ElasticsearchUserResponse</c> schema, as the document defines it.</summary>
+public sealed record ElasticsearchUserResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("elasticsearchClusterId")]
+    public Guid ElasticsearchClusterId { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("indexPattern")]
+    public string? IndexPattern { get; init; }
+
+    [JsonPropertyName("access")]
+    public string? Access { get; init; }
+
+    [JsonPropertyName("kibanaAccess")]
+    public string? KibanaAccess { get; init; }
+
+    [JsonPropertyName("kibanaSpaceId")]
+    public string? KibanaSpaceId { get; init; }
+
+    [JsonPropertyName("credentialsSecretName")]
+    public string? CredentialsSecretName { get; init; }
+
+    [JsonPropertyName("passwordSetAt")]
+    public DateTime? PasswordSetAt { get; init; }
+
+    [JsonPropertyName("lastAppliedAt")]
+    public DateTime? LastAppliedAt { get; init; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
 /// <summary>The <c>ErrorBudgetReportResponse</c> schema, as the document defines it.</summary>
 public sealed record ErrorBudgetReportResponse
 {
@@ -4427,6 +4800,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<KyvernoPolicyResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings</c></summary>
+    public async Task<ApiResponse<ElasticsearchBindingResponse>> AddElasticsearchBindingAsync(
+        Guid deploymentId, ElasticsearchBindingInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/elasticsearch-bindings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ElasticsearchBindingResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/mongo-bindings</c></summary>
     public async Task<ApiResponse<MongoBindingAddedResponse>> AddMongoBindingAsync(
         Guid deploymentId, MongoBindingInput body, CancellationToken ct = default)
@@ -4515,6 +4898,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<ComponentRunResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/apply</c></summary>
+    public async Task<ApiResponse> ApplyElasticsearchUserAsync(
+        Guid elasticsearchClusterId, Guid userId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}/users/{Uri.EscapeDataString(userId.ToString())}/apply";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/environments/{environmentId}/kyverno-policies/apply</c></summary>
@@ -4657,6 +5050,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BlueprintCaptureResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/elasticsearch-clusters</c></summary>
+    public async Task<ApiResponse<ElasticsearchClusterResponse>> CreateElasticsearchClusterAsync(
+        ElasticsearchClusterInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ElasticsearchClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users</c></summary>
+    public async Task<ApiResponse<ElasticsearchUserResponse>> CreateElasticsearchUserAsync(
+        Guid elasticsearchClusterId, ElasticsearchUserInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}/users";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ElasticsearchUserResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/mongo-clusters</c></summary>
     public async Task<ApiResponse<MongoClusterResponse>> CreateMongoClusterAsync(
         MongoClusterInput body, CancellationToken ct = default)
@@ -4752,6 +5165,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid clusterId, CancellationToken ct = default)
     {
         string path = $"/api/v1/cost-rates/{Uri.EscapeDataString(clusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/elasticsearch-clusters/{elasticsearchClusterId}</c></summary>
+    public async Task<ApiResponse> DeleteElasticsearchClusterAsync(
+        Guid elasticsearchClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}</c></summary>
+    public async Task<ApiResponse> DeleteElasticsearchUserAsync(
+        Guid elasticsearchClusterId, Guid userId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}/users/{Uri.EscapeDataString(userId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -4941,6 +5374,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<DrStatusResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/elasticsearch-clusters/{elasticsearchClusterId}</c></summary>
+    public async Task<ApiResponse<ElasticsearchClusterDetailResponse>> GetElasticsearchClusterAsync(
+        Guid elasticsearchClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<ElasticsearchClusterDetailResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/environments/{environmentId}/kyverno-policies/results</c></summary>
@@ -5234,6 +5677,37 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<DriftReportResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/elasticsearch-bindings</c></summary>
+    public async Task<ApiResponse<ElasticsearchBindingListResponse>> ListElasticsearchBindingsAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/elasticsearch-bindings";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<ElasticsearchBindingListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/elasticsearch-clusters</c></summary>
+    public async Task<ApiResponse<ElasticsearchClusterListResponse>> ListElasticsearchClustersAsync(
+        Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<ElasticsearchClusterListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users</c></summary>
+    public async Task<ApiResponse<ElasticsearchUserListResponse>> ListElasticsearchUsersAsync(
+        Guid elasticsearchClusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}/users";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<ElasticsearchUserListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/error-budgets</c></summary>
@@ -5607,6 +6081,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}</c></summary>
+    public async Task<ApiResponse> RemoveElasticsearchBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/elasticsearch-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/mongo-bindings/{bindingId}</c></summary>
     public async Task<ApiResponse> RemoveMongoBindingAsync(
         Guid deploymentId, Guid bindingId, CancellationToken ct = default)
@@ -5962,6 +6446,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<ManifestChangeResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/access</c></summary>
+    public async Task<ApiResponse<ElasticsearchUserResponse>> SetElasticsearchUserAccessAsync(
+        Guid elasticsearchClusterId, Guid userId, ElasticsearchUserAccessInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}/users/{Uri.EscapeDataString(userId.ToString())}/access";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<ElasticsearchUserResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/environments/{environmentId}/kyverno-policies/{policyType}</c></summary>
     public async Task<ApiResponse<KyvernoPolicyChangeResponse>> SetKyvernoPolicyAsync(
         Guid environmentId, string policyType, KyvernoPolicyInput body, CancellationToken ct = default)
@@ -6071,6 +6565,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<DeploymentSyncResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}/sync</c></summary>
+    public async Task<ApiResponse> SyncElasticsearchBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/elasticsearch-bindings/{Uri.EscapeDataString(bindingId.ToString())}/sync";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/databases/{databaseId}/sync-credentials</c></summary>

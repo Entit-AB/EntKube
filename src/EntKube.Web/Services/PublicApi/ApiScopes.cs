@@ -192,8 +192,10 @@ public static class ApiScopes
     /// <summary>
     /// The tenant's Postgres clusters (CloudNativePG) and MongoDB clusters (the MongoDB Community
     /// Operator), their databases and live state, and which deployments each database is bound to,
-    /// and each cluster's backups, and whether a MongoDB cluster's backup schedule is firing. Names
-    /// and Secret names only: never a password, nor an adopted MongoDB cluster's connection string.
+    /// and each cluster's backups, and whether a MongoDB cluster's backup schedule is firing. The
+    /// Search tab's Elasticsearch clusters (ECK) too, which it keeps under Databases: their tiers,
+    /// users, live state and the deployments bound to each. Names and Secret names only: never a
+    /// password, nor an adopted MongoDB cluster's connection string.
     /// </summary>
     public const string DatabasesRead = "databases:read";
 
@@ -204,7 +206,8 @@ public static class ApiScopes
     /// and roll it to a new minor version. On a MongoDB cluster: restart and resize it, create
     /// databases and record the ones already on an adopted cluster, rotate their passwords and
     /// deliver their credentials, bind them to a deployment, back it up now, and set its backup
-    /// schedule and limits.
+    /// schedule and limits. On an Elasticsearch cluster: make its users, change and re-apply their
+    /// access, take them off, and bind them to a deployment.
     /// </summary>
     public const string DatabasesWrite = "databases:write";
 
@@ -213,7 +216,8 @@ public static class ApiScopes
     /// version, return one to an earlier moment, delete a database, and clean up old backups — what
     /// the tab keeps at Databases: Manage, because each either starts something that costs, takes a
     /// cluster offline, or ends data. The same for MongoDB clusters: create, adopt, delete and
-    /// unregister one, delete or unregister a database, and clean up old backups.
+    /// unregister one, delete or unregister a database, and clean up old backups. And creating and
+    /// deleting an Elasticsearch cluster, with every index in it.
     /// </summary>
     public const string DatabasesManage = "databases:manage";
 
@@ -551,6 +555,10 @@ public static class ApiScopes
                 ["GET /deployments/{}/mongo-bindings"]),
             new("a MongoDB cluster's backups, and whether its scheduled-backup CronJob is there and firing",
                 ["GET /mongo-clusters/{}/backups", "GET /mongo-clusters/{}/backup-schedule"]),
+            new("Elasticsearch clusters, their tiers and users, their live state, and the apps bound to each",
+                ["GET /elasticsearch-clusters", "GET /elasticsearch-clusters/{}", "GET /elasticsearch-clusters/{}/users"]),
+            new("which Elasticsearch clusters a deployment is bound to, with the user and Secret of each",
+                ["GET /deployments/{}/elasticsearch-bindings"]),
         ]),
 
         // ⚠️ Rotating and syncing write database credentials into live Secrets, and binding sends
@@ -587,6 +595,16 @@ public static class ApiScopes
                 ["POST /deployments/{}/mongo-bindings", "DELETE /deployments/{}/mongo-bindings/{}"]),
             new("a backup of a MongoDB cluster taken now, and its backup schedule and how many backups it keeps",
                 ["POST /mongo-clusters/{}/backups", "PUT /mongo-clusters/{}/backup-settings"]),
+            new("users on an Elasticsearch cluster, each confined to an index pattern: made, their access changed and re-applied, and taken off",
+                [
+                    "POST /elasticsearch-clusters/{}/users", "PUT /elasticsearch-clusters/{}/users/{}/access",
+                    "POST /elasticsearch-clusters/{}/users/{}/apply", "DELETE /elasticsearch-clusters/{}/users/{}",
+                ]),
+            new("a deployment's bindings to Elasticsearch clusters, which put a user's credentials in its namespace",
+                [
+                    "POST /deployments/{}/elasticsearch-bindings", "DELETE /deployments/{}/elasticsearch-bindings/{}",
+                    "POST /deployments/{}/elasticsearch-bindings/{}/sync",
+                ]),
         ]),
 
         [DatabasesManage] = new("Create, import, restore, upgrade a major version, delete and unregister", [
@@ -614,6 +632,8 @@ public static class ApiScopes
                 ["DELETE /mongo-clusters/{}/databases/{}", "POST /mongo-clusters/{}/databases/{}/unregister"]),
             new("a MongoDB cluster's oldest backups deleted beyond its limit, after which the portal cannot restore from them",
                 ["POST /mongo-clusters/{}/backups/cleanup"]),
+            new("Elasticsearch clusters, deleting one with every index in it",
+                ["POST /elasticsearch-clusters", "DELETE /elasticsearch-clusters/{}"]),
         ]),
 
         [CachesRead] = new("Read", [

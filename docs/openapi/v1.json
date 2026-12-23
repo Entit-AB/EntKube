@@ -5799,6 +5799,993 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/elasticsearch-clusters": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's Elasticsearch clusters, optionally in one environment.",
+        "description": "As EntKube records them, with each one's Kubernetes cluster, version, tiers (master, hot, warm, cold, ingest), Kibana, health, and how many users and app bindings it has. `GetElasticsearchCluster` adds the users, the bindings, the endpoints and the live state.\n\nRequires the `databases:read` scope.",
+        "operationId": "ListElasticsearchClusters",
+        "parameters": [
+          {
+            "name": "environmentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchClusterListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Create an Elasticsearch cluster, and its Kibana, on one of the tenant's Kubernetes clusters, which must run the ECK operator.",
+        "description": "THIS STARTS SERVERS, one per node, each with its volume. Defaults as on the page: namespace search, version 9.5.0, 3 masters (500m, 2Gi, 5Gi), 2 hot nodes (1 CPU, 4Gi, 100Gi), no warm, cold or ingest tier, and one Kibana (500m, 1Gi); a tier left out, or a field of one, keeps its default. `name` starts with a letter and is at most 36 characters. Masters are an odd number; with no data tier there is exactly one, which holds every role; a node has at least 1Gi. Refused (409) when the Kubernetes cluster has not the room for it, with what does not fit; send `acknowledgeCapacity: true` only when it is about to grow. Snapshots and monitoring are not set up here. The answer is the record; when applying it failed, its `status` is Failed and `lastError` says why. `GetElasticsearchCluster` shows it come up.\n\nRequires the `databases:manage` scope.",
+        "operationId": "CreateElasticsearchCluster",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElasticsearchClusterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchClusterResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/elasticsearch-clusters/{elasticsearchClusterId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one Elasticsearch cluster: where applications and Kibana answer, its users, the apps bound to it, and whether it is ready.",
+        "description": "Never a password. When the cluster cannot be read, `live` is null and `liveError` says why; the recorded half still answers.\n\nRequires the `databases:read` scope.",
+        "operationId": "GetElasticsearchCluster",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchClusterDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete an Elasticsearch cluster, with its Kibana, its users and its apps' bindings.",
+        "description": "THIS DESTROYS EVERY INDEX IN IT, with the volumes they are on, and cannot be undone. Its bindings go with it: EntKube takes the apps' ELASTICSEARCH_* keys out of their Secrets where it can reach them, and where it cannot they keep keys that open nothing. Refused (409) when EntKube has no way into the Kubernetes cluster, before anything changes.\n\nRequires the `databases:manage` scope.",
+        "operationId": "DeleteElasticsearchCluster",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List an Elasticsearch cluster's users, with the indices and Kibana access each has and the Secret its password is in.",
+        "description": "Requires the `databases:read` scope.",
+        "operationId": "ListElasticsearchUsers",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchUserListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Make a user on an Elasticsearch cluster, confined to one index pattern, for an app or a person to sign in as.",
+        "description": "`access` is Viewer (read), Writer (write and create indices) or Manager (everything on its indices), on the indices `indexPattern` names, such as shop-*. `kibanaAccess` is None (the default), Read or All, in `kibanaSpaceId` when given. A password is generated into the Secret es-user-{username} in the cluster's namespace and is never answered; bind the user to a deployment to deliver it. Elasticsearch's own users, EntKube's exporter's, and a name another user has are refused (409). When the cluster did not take the user, it is kept with `lastError` and the reason comes back (422); `ApplyElasticsearchUser` tries again.\n\nRequires the `databases:write` scope.",
+        "operationId": "CreateElasticsearchUser",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElasticsearchUserInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchUserResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/access": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Change what a user may do: its index pattern, its access and its Kibana access. Its password stays as it is.",
+        "description": "All of it, as the form sends it: a `kibanaAccess` left out is None. Apps connecting as the user are affected at once. When Elasticsearch does not take the change, the user keeps its old access and the reason comes back (422).\n\nRequires the `databases:write` scope.",
+        "operationId": "SetElasticsearchUserAccess",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElasticsearchUserAccessInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchUserResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}/apply": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Put a user and its role on Elasticsearch again, as EntKube records them: after a failed apply, or a cluster that was rebuilt.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "ApplyElasticsearchUser",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/elasticsearch-clusters/{elasticsearchClusterId}/users/{userId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Take a user and its role off Elasticsearch, with the Secret its password is in.",
+        "description": "Refused (409) while apps are bound as it: they would keep a password that quietly stops working. When Elasticsearch cannot take it off, the user is kept and the reason comes back (422).\n\nRequires the `databases:write` scope.",
+        "operationId": "DeleteElasticsearchUser",
+        "parameters": [
+          {
+            "name": "elasticsearchClusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/elasticsearch-bindings": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the Elasticsearch clusters a deployment is bound to, with the user it connects as and the Secret its credentials are in.",
+        "description": "Requires the `databases:read` scope.",
+        "operationId": "ListElasticsearchBindings",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchBindingListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Bind an Elasticsearch cluster to a deployment as one of its users: the endpoint, the user's credentials and the cluster's CA are written into a Secret in its namespace.",
+        "description": "Writes ELASTICSEARCH_URL, ELASTICSEARCH_USERNAME, ELASTICSEARCH_PASSWORD and ELASTICSEARCH_CA_CRT into `secretName` (elasticsearch when not given), which may be the app's own Secret: other keys in it are left alone. `userId` is a user on that cluster. Two Elasticsearch bindings of one deployment may not share a Secret (409). When the first sync fails the binding is kept, and the failure comes back (422); `SyncElasticsearchBinding` tries again.\n\nRequires the `databases:write` scope.",
+        "operationId": "AddElasticsearchBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ElasticsearchBindingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ElasticsearchBindingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Unbind an Elasticsearch cluster from a deployment: its ELASTICSEARCH_* keys are taken out of its Secret.",
+        "description": "The keys come out first; when they cannot, the binding is kept and the reason comes back (422), so an app is never shown unbound while it still holds a password that opens the cluster. The user stays on the cluster; `DeleteElasticsearchUser` takes it off.\n\nRequires the `databases:write` scope.",
+        "operationId": "RemoveElasticsearchBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}/sync": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Deliver a binding's credentials into the deployment's Secret again.",
+        "description": "Requires the `databases:write` scope.",
+        "operationId": "SyncElasticsearchBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/apps/{appId}/environments/{environmentId}/autoscalers": {
       "get": {
         "tags": [
@@ -17191,6 +18178,764 @@
             "items": {
               "$ref": "#/components/schemas/DrGapResponse"
             }
+          }
+        }
+      },
+      "ElasticsearchBindingInput": {
+        "required": [
+          "elasticsearchClusterId",
+          "userId",
+          "secretName"
+        ],
+        "type": "object",
+        "properties": {
+          "elasticsearchClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "secretName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchBindingListResponse": {
+        "required": [
+          "bindings"
+        ],
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ElasticsearchBindingResponse"
+            }
+          }
+        }
+      },
+      "ElasticsearchBindingResponse": {
+        "required": [
+          "id",
+          "elasticsearchClusterId",
+          "elasticsearchClusterName",
+          "deploymentId",
+          "deploymentName",
+          "userId",
+          "username",
+          "secretName",
+          "syncEnabled",
+          "lastSyncedAt",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "elasticsearchClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "elasticsearchClusterName": {
+            "type": "string"
+          },
+          "deploymentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deploymentName": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "secretName": {
+            "type": "string"
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ElasticsearchClusterDetailResponse": {
+        "required": [
+          "cluster",
+          "endpoint",
+          "kibanaEndpoint",
+          "users",
+          "bindings",
+          "live",
+          "liveError"
+        ],
+        "type": "object",
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/ElasticsearchClusterResponse"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "kibanaEndpoint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ElasticsearchUserResponse"
+            }
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ElasticsearchBindingResponse"
+            }
+          },
+          "live": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchLiveStateResponse"
+              }
+            ]
+          },
+          "liveError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchClusterInput": {
+        "required": [
+          "kubernetesClusterId",
+          "name",
+          "namespace",
+          "version",
+          "storageClass",
+          "allowMmap",
+          "zoneAware",
+          "master",
+          "hot",
+          "warm",
+          "cold",
+          "ingest",
+          "kibana",
+          "acknowledgeCapacity"
+        ],
+        "type": "object",
+        "properties": {
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "version": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "allowMmap": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "zoneAware": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "master": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchTierInput"
+              }
+            ]
+          },
+          "hot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchTierInput"
+              }
+            ]
+          },
+          "warm": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchTierInput"
+              }
+            ]
+          },
+          "cold": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchTierInput"
+              }
+            ]
+          },
+          "ingest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchTierInput"
+              }
+            ]
+          },
+          "kibana": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ElasticsearchKibanaInput"
+              }
+            ]
+          },
+          "acknowledgeCapacity": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "ElasticsearchClusterListResponse": {
+        "required": [
+          "clusters"
+        ],
+        "type": "object",
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ElasticsearchClusterResponse"
+            }
+          }
+        }
+      },
+      "ElasticsearchClusterResponse": {
+        "required": [
+          "id",
+          "name",
+          "namespace",
+          "kubernetesClusterId",
+          "kubernetesClusterName",
+          "environmentId",
+          "environmentName",
+          "version",
+          "master",
+          "hot",
+          "warm",
+          "cold",
+          "ingest",
+          "storageClass",
+          "kibana",
+          "status",
+          "health",
+          "lastError",
+          "userCount",
+          "bindingCount",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "kubernetesClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kubernetesClusterName": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environmentName": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "master": {
+            "$ref": "#/components/schemas/ElasticsearchTierResponse"
+          },
+          "hot": {
+            "$ref": "#/components/schemas/ElasticsearchTierResponse"
+          },
+          "warm": {
+            "$ref": "#/components/schemas/ElasticsearchTierResponse"
+          },
+          "cold": {
+            "$ref": "#/components/schemas/ElasticsearchTierResponse"
+          },
+          "ingest": {
+            "$ref": "#/components/schemas/ElasticsearchTierResponse"
+          },
+          "storageClass": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kibana": {
+            "$ref": "#/components/schemas/ElasticsearchKibanaResponse"
+          },
+          "status": {
+            "type": "string"
+          },
+          "health": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "userCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "bindingCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ElasticsearchKibanaInput": {
+        "required": [
+          "enabled",
+          "count",
+          "cpu",
+          "memory"
+        ],
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "count": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "cpu": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "memory": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchKibanaResponse": {
+        "required": [
+          "enabled",
+          "count",
+          "cpu",
+          "memory"
+        ],
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "count": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "cpu": {
+            "type": "string"
+          },
+          "memory": {
+            "type": "string"
+          }
+        }
+      },
+      "ElasticsearchLiveStateResponse": {
+        "required": [
+          "ready",
+          "health",
+          "phase",
+          "availableNodes",
+          "podsReady",
+          "podsTotal",
+          "kibanaHealth"
+        ],
+        "type": "object",
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "health": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "phase": {
+            "type": "string"
+          },
+          "availableNodes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "podsReady": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "podsTotal": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "kibanaHealth": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchTierInput": {
+        "required": [
+          "count",
+          "cpu",
+          "memory",
+          "storage"
+        ],
+        "type": "object",
+        "properties": {
+          "count": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "cpu": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "memory": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "storage": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchTierResponse": {
+        "required": [
+          "count",
+          "cpu",
+          "memory",
+          "storage"
+        ],
+        "type": "object",
+        "properties": {
+          "count": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "cpu": {
+            "type": "string"
+          },
+          "memory": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          }
+        }
+      },
+      "ElasticsearchUserAccessInput": {
+        "required": [
+          "indexPattern",
+          "access",
+          "kibanaAccess",
+          "kibanaSpaceId"
+        ],
+        "type": "object",
+        "properties": {
+          "indexPattern": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "access": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kibanaAccess": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kibanaSpaceId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchUserInput": {
+        "required": [
+          "username",
+          "indexPattern",
+          "access",
+          "kibanaAccess",
+          "kibanaSpaceId"
+        ],
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "indexPattern": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "access": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kibanaAccess": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kibanaSpaceId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ElasticsearchUserListResponse": {
+        "required": [
+          "users"
+        ],
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ElasticsearchUserResponse"
+            }
+          }
+        }
+      },
+      "ElasticsearchUserResponse": {
+        "required": [
+          "id",
+          "elasticsearchClusterId",
+          "username",
+          "indexPattern",
+          "access",
+          "kibanaAccess",
+          "kibanaSpaceId",
+          "credentialsSecretName",
+          "passwordSetAt",
+          "lastAppliedAt",
+          "lastError",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "elasticsearchClusterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "indexPattern": {
+            "type": "string"
+          },
+          "access": {
+            "type": "string"
+          },
+          "kibanaAccess": {
+            "type": "string"
+          },
+          "kibanaSpaceId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "credentialsSecretName": {
+            "type": "string"
+          },
+          "passwordSetAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "lastAppliedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "lastError": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
