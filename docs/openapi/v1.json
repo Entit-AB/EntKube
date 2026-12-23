@@ -6786,6 +6786,1318 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/storage-links": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's storage links, optionally in one environment.",
+        "description": "Each is a bucket (Cleura S3, CubeFS, AWS S3, Azure Storage, or MinIO from before it was retired) with its endpoint, bucket, region, environment and how many apps and components are bound to it. Never a key. `GetStorageLink` adds the apps bound to it.\n\nRequires the `storage:read` scope.",
+        "operationId": "ListStorageLinks",
+        "parameters": [
+          {
+            "name": "environmentId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageLinkListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Register an AWS S3 or Azure Storage bucket as a storage link, with the keys EntKube is to use for it.",
+        "description": "`provider` is AwsS3 or AzureStorage; a Cleura bucket is made with `CreateCleuraBucket`, a CubeFS one with `CreateCubeFsBucket`, and MinIO is retired. `name` is required; `endpoint`, `bucketName` and `region` are as that cloud names them. `accessKey` and `secretKey` go together, into the vault, and are never answered. Nothing in the cloud is made or checked: a wrong key shows when an app uses it.\n\nRequires the `storage:manage` scope.",
+        "operationId": "CreateStorageLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageLinkResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/storage-links/{storageLinkId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one storage link with the apps bound to it: each deployment, its namespace, the Secret the keys are written into, and when they last were.",
+        "description": "Never a key. Components bound to the link, such as a backup target, are counted in `componentBindingCount`, not listed.\n\nRequires the `storage:read` scope.",
+        "operationId": "GetStorageLink",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageLinkDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a storage link and its keys in the vault. The bucket itself stays.",
+        "description": "EntKube forgets the bucket and the keys it held for it; the bucket and its objects are left where they are (`DeleteCleuraBucket` deletes a Cleura bucket too). Refused (409) while anything still uses the link, and the refusal names each one: apps or components bound to it, Postgres, MongoDB and RabbitMQ clusters and Keycloak realms that back up to it, Harbor, Elasticsearch, bare-metal, mail, telemetry or support attachments that write to it, and backups, dumps, snapshots or ticket attachments kept in it.\n\nRequires the `storage:manage` scope.",
+        "operationId": "DeleteStorageLink",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/storage-links/{storageLinkId}/buckets": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the buckets a link's object store has, asked now.",
+        "description": "A Cleura link asks its OpenStack project, which sees every bucket in the project; a CubeFS or MinIO link asks its gateway with the link's own keys. Refused (409) for an AWS or Azure link: EntKube does not manage their buckets. When the store cannot be reached or refuses the keys, the reason comes back (422).\n\nRequires the `storage:read` scope.",
+        "operationId": "ListStorageBuckets",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBucketListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/storage-links/{storageLinkId}/cors": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Read a bucket's CORS rules: which web origins may call it from a browser, with which methods and headers.",
+        "description": "As the object store reports them now; no rules when it has none. Refused (409) for an AWS or Azure link, and for a link with no bucket or endpoint. When the store cannot be reached, the reason comes back (422).\n\nRequires the `storage:read` scope.",
+        "operationId": "GetStorageCors",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageCorsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Replace a bucket's CORS rules, which browsers obey at once; an empty list removes them all.",
+        "description": "`rules` is all of them: what was there before is replaced. Each rule needs `allowedOrigins`, each * or scheme://host[:port] (a leading *. allowed), no path. What a rule leaves out is the page's default: `allowedMethods` GET, PUT, POST and DELETE (HEAD is the only other S3 takes), `allowedHeaders` *, and `maxAgeSeconds` 3600 (at most 86400). Refused (409) for an AWS or Azure link, whose CORS is set in that cloud. When the store refuses the rules, the reason comes back (422) and the old rules stay.\n\nRequires the `storage:write` scope.",
+        "operationId": "SetStorageCors",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageCorsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/storage-links/{storageLinkId}/policy": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Read a bucket's policy, the JSON document as the object store holds it.",
+        "description": "`policy` is the document as a string, null when the bucket has none. Refused (409) for an AWS or Azure link, and for a link with no bucket or endpoint. When the store cannot be reached, the reason comes back (422).\n\nRequires the `storage:read` scope.",
+        "operationId": "GetStoragePolicy",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoragePolicyResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Replace a bucket's policy; null removes it. A policy can make a bucket readable by anyone.",
+        "description": "`policy` is the whole document as a string, a JSON object of at most 20 KB, such as {\"Version\":\"2012-10-17\",\"Statement\":[...]}; it takes effect at once. Refused (409) for an AWS or Azure link. When the store refuses the document, the reason comes back (422) and the old policy stays.\n\nRequires the `storage:write` scope.",
+        "operationId": "SetStoragePolicy",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoragePolicyInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/storage-bindings": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the storage links a deployment is bound to, with the Secret each one's keys are written into.",
+        "description": "Requires the `storage:read` scope.",
+        "operationId": "ListStorageBindings",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBindingListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Bind a storage link to a deployment, so the link's endpoint, bucket, region and keys are written into a Secret in its namespace.",
+        "description": "The keys go in as STORAGE_ENDPOINT, STORAGE_BUCKET, STORAGE_REGION, STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in `secretName` (storage when not given), a Kubernetes Secret name; they reach the cluster on `SyncStorageBinding`, and the answer's `lastSyncedAt` is null until then. The link may be in any of the tenant's environments. Refused (409) when the link is already bound to the deployment, and when another of its storage bindings writes that Secret: their keys would overwrite each other.\n\nRequires the `storage:write` scope.",
+        "operationId": "AddStorageBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageBindingInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageBindingResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/storage-links/{storageLinkId}/rotate-credentials": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Give a Cleura link new keys, made through its OpenStack connection, and deliver them to every app bound to it.",
+        "description": "The new keys are checked against the bucket, stored in the vault together, then written into the Secret of every deployment bound to the link with sync on. The old keys are not revoked: they keep working. When some deployments could not be reached the answer is 422 naming them: the keys did change, those apps still hold the old ones, and `SyncStorageBinding` delivers the new ones; rotating again is not needed. The keys are never answered. Refused (409) for any other provider, whose keys belong to that cloud's account, and for a link with no OpenStack connection. When OpenStack or the vault refuses, the reason comes back (422) and the old keys stay everywhere.\n\nRequires the `storage:write` scope.",
+        "operationId": "RotateStorageCredentials",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Unbind a storage link from a deployment.",
+        "description": "The link's STORAGE_* keys are taken out of the deployment's Secret first, and the binding is removed only once they are out; keys another binding of the same link still hands that Secret stay, and another link's binding there writes its own keys back. When EntKube cannot reach the cluster or the Secret will not take the change, the binding is kept and the reason comes back (422). The link and its bucket stay.\n\nRequires the `storage:write` scope.",
+        "operationId": "RemoveStorageBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}/sync": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Write a binding's STORAGE_* keys into the deployment's Secret now, as the vault holds them.",
+        "description": "Other keys in the Secret are left alone; the namespace is made when it is missing. After `RotateStorageCredentials` this is how a bound app gets the new keys. When the vault has no keys for the link, or EntKube has no way into the Kubernetes cluster, the reason comes back (422).\n\nRequires the `storage:write` scope.",
+        "operationId": "SyncStorageBinding",
+        "parameters": [
+          {
+            "name": "deploymentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "bindingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/storage-links/cleura-buckets": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Make a Cleura S3 bucket through one of the tenant's OpenStack connections, with keys of its own, and record it as a storage link.",
+        "description": "OpenStack makes the keys and the bucket first; the link is recorded only when both exist, with the keys in the vault, never answered. `bucketName` follows S3's rules: 3 to 63 lower-case letters, digits, '.' and '-', starting and ending with a letter or digit, not shaped like an IP address. `name` is the bucket's name when not given. Refused (409) when the tenant already has a link to that bucket through that connection. When OpenStack refuses (the name is taken in the region, say), the reason comes back (422) and nothing is recorded.\n\nRequires the `storage:manage` scope.",
+        "operationId": "CreateCleuraBucket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleuraBucketInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageLinkResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/storage-links/cubefs-buckets": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Make a bucket on one of the tenant's CubeFS installations, as a CubeFS user whose keys are given, and record it as a storage link.",
+        "description": "`componentId` is an installed CubeFS. `endpoint` is its object gateway's Service in the cluster, in the CubeFS's namespace, such as http://objectnode.cubefs-system.svc.cluster.local:17410; it is reached through the Kubernetes API server. `accessKey` and `secretKey` are the CubeFS user's, required, kept in the vault and never answered. Refused (409) when the tenant already links that bucket on that CubeFS, and when EntKube has no way into the cluster. The bucket is made first, and only then are the link and its keys recorded: when the gateway refuses, the reason comes back (422) and nothing is recorded. A bucket that already exists is linked.\n\nRequires the `storage:manage` scope.",
+        "operationId": "CreateCubeFsBucket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CubeFsBucketInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageLinkResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/storage-links/{storageLinkId}/bucket": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a Cleura S3 bucket with every object in it, then the link and its keys.",
+        "description": "THIS DESTROYS EVERY OBJECT IN THE BUCKET, and cannot be undone. Refused (409) for any provider but Cleura S3, and while anything still uses the link, as for `DeleteStorageLink`, before any object is touched. When the bucket cannot be emptied or deleted, the reason comes back (422).\n\nRequires the `storage:manage` scope.",
+        "operationId": "DeleteCleuraBucket",
+        "parameters": [
+          {
+            "name": "storageLinkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
     "/api/v1/apps/{appId}/environments/{environmentId}/autoscalers": {
       "get": {
         "tags": [
@@ -16268,6 +17580,44 @@
           }
         }
       },
+      "CleuraBucketInput": {
+        "required": [
+          "environmentId",
+          "openStackConnectionId",
+          "bucketName",
+          "name",
+          "notes"
+        ],
+        "type": "object",
+        "properties": {
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "openStackConnectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "bucketName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "notes": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "ClusterRateResponse": {
         "required": [
           "clusterId",
@@ -17734,6 +19084,65 @@
             "items": {
               "$ref": "#/components/schemas/CostNamespaceResponse"
             }
+          }
+        }
+      },
+      "CubeFsBucketInput": {
+        "required": [
+          "environmentId",
+          "componentId",
+          "bucketName",
+          "endpoint",
+          "accessKey",
+          "secretKey",
+          "name",
+          "notes"
+        ],
+        "type": "object",
+        "properties": {
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "componentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "bucketName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "endpoint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "accessKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "secretKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "notes": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -23174,6 +24583,479 @@
           },
           "isBreached": {
             "type": "boolean"
+          }
+        }
+      },
+      "StorageBindingInput": {
+        "required": [
+          "storageLinkId",
+          "secretName"
+        ],
+        "type": "object",
+        "properties": {
+          "storageLinkId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "secretName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "StorageBindingListResponse": {
+        "required": [
+          "bindings"
+        ],
+        "type": "object",
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageBindingResponse"
+            }
+          }
+        }
+      },
+      "StorageBindingResponse": {
+        "required": [
+          "id",
+          "storageLinkId",
+          "storageLinkName",
+          "provider",
+          "deploymentId",
+          "deploymentName",
+          "appId",
+          "appName",
+          "namespace",
+          "secretName",
+          "syncEnabled",
+          "lastSyncedAt",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storageLinkId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "storageLinkName": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "deploymentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deploymentName": {
+            "type": "string"
+          },
+          "appId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "appName": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "secretName": {
+            "type": "string"
+          },
+          "syncEnabled": {
+            "type": "boolean"
+          },
+          "lastSyncedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "StorageBucketListResponse": {
+        "required": [
+          "buckets"
+        ],
+        "type": "object",
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageBucketResponse"
+            }
+          }
+        }
+      },
+      "StorageBucketResponse": {
+        "required": [
+          "name",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "StorageCorsInput": {
+        "required": [
+          "rules"
+        ],
+        "type": "object",
+        "properties": {
+          "rules": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/StorageCorsRuleInput"
+            }
+          }
+        }
+      },
+      "StorageCorsResponse": {
+        "required": [
+          "rules"
+        ],
+        "type": "object",
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageCorsRuleResponse"
+            }
+          }
+        }
+      },
+      "StorageCorsRuleInput": {
+        "required": [
+          "allowedOrigins",
+          "allowedMethods",
+          "allowedHeaders",
+          "maxAgeSeconds"
+        ],
+        "type": "object",
+        "properties": {
+          "allowedOrigins": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowedMethods": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowedHeaders": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxAgeSeconds": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "StorageCorsRuleResponse": {
+        "required": [
+          "allowedOrigins",
+          "allowedMethods",
+          "allowedHeaders",
+          "maxAgeSeconds"
+        ],
+        "type": "object",
+        "properties": {
+          "allowedOrigins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowedMethods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowedHeaders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxAgeSeconds": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "StorageLinkDetailResponse": {
+        "required": [
+          "link",
+          "bindings",
+          "componentBindingCount"
+        ],
+        "type": "object",
+        "properties": {
+          "link": {
+            "$ref": "#/components/schemas/StorageLinkResponse"
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageBindingResponse"
+            }
+          },
+          "componentBindingCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "StorageLinkInput": {
+        "required": [
+          "environmentId",
+          "provider",
+          "name",
+          "endpoint",
+          "bucketName",
+          "region",
+          "accessKey",
+          "secretKey",
+          "notes"
+        ],
+        "type": "object",
+        "properties": {
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "endpoint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bucketName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "region": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "accessKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "secretKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "notes": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "StorageLinkListResponse": {
+        "required": [
+          "links"
+        ],
+        "type": "object",
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageLinkResponse"
+            }
+          }
+        }
+      },
+      "StorageLinkResponse": {
+        "required": [
+          "id",
+          "name",
+          "provider",
+          "environmentId",
+          "environmentName",
+          "endpoint",
+          "bucketName",
+          "region",
+          "componentId",
+          "openStackConnectionId",
+          "notes",
+          "bindingCount",
+          "createdAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environmentName": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bucketName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "region": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "componentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "openStackConnectionId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "notes": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bindingCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "StoragePolicyInput": {
+        "required": [
+          "policy"
+        ],
+        "type": "object",
+        "properties": {
+          "policy": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "StoragePolicyResponse": {
+        "required": [
+          "policy"
+        ],
+        "type": "object",
+        "properties": {
+          "policy": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

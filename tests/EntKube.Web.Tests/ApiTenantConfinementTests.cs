@@ -144,6 +144,20 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "otherwise), and a binding must be that deployment's own and this tenant's, on a cluster and as a "
         + "user of the tenant's; a new binding's user must be on a cluster of the tenant's.";
 
+    private const string StorageLinkReach =
+        "StorageOperationsApi answers not-found unless the link's TenantId is the token's, before "
+        + "StorageService is called — and every service call is keyed on the same tenant.";
+
+    private const string StorageCreateReach =
+        "The environment must be the token's tenant's, and so must the OpenStack connection or the CubeFS "
+        + "component named (each asked of StorageService with the tenant), or the answer is not found before "
+        + "anything is made; the link is stamped with the tenant.";
+
+    private const string StorageBindingReach =
+        "StorageOperationsApi asks Delivery for the deployment with the token's tenant and Fleet for its "
+        + "cluster with the same tenant (not found otherwise); a binding must be that deployment's own and "
+        + "its link the tenant's, and a new binding's link must be the tenant's.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -323,6 +337,24 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
             ["DELETE /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
             ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, ElasticsearchBindingReach),
+            ["GET /api/v1/storage-links"] =
+                (TenantReach.ConfinedToTheTokenTenant, "StorageOperationsApi.ListLinksAsync: Where(l => l.TenantId == tenantId)."),
+            ["GET /api/v1/storage-links/{storageLinkId}"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["GET /api/v1/storage-links/{storageLinkId}/buckets"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["GET /api/v1/storage-links/{storageLinkId}/cors"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["GET /api/v1/storage-links/{storageLinkId}/policy"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["PUT /api/v1/storage-links/{storageLinkId}/cors"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["PUT /api/v1/storage-links/{storageLinkId}/policy"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["POST /api/v1/storage-links/{storageLinkId}/rotate-credentials"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["DELETE /api/v1/storage-links/{storageLinkId}"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["DELETE /api/v1/storage-links/{storageLinkId}/bucket"] = (TenantReach.ConfinedToTheTokenTenant, StorageLinkReach),
+            ["POST /api/v1/storage-links"] = (TenantReach.ConfinedToTheTokenTenant, StorageCreateReach),
+            ["POST /api/v1/storage-links/cleura-buckets"] = (TenantReach.ConfinedToTheTokenTenant, StorageCreateReach),
+            ["POST /api/v1/storage-links/cubefs-buckets"] = (TenantReach.ConfinedToTheTokenTenant, StorageCreateReach),
+            ["GET /api/v1/deployments/{deploymentId}/storage-bindings"] = (TenantReach.ConfinedToTheTokenTenant, StorageBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/storage-bindings"] = (TenantReach.ConfinedToTheTokenTenant, StorageBindingReach),
+            ["DELETE /api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}"] = (TenantReach.ConfinedToTheTokenTenant, StorageBindingReach),
+            ["POST /api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}/sync"] = (TenantReach.ConfinedToTheTokenTenant, StorageBindingReach),
 
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
             ["GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan"] = (TenantReach.ConfinedToTheTokenTenant, AutoscalerReach),
@@ -617,8 +649,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>165 → 173 with the eight RabbitMQ broker routes, one read each.</para>
     ///
     /// <para>173 → 186 with the thirteen Elasticsearch cluster, user and binding routes, one read each.</para>
+    ///
+    /// <para>186 → 203 with the seventeen storage link, bucket and binding routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 186;
+    private const int ApiV1PrincipalReads = 203;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -689,7 +723,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(184, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(201, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

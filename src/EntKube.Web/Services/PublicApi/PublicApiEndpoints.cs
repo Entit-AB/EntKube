@@ -1501,6 +1501,268 @@ public static class PublicApiEndpoints
         }).WithSummary("Deliver a binding's credentials into the deployment's Secret again.")
             .RequireApiScope("SyncElasticsearchBinding", ApiScopes.DatabasesWrite, StatusCodes.Status422UnprocessableEntity);
 
+        // ── Storage links and app storage bindings ──
+        //
+        // The Storage tab's links (a bucket somewhere, and the keys EntKube reaches it with) and an
+        // app's bindings to them, at the tab's levels: reading is storage:read (View); a bucket's CORS
+        // and policy, rotating a Cleura link's keys, and binding, unbinding and syncing an app are
+        // storage:write (Edit); creating and deleting links is storage:manage (Manage). No answer
+        // carries a key: a link's access key and secret key stay in the vault, and reach an app only
+        // as the Secret a binding names.
+        //
+        // A binding is reached only through its own deployment, and only when its link is the
+        // tenant's too. Every outcome is answered the same way (StorageAnswer): not the tenant's is
+        // 404, a request the page would not send is 400, a clash with what is there is 409, and what
+        // the object store, OpenStack, Kubernetes or the service refused after every check here passed
+        // is 422 with its reason. Every route that may change a cluster or a bucket's keys declares
+        // itself unattended: there is no circuit, and the token is who is answerable.
+
+        api.MapGet("/storage-links",
+            async Task<Ok<StorageLinkListResponse>> (
+            Guid? environmentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.StorageLinkView> links = await storage.ListLinksAsync(tenantId, environmentId, ct);
+
+            return TypedResults.Ok(new StorageLinkListResponse([.. links.Select(StorageLinkResponse.From)]));
+        }).WithSummary("List the tenant's storage links, optionally in one environment.")
+            .WithDescription("Each is a bucket (Cleura S3, CubeFS, AWS S3, Azure Storage, or MinIO from before it was retired) with its endpoint, bucket, region, environment and how many apps and components are bound to it. Never a key. `GetStorageLink` adds the apps bound to it.")
+            .RequireApiScope("ListStorageLinks", ApiScopes.StorageRead);
+
+        api.MapGet("/storage-links/{storageLinkId:guid}",
+            async Task<Results<Ok<StorageLinkDetailResponse>, NotFound>> (
+            Guid storageLinkId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await storage.GetLinkAsync(tenantId, storageLinkId, ct) is { } detail
+                ? TypedResults.Ok(StorageLinkDetailResponse.From(detail))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one storage link with the apps bound to it: each deployment, its namespace, the Secret the keys are written into, and when they last were.")
+            .WithDescription("Never a key. Components bound to the link, such as a backup target, are counted in `componentBindingCount`, not listed.")
+            .RequireApiScope("GetStorageLink", ApiScopes.StorageRead);
+
+        api.MapGet("/storage-links/{storageLinkId:guid}/buckets",
+            async Task<Results<Ok<StorageBucketListResponse>, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return StorageAnswer(await storage.ListBucketsAsync(tenantId, storageLinkId, ct),
+                buckets => new StorageBucketListResponse([.. buckets.Select(b => new StorageBucketResponse(b.Name, b.CreatedAt))]));
+        }).WithSummary("List the buckets a link's object store has, asked now.")
+            .WithDescription("A Cleura link asks its OpenStack project, which sees every bucket in the project; a CubeFS or MinIO link asks its gateway with the link's own keys. Refused (409) for an AWS or Azure link: EntKube does not manage their buckets. When the store cannot be reached or refuses the keys, the reason comes back (422).")
+            .RequireApiScope("ListStorageBuckets", ApiScopes.StorageRead,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/storage-links/{storageLinkId:guid}/cors",
+            async Task<Results<Ok<StorageCorsResponse>, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return StorageAnswer(await storage.GetCorsAsync(tenantId, storageLinkId, ct), StorageCorsResponse.From);
+        }).WithSummary("Read a bucket's CORS rules: which web origins may call it from a browser, with which methods and headers.")
+            .WithDescription("As the object store reports them now; no rules when it has none. Refused (409) for an AWS or Azure link, and for a link with no bucket or endpoint. When the store cannot be reached, the reason comes back (422).")
+            .RequireApiScope("GetStorageCors", ApiScopes.StorageRead,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/storage-links/{storageLinkId:guid}/policy",
+            async Task<Results<Ok<StoragePolicyResponse>, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return StorageAnswer(await storage.GetPolicyAsync(tenantId, storageLinkId, ct), p => new StoragePolicyResponse(p.Policy));
+        }).WithSummary("Read a bucket's policy, the JSON document as the object store holds it.")
+            .WithDescription("`policy` is the document as a string, null when the bucket has none. Refused (409) for an AWS or Azure link, and for a link with no bucket or endpoint. When the store cannot be reached, the reason comes back (422).")
+            .RequireApiScope("GetStoragePolicy", ApiScopes.StorageRead,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/deployments/{deploymentId:guid}/storage-bindings",
+            async Task<Results<Ok<StorageBindingListResponse>, NotFound>> (
+            Guid deploymentId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await storage.ListBindingsAsync(tenantId, deploymentId, ct) is { } bindings
+                ? TypedResults.Ok(new StorageBindingListResponse([.. bindings.Select(StorageBindingResponse.From)]))
+                : TypedResults.NotFound();
+        }).WithSummary("List the storage links a deployment is bound to, with the Secret each one's keys are written into.")
+            .RequireApiScope("ListStorageBindings", ApiScopes.StorageRead);
+
+        api.MapPut("/storage-links/{storageLinkId:guid}/cors",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, StorageCorsInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.DataServices.StorageCorsRule>? rules = input.Rules?
+                .Select(r => new EntKube.Contracts.DataServices.StorageCorsRule(r.AllowedOrigins, r.AllowedMethods, r.AllowedHeaders, r.MaxAgeSeconds))
+                .ToList();
+
+            return StorageAnswer(await storage.SetCorsAsync(tenantId, storageLinkId, rules, ct));
+        }).WithSummary("Replace a bucket's CORS rules, which browsers obey at once; an empty list removes them all.")
+            .WithDescription("`rules` is all of them: what was there before is replaced. Each rule needs `allowedOrigins`, each * or scheme://host[:port] (a leading *. allowed), no path. What a rule leaves out is the page's default: `allowedMethods` GET, PUT, POST and DELETE (HEAD is the only other S3 takes), `allowedHeaders` *, and `maxAgeSeconds` 3600 (at most 86400). Refused (409) for an AWS or Azure link, whose CORS is set in that cloud. When the store refuses the rules, the reason comes back (422) and the old rules stay.")
+            .RequireApiScope("SetStorageCors", ApiScopes.StorageWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPut("/storage-links/{storageLinkId:guid}/policy",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, StoragePolicyInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return StorageAnswer(await storage.SetPolicyAsync(tenantId, storageLinkId, input.Policy, ct));
+        }).WithSummary("Replace a bucket's policy; null removes it. A policy can make a bucket readable by anyone.")
+            .WithDescription("`policy` is the whole document as a string, a JSON object of at most 20 KB, such as {\"Version\":\"2012-10-17\",\"Statement\":[...]}; it takes effect at once. Refused (409) for an AWS or Azure link. When the store refuses the document, the reason comes back (422) and the old policy stays.")
+            .RequireApiScope("SetStoragePolicy", ApiScopes.StorageWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/storage-links/{storageLinkId:guid}/rotate-credentials",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, HttpContext ctx, EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.RotateCredentialsAsync(principal.TenantId, storageLinkId, ct));
+        }).WithSummary("Give a Cleura link new keys, made through its OpenStack connection, and deliver them to every app bound to it.")
+            .WithDescription("The new keys are checked against the bucket, stored in the vault together, then written into the Secret of every deployment bound to the link with sync on. The old keys are not revoked: they keep working. When some deployments could not be reached the answer is 422 naming them: the keys did change, those apps still hold the old ones, and `SyncStorageBinding` delivers the new ones; rotating again is not needed. The keys are never answered. Refused (409) for any other provider, whose keys belong to that cloud's account, and for a link with no OpenStack connection. When OpenStack or the vault refuses, the reason comes back (422) and the old keys stay everywhere.")
+            .RequireApiScope("RotateStorageCredentials", ApiScopes.StorageWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/deployments/{deploymentId:guid}/storage-bindings",
+            async Task<Results<Ok<StorageBindingResponse>, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, StorageBindingInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.AddBindingAsync(principal.TenantId, deploymentId,
+                new EntKube.Contracts.DataServices.NewStorageBinding(input.StorageLinkId, input.SecretName), ct),
+                StorageBindingResponse.From);
+        }).WithSummary("Bind a storage link to a deployment, so the link's endpoint, bucket, region and keys are written into a Secret in its namespace.")
+            .WithDescription("The keys go in as STORAGE_ENDPOINT, STORAGE_BUCKET, STORAGE_REGION, STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in `secretName` (storage when not given), a Kubernetes Secret name; they reach the cluster on `SyncStorageBinding`, and the answer's `lastSyncedAt` is null until then. The link may be in any of the tenant's environments. Refused (409) when the link is already bound to the deployment, and when another of its storage bindings writes that Secret: their keys would overwrite each other.")
+            .RequireApiScope("AddStorageBinding", ApiScopes.StorageWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/deployments/{deploymentId:guid}/storage-bindings/{bindingId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Unbind a storage link from a deployment.")
+            .WithDescription("The link's STORAGE_* keys are taken out of the deployment's Secret first, and the binding is removed only once they are out; keys another binding of the same link still hands that Secret stay, and another link's binding there writes its own keys back. When EntKube cannot reach the cluster or the Secret will not take the change, the binding is kept and the reason comes back (422). The link and its bucket stay.")
+            .RequireApiScope("RemoveStorageBinding", ApiScopes.StorageWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/deployments/{deploymentId:guid}/storage-bindings/{bindingId:guid}/sync",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid deploymentId, Guid bindingId, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
+        }).WithSummary("Write a binding's STORAGE_* keys into the deployment's Secret now, as the vault holds them.")
+            .WithDescription("Other keys in the Secret are left alone; the namespace is made when it is missing. After `RotateStorageCredentials` this is how a bound app gets the new keys. When the vault has no keys for the link, or EntKube has no way into the Kubernetes cluster, the reason comes back (422).")
+            .RequireApiScope("SyncStorageBinding", ApiScopes.StorageWrite, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/storage-links",
+            async Task<Results<Ok<StorageLinkResponse>, NotFound, ProblemHttpResult>> (
+            StorageLinkInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return StorageAnswer(await storage.CreateLinkAsync(tenantId,
+                new EntKube.Contracts.DataServices.NewStorageLink(input.EnvironmentId, input.Provider, input.Name, input.Endpoint,
+                    input.BucketName, input.Region, input.AccessKey, input.SecretKey, input.Notes), ct),
+                StorageLinkResponse.From);
+        }).WithSummary("Register an AWS S3 or Azure Storage bucket as a storage link, with the keys EntKube is to use for it.")
+            .WithDescription("`provider` is AwsS3 or AzureStorage; a Cleura bucket is made with `CreateCleuraBucket`, a CubeFS one with `CreateCubeFsBucket`, and MinIO is retired. `name` is required; `endpoint`, `bucketName` and `region` are as that cloud names them. `accessKey` and `secretKey` go together, into the vault, and are never answered. Nothing in the cloud is made or checked: a wrong key shows when an app uses it.")
+            .RequireApiScope("CreateStorageLink", ApiScopes.StorageManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/storage-links/cleura-buckets",
+            async Task<Results<Ok<StorageLinkResponse>, NotFound, ProblemHttpResult>> (
+            CleuraBucketInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return StorageAnswer(await storage.CreateCleuraBucketAsync(tenantId,
+                new EntKube.Contracts.DataServices.NewCleuraBucket(input.EnvironmentId, input.OpenStackConnectionId,
+                    input.BucketName, input.Name, input.Notes), ct),
+                StorageLinkResponse.From);
+        }).WithSummary("Make a Cleura S3 bucket through one of the tenant's OpenStack connections, with keys of its own, and record it as a storage link.")
+            .WithDescription("OpenStack makes the keys and the bucket first; the link is recorded only when both exist, with the keys in the vault, never answered. `bucketName` follows S3's rules: 3 to 63 lower-case letters, digits, '.' and '-', starting and ending with a letter or digit, not shaped like an IP address. `name` is the bucket's name when not given. Refused (409) when the tenant already has a link to that bucket through that connection. When OpenStack refuses (the name is taken in the region, say), the reason comes back (422) and nothing is recorded.")
+            .RequireApiScope("CreateCleuraBucket", ApiScopes.StorageManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/storage-links/cubefs-buckets",
+            async Task<Results<Ok<StorageLinkResponse>, NotFound, ProblemHttpResult>> (
+            CubeFsBucketInput input, HttpContext ctx,
+            EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.CreateCubeFsBucketAsync(principal.TenantId,
+                new EntKube.Contracts.DataServices.NewCubeFsBucket(input.EnvironmentId, input.ComponentId, input.BucketName,
+                    input.Endpoint, input.AccessKey, input.SecretKey, input.Name, input.Notes), ct),
+                StorageLinkResponse.From);
+        }).WithSummary("Make a bucket on one of the tenant's CubeFS installations, as a CubeFS user whose keys are given, and record it as a storage link.")
+            .WithDescription("`componentId` is an installed CubeFS. `endpoint` is its object gateway's Service in the cluster, in the CubeFS's namespace, such as http://objectnode.cubefs-system.svc.cluster.local:17410; it is reached through the Kubernetes API server. `accessKey` and `secretKey` are the CubeFS user's, required, kept in the vault and never answered. Refused (409) when the tenant already links that bucket on that CubeFS, and when EntKube has no way into the cluster. The bucket is made first, and only then are the link and its keys recorded: when the gateway refuses, the reason comes back (422) and nothing is recorded. A bucket that already exists is linked.")
+            .RequireApiScope("CreateCubeFsBucket", ApiScopes.StorageManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/storage-links/{storageLinkId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, HttpContext ctx, EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.DeleteLinkAsync(principal.TenantId, storageLinkId, ct));
+        }).WithSummary("Delete a storage link and its keys in the vault. The bucket itself stays.")
+            .WithDescription("EntKube forgets the bucket and the keys it held for it; the bucket and its objects are left where they are (`DeleteCleuraBucket` deletes a Cleura bucket too). Refused (409) while anything still uses the link, and the refusal names each one: apps or components bound to it, Postgres, MongoDB and RabbitMQ clusters and Keycloak realms that back up to it, Harbor, Elasticsearch, bare-metal, mail, telemetry or support attachments that write to it, and backups, dumps, snapshots or ticket attachments kept in it.")
+            .RequireApiScope("DeleteStorageLink", ApiScopes.StorageManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/storage-links/{storageLinkId:guid}/bucket",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid storageLinkId, HttpContext ctx, EntKube.Contracts.DataServices.IStorageOperations storage,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return StorageAnswer(await storage.DeleteCleuraBucketAsync(principal.TenantId, storageLinkId, ct));
+        }).WithSummary("Delete a Cleura S3 bucket with every object in it, then the link and its keys.")
+            .WithDescription("THIS DESTROYS EVERY OBJECT IN THE BUCKET, and cannot be undone. Refused (409) for any provider but Cleura S3, and while anything still uses the link, as for `DeleteStorageLink`, before any object is touched. When the bucket cannot be emptied or deleted, the reason comes back (422).")
+            .RequireApiScope("DeleteCleuraBucket", ApiScopes.StorageManage,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
         // ── Autoscalers ──
         //
         // An app's autoscalers in one environment, as the Autoscaling tab manages them: a KEDA
@@ -4066,6 +4328,63 @@ public static class PublicApiEndpoints
         {
             EntKube.Contracts.DataServices.ElasticsearchOutcome.Refused => StatusCodes.Status409Conflict,
             EntKube.Contracts.DataServices.ElasticsearchOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
+
+    /// <summary>An AWS S3 or Azure Storage bucket to register, with the keys EntKube is to use for it.</summary>
+    public sealed record StorageLinkInput(
+        Guid EnvironmentId, string? Provider, string? Name, string? Endpoint, string? BucketName, string? Region,
+        string? AccessKey, string? SecretKey, string? Notes);
+
+    /// <summary>A Cleura bucket to make through one of the tenant's OpenStack connections; the link is named after the bucket when not given a name.</summary>
+    public sealed record CleuraBucketInput(Guid EnvironmentId, Guid OpenStackConnectionId, string? BucketName, string? Name, string? Notes);
+
+    /// <summary>A bucket to make on a CubeFS gateway, as the CubeFS user whose keys are given.</summary>
+    public sealed record CubeFsBucketInput(
+        Guid EnvironmentId, Guid ComponentId, string? BucketName, string? Endpoint, string? AccessKey, string? SecretKey,
+        string? Name, string? Notes);
+
+    /// <summary>A bucket's CORS rules, all of them; an empty list removes them.</summary>
+    public sealed record StorageCorsInput(IReadOnlyList<StorageCorsRuleInput>? Rules);
+
+    /// <summary>One CORS rule; what is left out takes the page's default.</summary>
+    public sealed record StorageCorsRuleInput(
+        IReadOnlyList<string>? AllowedOrigins, IReadOnlyList<string>? AllowedMethods, IReadOnlyList<string>? AllowedHeaders, int? MaxAgeSeconds);
+
+    /// <summary>A bucket's policy as a JSON document in a string; null removes it.</summary>
+    public sealed record StoragePolicyInput(string? Policy);
+
+    /// <summary>The link to bind, and the Secret its keys go into (storage when not given).</summary>
+    public sealed record StorageBindingInput(Guid StorageLinkId, string? SecretName);
+
+    /// <summary>
+    /// A request about a storage link or binding as an answer: not the tenant's is 404, a request the
+    /// page would not send is 400, a clash with what is there is 409, and what the object store,
+    /// OpenStack, Kubernetes or the service refused after every check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> StorageAnswer(
+        EntKube.Contracts.DataServices.StorageChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.DataServices.StorageOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.DataServices.StorageOutcome.NotFound => TypedResults.NotFound(),
+        _ => StorageRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="StorageAnswer(EntKube.Contracts.DataServices.StorageChange)"/>, with what was made, changed or read.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> StorageAnswer<T, TResponse>(
+        EntKube.Contracts.DataServices.StorageChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.DataServices.StorageOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.DataServices.StorageOutcome.NotFound => TypedResults.NotFound(),
+            _ => StorageRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult StorageRefusal(EntKube.Contracts.DataServices.StorageOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.DataServices.StorageOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.DataServices.StorageOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
             _ => StatusCodes.Status400BadRequest,
         });
 

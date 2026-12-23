@@ -386,6 +386,46 @@ no kubeconfig for the cluster it runs on. ILM policies, data views, ingest pipel
 spaces, remote clusters, monitoring, snapshots and restores, version upgrades, password resets and
 changing a cluster's topology are not in the API yet.
 
+Storage links take the Storage scopes: `storage:read` lists links, the apps bound to each, and a
+Cleura, CubeFS or MinIO link's buckets, CORS rules and policy as the object store reports them now;
+`storage:write` replaces a bucket's CORS rules and policy, rotates a Cleura link's keys, and binds,
+unbinds and syncs an app; `storage:manage` registers an AWS S3 or Azure Storage bucket, makes a
+Cleura or CubeFS bucket, and deletes a link or a Cleura bucket. **No operation returns a key**: a
+link's access key and secret key go into the vault, and reach an app only as the Secret a binding
+names.
+
+```bash
+entkube api ListStorageLinks --json
+entkube api CreateCleuraBucket \
+    --body '{"environmentId":"3c1...","openStackConnectionId":"7e2...","bucketName":"shop-media"}'
+entkube api SetStorageCors --storage-link-id 5d9... \
+    --body '{"rules":[{"allowedOrigins":["https://shop.example.com"]}]}'
+entkube api AddStorageBinding --deployment-id 61f... --body '{"storageLinkId":"5d9..."}'
+entkube api SyncStorageBinding --deployment-id 61f... --binding-id b20...
+```
+
+`CreateStorageLink` registers a bucket in AWS (`AwsS3`) or Azure (`AzureStorage`) with the keys to
+use for it, and checks nothing in that cloud. A Cleura bucket is made through one of the tenant's
+OpenStack connections with `CreateCleuraBucket`, keys and all, and recorded only once it exists. A
+CubeFS bucket is made with `CreateCubeFsBucket` on an installed CubeFS, through its object
+gateway's Service in the CubeFS's namespace, as the CubeFS user whose keys are sent; the link is
+recorded before the gateway is asked, and stays when the gateway refuses. MinIO is retired and is
+not registered here. Bucket names follow S3's rules.
+
+A CORS rule needs `allowedOrigins` (`*` or `scheme://host[:port]`); what it leaves out is the
+page's default: methods GET, PUT, POST and DELETE (HEAD is the only other), headers `*`, and an
+hour. The rules sent replace all of them, and an empty list removes them. A policy is the JSON
+document as a string, and `null` removes it. Only Cleura, CubeFS and MinIO buckets are managed
+here; an AWS or Azure link's are refused. `RotateStorageCredentials` makes new keys for a Cleura
+link and the old ones stop working; bound apps get the new ones on their next sync.
+
+A binding writes `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_REGION`, `STORAGE_ACCESS_KEY` and
+`STORAGE_SECRET_KEY` into the Secret named (`storage` when none is sent) when it is synced. One
+deployment may not bind a link twice, nor have two storage bindings write one Secret.
+`DeleteStorageLink` forgets a link and its keys but leaves the bucket; `DeleteCleuraBucket` deletes
+a Cleura bucket with every object in it. Both are refused while anything is bound to the link.
+Changing a link, registering MinIO, and the zero-touch CubeFS backup target are not in the API yet.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

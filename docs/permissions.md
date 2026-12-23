@@ -82,6 +82,10 @@ Beyond the page:
   reads a password),
   `messaging:read`/`messaging:write`/`messaging:manage` Messaging: View/Edit/Manage (RabbitMQ brokers; creating and
   deleting one are Manage, as on the tab; binding, unbinding and syncing an app are Edit; no scope reads a password),
+  `storage:read`/`storage:write`/`storage:manage` Storage: View/Edit/Manage (storage links; registering an AWS or
+  Azure bucket, making a Cleura or CubeFS bucket, and deleting a link or a Cleura bucket are Manage, as on the tab;
+  a bucket's CORS and policy, rotating a Cleura link's keys, and binding, unbinding and syncing an app are Edit;
+  no scope reads a key),
   `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.

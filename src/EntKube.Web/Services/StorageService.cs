@@ -537,8 +537,9 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         }
 
         // One refusal that lists everything, so the operator does not move one thing, try again
-        // and only then learn about the next. The Storage tab shows this message as it is.
-        throw new InvalidOperationException(
+        // and only then learn about the next. The Storage tab shows this message as it is; its own
+        // type lets the API answer it as a clash rather than as a failure worth trying again.
+        throw new StorageLinkInUseException(
             $"The storage link '{link.Name}' is still in use, so nothing was deleted. "
             + $"Used by: {string.Join("; ", uses)}. "
             + "Point these at another storage link, or remove them, and try again.");
@@ -2620,3 +2621,9 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
 /// not rotate again.
 /// </summary>
 public sealed class StorageKeysNotDeliveredException(string message) : InvalidOperationException(message);
+
+/// <summary>
+/// A storage link was not deleted because something still uses it; the message names every user.
+/// Nothing changed, and trying again changes nothing until those users are moved or removed.
+/// </summary>
+public sealed class StorageLinkInUseException(string message) : InvalidOperationException(message);

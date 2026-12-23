@@ -262,6 +262,28 @@ public static class ApiScopes
     /// </summary>
     public const string MessagingManage = "messaging:manage";
 
+    /// <summary>
+    /// The tenant's storage links — the S3 buckets and Azure containers EntKube knows of, on Cleura,
+    /// CubeFS, AWS, Azure or MinIO — which deployments each is bound to and the Secret each binding
+    /// writes, and, asked of the object store itself, a link's buckets, CORS rules and bucket
+    /// policy. Never an access key or a secret key: they stay in the vault.
+    /// </summary>
+    public const string StorageRead = "storage:read";
+
+    /// <summary>
+    /// The everyday work on storage, as the Storage tab's Edit: change a bucket's CORS rules and its
+    /// policy, rotate a Cleura link's keys, and bind a link to a deployment, unbind it and sync it
+    /// again, which writes the link's keys into the deployment's namespace.
+    /// </summary>
+    public const string StorageWrite = "storage:write";
+
+    /// <summary>
+    /// Create and delete storage links — what the tab keeps at Storage: Manage, because creating one
+    /// makes a bucket or hands EntKube a cloud account's keys, and deleting a Cleura bucket ends
+    /// every object in it.
+    /// </summary>
+    public const string StorageManage = "storage:manage";
+
     /// <summary>An app's autoscalers in an environment, and the ones actually live on its clusters.</summary>
     public const string AutoscalingRead = "autoscaling:read";
 
@@ -373,6 +395,12 @@ public static class ApiScopes
         MessagingWrite => [(EntKube.Web.Data.TenantFeature.Messaging, EntKube.Web.Data.AccessLevel.Edit)],
         MessagingManage => [(EntKube.Web.Data.TenantFeature.Messaging, EntKube.Web.Data.AccessLevel.Manage)],
 
+        // The Storage tab's levels. Binding a link to a deployment is asked on the app's page, at
+        // Storage: Edit there too.
+        StorageRead => [(EntKube.Web.Data.TenantFeature.Storage, EntKube.Web.Data.AccessLevel.View)],
+        StorageWrite => [(EntKube.Web.Data.TenantFeature.Storage, EntKube.Web.Data.AccessLevel.Edit)],
+        StorageManage => [(EntKube.Web.Data.TenantFeature.Storage, EntKube.Web.Data.AccessLevel.Manage)],
+
         AutoscalingWrite => [(EntKube.Web.Data.TenantFeature.Deployments, EntKube.Web.Data.AccessLevel.Edit)],
 
         SecretsRead => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.View)],
@@ -396,7 +424,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -681,6 +709,36 @@ public static class ApiScopes
         [MessagingManage] = new("Create and delete", [
             new("RabbitMQ brokers, deleting one EntKube made with every message in it, or forgetting one it adopted",
                 ["POST /rabbitmq-clusters", "DELETE /rabbitmq-clusters/{}"]),
+        ]),
+
+        [StorageRead] = new("Read", [
+            new("storage links, and the apps bound to each",
+                ["GET /storage-links", "GET /storage-links/{}"]),
+            new("a link's buckets, CORS rules and bucket policy, as the object store reports them",
+                ["GET /storage-links/{}/buckets", "GET /storage-links/{}/cors", "GET /storage-links/{}/policy"]),
+            new("which storage links a deployment is bound to, with the Secret of each",
+                ["GET /deployments/{}/storage-bindings"]),
+        ]),
+
+        // ⚠️ Binding and syncing write a link's keys into a deployment's namespace, and rotating
+        // breaks whatever still holds the old keys: spelled out, as secret delivery is under
+        // apps:write.
+        [StorageWrite] = new("Configure, rotate, bind, unbind and sync", [
+            new("a bucket's CORS rules and bucket policy", ["PUT /storage-links/{}/cors", "PUT /storage-links/{}/policy"]),
+            new("a Cleura link's keys, replaced by new ones while the old ones stop working",
+                ["POST /storage-links/{}/rotate-credentials"]),
+            new("a deployment's bindings to storage links, which put a link's keys in its namespace",
+                [
+                    "POST /deployments/{}/storage-bindings", "DELETE /deployments/{}/storage-bindings/{}",
+                    "POST /deployments/{}/storage-bindings/{}/sync",
+                ]),
+        ]),
+
+        [StorageManage] = new("Create and delete", [
+            new("storage links, registering an AWS or Azure account's keys, or making a Cleura or CubeFS bucket",
+                ["POST /storage-links", "POST /storage-links/cleura-buckets", "POST /storage-links/cubefs-buckets"]),
+            new("storage links, and a Cleura bucket with every object in it",
+                ["DELETE /storage-links/{}", "DELETE /storage-links/{}/bucket"]),
         ]),
 
         [AutoscalingRead] = new("Read", [

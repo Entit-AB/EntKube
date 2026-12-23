@@ -186,7 +186,7 @@ public class StorageLinkInUseTests : IDisposable
         // reach the bucket ends in a network error instead of this refusal. Getting exactly the
         // refusal is the proof the bucket was never tried. (With no egress hop the S3 client uses
         // its own HTTP stack, so there is no client of ours to record the call on.)
-        await act.Should().ThrowExactlyAsync<InvalidOperationException>()
+        await act.Should().ThrowExactlyAsync<StorageLinkInUseException>()
             .WithMessage("*Used by: the Postgres cluster 'orders' for backups*");
 
         await NothingWasDeletedAsync();
