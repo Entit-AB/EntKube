@@ -2707,17 +2707,11 @@ public class ElasticsearchService(
 
         ElasticsearchCluster cluster = user.ElasticsearchCluster;
         Clusters.IClusterClient client = await ClusterFor(tenantId, cluster.KubernetesClusterId, ct);
-        string configMap = UserConfigMapName(cluster, user);
-        string jobName = JobName(cluster, $"user-{user.Username}");
 
         // One action, one acknowledgment: the applies below are one decision.
         using IDisposable operation = gate.BeginOperation("apply an Elasticsearch user");
-        await client.ApplyManifestAsync(
-            BuildScriptConfigMap(cluster, configMap, BuildUserApplyScript(cluster, user)), ct);
-        await client.ApplyManifestAsync(
-            BuildElasticsearchJobManifest(cluster, jobName, configMap, user.CredentialsSecretName), ct);
 
-        (JobOutcome outcome, string log) = await WaitForJobAsync(cluster, jobName, client, ct);
+        (JobOutcome outcome, string log, _) = await RunUserApplyAsync(cluster, user, client, ct);
 
         user.LastError = outcome == JobOutcome.Succeeded ? null : Truncate(log, 2000);
         if (outcome == JobOutcome.Succeeded) user.LastAppliedAt = DateTime.UtcNow;
@@ -2739,19 +2733,104 @@ public class ElasticsearchService(
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
         ElasticsearchUser user = await db.ElasticsearchUsers
+            .Include(u => u.ElasticsearchCluster)
             .FirstOrDefaultAsync(u => u.Id == userId && u.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("User not found.");
 
         if (string.IsNullOrWhiteSpace(indexPattern))
             throw new InvalidOperationException("An index pattern is required.");
 
+        ElasticsearchCluster cluster = user.ElasticsearchCluster;
+        Clusters.IClusterClient client = await ClusterFor(tenantId, cluster.KubernetesClusterId, ct);
+
+        // What the user has now, in case Elasticsearch does not take the change.
+        (string IndexPattern, ElasticsearchAccess Access, ElasticsearchKibanaAccess KibanaAccess, string? KibanaSpaceId) before =
+            (user.IndexPattern, user.Access, user.KibanaAccess, user.KibanaSpaceId);
+
+        void KeepWhatItHad()
+        {
+            (user.IndexPattern, user.Access, user.KibanaAccess, user.KibanaSpaceId) = before;
+        }
+
+        // The change is given to Elasticsearch first and shown as made only once it has it. Stored
+        // first, a change that did not go through showed access the cluster did not grant — and when
+        // the change narrowed it, the page said an app could only read while Elasticsearch still let
+        // it write.
+
         user.IndexPattern = indexPattern.Trim();
         user.Access = access;
         user.KibanaAccess = kibanaAccess;
         user.KibanaSpaceId = string.IsNullOrWhiteSpace(kibanaSpaceId) ? null : kibanaSpaceId.Trim();
-        await db.SaveChangesAsync(ct);
 
-        await ApplyUserAsync(tenantId, userId, ct);
+        // One action, one acknowledgment: the applies below are one decision.
+        using IDisposable operation = gate.BeginOperation("change an Elasticsearch user's access");
+
+        JobOutcome outcome;
+        string log;
+        string jobName;
+
+        try
+        {
+            (outcome, log, jobName) = await RunUserApplyAsync(cluster, user, client, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Nothing reached Elasticsearch, so the user still has what it had.
+            KeepWhatItHad();
+            user.LastError = Truncate(ex.Message, 2000);
+            await db.SaveChangesAsync(ct);
+
+            throw new InvalidOperationException(
+                $"The change could not be applied, so '{user.Username}' still has its old access: {ex.Message}", ex);
+        }
+
+        if (outcome == JobOutcome.Failed)
+        {
+            // Elasticsearch refused it, so the role it holds is still the old one.
+            KeepWhatItHad();
+            user.LastError = Truncate(log, 2000);
+            await db.SaveChangesAsync(ct);
+
+            throw new InvalidOperationException(
+                $"Elasticsearch did not take the change, so '{user.Username}' still has its old access. Elasticsearch said:\n"
+                + Truncate(log, 1200));
+        }
+
+        if (outcome == JobOutcome.StillRunning)
+        {
+            // The Job is waiting for a starting cluster and will apply the new role when it runs, so
+            // the new access is what is coming. It is stored, with what is still pending.
+            user.LastError = $"The job '{jobName}' is still running, so the new access is not in force yet. "
+                + "It applies when the job finishes.";
+            await db.SaveChangesAsync(ct);
+
+            throw new InvalidOperationException(
+                $"The job '{jobName}' is still running — the cluster may still be starting. The new access applies when it finishes.");
+        }
+
+        user.LastError = null;
+        user.LastAppliedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Runs the Job that puts a user's role and the user itself on Elasticsearch, as the user stands
+    /// now, and waits for it.
+    /// </summary>
+    private async Task<(JobOutcome Outcome, string Log, string JobName)> RunUserApplyAsync(
+        ElasticsearchCluster cluster, ElasticsearchUser user, Clusters.IClusterClient client, CancellationToken ct)
+    {
+        string configMap = UserConfigMapName(cluster, user);
+        string jobName = JobName(cluster, $"user-{user.Username}");
+
+        await client.ApplyManifestAsync(
+            BuildScriptConfigMap(cluster, configMap, BuildUserApplyScript(cluster, user)), ct);
+        await client.ApplyManifestAsync(
+            BuildElasticsearchJobManifest(cluster, jobName, configMap, user.CredentialsSecretName), ct);
+
+        (JobOutcome outcome, string log) = await WaitForJobAsync(cluster, jobName, client, ct);
+
+        return (outcome, log, jobName);
     }
 
     /// <summary>
