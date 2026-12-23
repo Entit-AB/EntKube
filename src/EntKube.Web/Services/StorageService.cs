@@ -9,6 +9,13 @@ using Microsoft.EntityFrameworkCore;
 namespace EntKube.Web.Services;
 
 /// <summary>
+/// Asks a CubeFS object gateway to make the bucket a storage link names, using the given keys and
+/// reaching the gateway through the cluster of the link's component.
+/// </summary>
+public delegate Task CubeFsBucketMaker(
+    StorageLink link, string accessKey, string secretKey, CancellationToken ct);
+
+/// <summary>
 /// A MinIO bucket discovered from a cluster's MinIO tenant/instance.
 /// </summary>
 public class MinioBucketInfo
@@ -41,7 +48,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     // Optional, and last, so the existing positional constructions keep compiling. Safe to be
     // absent: BeginOperation only ever suppresses the second and later questions of one action,
     // never a refusal — so a null gate means more dialogs, never fewer.
-    EntKube.Web.Services.ClusterChanges.IClusterChangeGate? gate = null)
+    EntKube.Web.Services.ClusterChanges.IClusterChangeGate? gate = null,
+    // The one call that reaches a CubeFS gateway, so the decisions around it (what is recorded,
+    // and when) can be tested without a cluster. Left null, the real gateway call is used.
+    CubeFsBucketMaker? makeCubeFsBucket = null)
 {
     // CubeFS service coordinates for in-cluster access, overridable per deployment via config
     // (the CubeFS Helm chart's service names/ports can differ). Defaults match the chart's
@@ -583,6 +593,12 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         string? notes,
         CancellationToken ct = default)
     {
+        // Before anything is written, make sure the component is this tenant's CubeFS and that
+        // EntKube holds a way into its cluster. The link's component later decides whose cluster
+        // the gateway is reached through, so a stranger's id, or one we cannot reach, stops here.
+
+        await ResolveCubeFSComponentAsync(tenantId, componentId, ct);
+
         StorageLink link = new()
         {
             Id = Guid.NewGuid(),
@@ -597,13 +613,40 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
             ComponentId = componentId
         };
 
+        // Make the bucket FIRST, and only then remember it. The link used to be recorded and its
+        // keys vaulted before the gateway was asked, so a refusal left a link to a bucket that did
+        // not exist, with live-looking credentials for anything bound to it. Making it first means
+        // a failure has nothing to undo — which is simpler and safer than writing everything and
+        // then trying to take it back (a clean-up that can itself fail). It only works because the
+        // gateway can be reached with the keys we were handed: the link above is not saved, but it
+        // already names the component and endpoint that decide which cluster the call goes through.
+
+        try
+        {
+            await (makeCubeFsBucket ?? MakeCubeFSBucketAsync)(link, accessKey, secretKey, ct);
+        }
+        catch (Amazon.S3.AmazonS3Exception ex) when (
+            ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
+        {
+            // A retry, or a bucket made earlier: it exists, so the link may point at it.
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Anything else means there is no bucket. Nothing has been written yet, and the
+            // operator is told so, along with what the gateway said.
+            throw new InvalidOperationException(
+                $"The bucket '{bucketName}' was not created on CubeFS, so nothing was saved: {ex.Message}", ex);
+        }
+
+        // The bucket is there. Now record the link, and put the keys that reach it in the vault —
+        // the full set any app or component bound to this link will be given.
+
         using (ApplicationDbContext db = dbFactory.CreateDbContext())
         {
             db.StorageLinks.Add(link);
             await db.SaveChangesAsync(ct);
         }
 
-        // Credentials must exist before we build the S3 client (the factory reads them back).
         await vaultService.InitializeVaultAsync(tenantId, ct);
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "ACCESS_KEY", accessKey, ct);
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "SECRET_KEY", secretKey, ct);
@@ -611,24 +654,66 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "BUCKET_NAME", bucketName, ct);
         await vaultService.SetStorageLinkSecretAsync(tenantId, link.Id, "REGION", link.Region!, ct);
 
-        // Create the bucket through CubeFS's S3 gateway (idempotent — tolerate "already exists").
-        (Amazon.S3.AmazonS3Client s3, IDisposable? cleanup) = await storageClientFactory.CreateClientAsync(tenantId, link, ct);
+        return link;
+    }
+
+    /// <summary>
+    /// The real gateway call behind <see cref="CubeFsBucketMaker"/>: an S3 PutBucket through the
+    /// Kubernetes API-server proxy of the link's cluster, signed with the keys we were handed —
+    /// not read back from the vault, because at this point nothing has been vaulted yet.
+    /// </summary>
+    private async Task MakeCubeFSBucketAsync(
+        StorageLink link, string accessKey, string secretKey, CancellationToken ct)
+    {
+        (Amazon.S3.AmazonS3Client s3, IDisposable? cleanup) =
+            await storageClientFactory.CreateClientAsync(link, accessKey, secretKey, ct);
+
         try
         {
-            await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest { BucketName = bucketName }, ct);
-        }
-        catch (Amazon.S3.AmazonS3Exception ex) when (
-            ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
-        {
-            // Bucket already present — fine, the link still points at it.
+            await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest { BucketName = link.BucketName }, ct);
         }
         finally
         {
             s3.Dispose();
             cleanup?.Dispose();
         }
+    }
 
-        return link;
+    /// <summary>
+    /// Finds the CubeFS component a bucket is being made on, and the way into its cluster.
+    /// Refuses, with a message saying nothing was saved, when the component is not this tenant's,
+    /// is not CubeFS, or sits on a cluster EntKube holds no kubeconfig for.
+    /// </summary>
+    private async Task<(EntKube.Contracts.Catalog.InstalledComponent Component, EntKube.Web.Services.Clusters.IClusterClient Cluster)>
+        ResolveCubeFSComponentAsync(Guid tenantId, Guid componentId, CancellationToken ct)
+    {
+        const string NothingSaved = "The bucket was not created and nothing was saved.";
+
+        // The catalog only answers about this tenant's components, so another tenant's id comes
+        // back as "not found" — the same answer as an id that never existed.
+
+        EntKube.Contracts.Catalog.InstalledComponent component =
+            await catalog.GetComponentAsync(tenantId, componentId, ct)
+            ?? throw new InvalidOperationException($"CubeFS component not found. {NothingSaved}");
+
+        // Ours, but it must actually be CubeFS: a link pointed at some other component would send
+        // the gateway calls to whichever cluster that component happens to live on.
+
+        if (!string.Equals(component.Name, "cubefs", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Component '{component.Name}' is not a CubeFS component. {NothingSaved}");
+        }
+
+        // And we need a way into its cluster. Without one the gateway cannot be reached, and the
+        // client would otherwise fall back to dialling the cluster-internal URL directly.
+
+        EntKube.Web.Services.Clusters.IClusterClient cluster =
+            await clusterClients.ForAsync(tenantId, component.ClusterId, ct)
+            ?? throw new InvalidOperationException(
+                $"CubeFS component's cluster has no kubeconfig, so its object gateway cannot be reached. {NothingSaved}");
+
+        return (component, cluster);
     }
 
     /// <summary>
@@ -646,12 +731,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         Guid tenantId, Guid environmentId, Guid cubefsComponentId, string bucketName,
         string? displayName = null, string? notes = null, CancellationToken ct = default)
     {
-        EntKube.Contracts.Catalog.InstalledComponent component = await catalog.GetComponentAsync(tenantId, cubefsComponentId, ct)
-            ?? throw new InvalidOperationException("CubeFS component not found.");
+        // The same refusals as a bucket made by hand: this tenant's CubeFS, on a cluster we can reach.
 
-        EntKube.Web.Services.Clusters.IClusterClient clusterAccess =
-            await clusterClients.ForAsync(tenantId, component.ClusterId, ct)
-            ?? throw new InvalidOperationException("CubeFS component's cluster has no kubeconfig.");
+        (EntKube.Contracts.Catalog.InstalledComponent component, EntKube.Web.Services.Clusters.IClusterClient clusterAccess) =
+            await ResolveCubeFSComponentAsync(tenantId, cubefsComponentId, ct);
 
         string ns = string.IsNullOrWhiteSpace(component.Namespace) ? "cubefs-system" : component.Namespace;
         string endpoint = $"http://{CubeFsObjectNodeService}.{ns}.svc.cluster.local:{CubeFsObjectNodePort}";
