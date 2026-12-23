@@ -447,6 +447,14 @@ public class ElasticsearchService(
 
         ValidateTopology(cluster);
 
+        // Before anything is written, we make sure EntKube has a way into the Kubernetes cluster,
+        // and that it is this tenant's — a stranger's cluster answers the same as one with no
+        // kubeconfig. Asked after the record, a cluster we cannot reach left a "Failed" one behind
+        // that held its name against every retry and could not be deleted, since deleting needs
+        // the same way in. Asked first, it leaves nothing at all.
+
+        Clusters.IClusterClient client = await ClusterFor(tenantId, cluster.KubernetesClusterId, ct);
+
         if (!acknowledgeCapacity)
         {
             ElasticsearchCapacityCheck check =
@@ -466,11 +474,6 @@ public class ElasticsearchService(
 
         try
         {
-            KubernetesCluster k8sCluster = await db.KubernetesClusters
-                .FirstAsync(c => c.Id == cluster.KubernetesClusterId, ct);
-            Clusters.IClusterClient client =
-                await ClusterFor(tenantId, k8sCluster.Id, ct);
-
             await client.EnsureNamespaceAsync(cluster.Namespace, ct);
             await ApplyClusterAsync(db, cluster, client, ct);
             if (cluster.KibanaEnabled)
@@ -565,6 +568,13 @@ public class ElasticsearchService(
             .FirstOrDefaultAsync(c => c.Id == clusterId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("Elasticsearch cluster not found.");
 
+        // First, a way into the Kubernetes cluster it runs on. Without one nothing below could
+        // reach it, so nothing is touched: asked after the bindings were taken away, a cluster we
+        // could not reach was left standing, marked Failed, with its apps unbound in EntKube while
+        // their users and data were all still there.
+
+        Clusters.IClusterClient client = await ClusterFor(tenantId, cluster.KubernetesClusterId, ct);
+
         cluster.Status = ElasticsearchClusterStatus.Deleting;
         await db.SaveChangesAsync(ct);
 
@@ -601,7 +611,6 @@ public class ElasticsearchService(
 
         try
         {
-            Clusters.IClusterClient client = await ClusterFor(tenantId, cluster.KubernetesClusterId, ct);
             if (cluster.KibanaEnabled)
                 await client.DeleteManifestAsync("kibana", cluster.Name, cluster.Namespace, ct);
             await client.DeleteManifestAsync("elasticsearch", cluster.Name, cluster.Namespace, ct);
