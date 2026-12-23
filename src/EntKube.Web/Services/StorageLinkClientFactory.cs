@@ -36,6 +36,18 @@ public sealed class StorageLinkClientFactory(
             throw new InvalidOperationException(
                 "Storage credentials not found in vault. Ensure ACCESS_KEY and SECRET_KEY are configured.");
 
+        return await CreateClientAsync(link, accessKey, secretKey, ct);
+    }
+
+    /// <summary>
+    /// Creates an S3 client for <paramref name="link"/> signed with the keys given, rather than
+    /// the ones in the vault. This is for making a bucket before the link is recorded: nothing is
+    /// vaulted until the bucket exists, so there is nothing to read back yet. The link need not be
+    /// saved — its provider, endpoint, tenant and component are all that decide how it is reached.
+    /// </summary>
+    public async Task<(AmazonS3Client Client, IDisposable? Cleanup)> CreateClientAsync(
+        StorageLink link, string accessKey, string secretKey, CancellationToken ct = default)
+    {
         // MinIO / CubeFS: cluster-hosted S3 gateways — proxy via the K8s API server so
         // cluster-internal service URLs are reachable.
         if (link.Provider is StorageProvider.MinIO or StorageProvider.CubeFS && link.Endpoint is not null)
