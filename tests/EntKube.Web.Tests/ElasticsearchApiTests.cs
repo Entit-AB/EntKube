@@ -495,6 +495,8 @@ public sealed class ElasticsearchApiTests : IDisposable
     [InlineData("hot.memory", "4Gi\n  x: y")]
     [InlineData("hot.memory", "512Mi")]
     [InlineData("hot.cpu", "fast")]
+    [InlineData("hot.cpu", "4Gi")]
+    [InlineData("kibana.cpu", "1e3")]
     [InlineData("warm.storage", "a lot")]
     [InlineData("kibana.count", 11)]
     [InlineData("kibana.memory", "1 Gi")]
@@ -505,7 +507,11 @@ public sealed class ElasticsearchApiTests : IDisposable
         (HttpStatusCode status, _, string raw) = await CallAsync("POST", "/api/v1/elasticsearch-clusters", ApiScopes.DatabasesManage,
             field == "name" ? CreateBody(name: name) : CreateBody(field: field, value: value));
 
+        // The refusal says which part of the cluster the caller has to change: the field, or the tier
+        // it belongs to. A size given as a CPU ("4Gi") or an exponent ("1e3") would pass the service's
+        // looser quantity check, so only the API's own shape check stops those two.
         status.Should().Be(HttpStatusCode.BadRequest, raw);
+        raw.Should().ContainEquivalentOf(field.Split('.')[0]);
         ClustersNamed(name ?? $"fresh-{suffix}").Should().Be(0);
     }
 
