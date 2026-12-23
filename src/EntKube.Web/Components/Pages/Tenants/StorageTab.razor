@@ -1091,8 +1091,8 @@
 
     private async Task RotateCredentials(Guid linkId)
     {
-        // Rotating a link's keys changes how an existing bucket is reached; the old keys stop working, but
-        // nothing is lost. Day-to-day work.
+        // Rotating a link's keys changes how an existing bucket is reached and hands the new keys to every
+        // bound app; nothing is lost. Day-to-day work.
         if (PermissionGuard.Refuses(Permissions, TenantFeature.Storage, AccessLevel.Edit, Toasts))
         {
             return;
@@ -1107,6 +1107,14 @@
             manageSuccess = "EC2 credentials rotated successfully.";
             manageError = null;
             Toasts.Success("EC2 credentials rotated.");
+        }
+        catch (StorageKeysNotDeliveredException ex)
+        {
+            // The rotation went through; only some apps missed the new keys. "Rotation failed" would
+            // send the operator to rotate again, so the message says what changed and what to sync.
+            manageError = ex.Message;
+            manageSuccess = null;
+            Toasts.Error(ex.Message);
         }
         catch (Exception ex)
         {
