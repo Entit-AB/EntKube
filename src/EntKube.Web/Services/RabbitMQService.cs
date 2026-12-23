@@ -2239,10 +2239,29 @@ public class RabbitMQService(
             .FirstOrDefaultAsync(b => b.Id == bindingId && b.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("Messaging binding not found.");
 
-        // Best-effort: remove the K8s secret from the app's namespace.
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable? operation = gate?.BeginOperation("remove a RabbitMQ binding");
 
+        // First, and before anything is forgotten, the app's own user comes off the broker. While
+        // it is there its password opens the broker, so a binding whose user could not be removed
+        // is kept — with its password — and the operator is told, rather than shown an app that
+        // is unbound but can still connect.
+
+        try
+        {
+            await RevokeBindingUserAsync(binding, ct);
+        }
+        catch (Exception notRevoked) when (notRevoked is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"The app's user could not be removed from RabbitMQ cluster '{binding.Cluster.Name}', "
+                + "so the binding is kept: its password still opens the broker until the user is gone. "
+                + notRevoked.Message,
+                notRevoked);
+        }
+
+        // Then the credentials come out of the app's Secret. Best-effort: they open nothing any
+        // more, and a Secret that cannot be reached should not hold the unbinding up.
         try
         {
             Clusters.IClusterClient client = await ClusterFor(binding.TenantId, binding.AppDeployment.ClusterId, ct);
@@ -2251,18 +2270,6 @@ public class RabbitMQService(
                 EntKube.Web.Services.Clusters.SharedSecretKeys.Owners.Messaging,
                 $"Remove RabbitMQ credentials from '{binding.KubernetesSecretName}'",
                 ct);
-        }
-        catch { }
-
-        // Best-effort: delete the dedicated RabbitMQ user from the cluster.
-        try
-        {
-            string appUsername = BindingUsername(bindingId);
-            string k8sUserName = ToK8sName(binding.Cluster.Name, "u", appUsername);
-            Clusters.IClusterClient rmqCluster = await ClusterFor(binding.TenantId, binding.Cluster.KubernetesClusterId, ct);
-            await rmqCluster.DeleteManifestAsync("user", k8sUserName, binding.Cluster.Namespace, ct);
-            await rmqCluster.DeleteManifestAsync("secret", $"{k8sUserName}-credentials",
-                binding.Cluster.Namespace, ct);
         }
         catch { }
 
@@ -2276,6 +2283,55 @@ public class RabbitMQService(
 
         db.MessagingBindings.Remove(binding);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Takes a binding's own user off its broker, by the road the first sync made it on, and
+    /// throws when the user may still be there. A user that is already gone counts as revoked.
+    /// </summary>
+    private async Task RevokeBindingUserAsync(MessagingBinding binding, CancellationToken ct)
+    {
+        RabbitMQCluster broker = binding.Cluster;
+        string username = BindingUsername(binding.Id);
+
+        if (!await UseTopologyCrdsAsync(broker, ct))
+        {
+            // A broker without the Topology Operator got the user from rabbitmqctl, and loses it
+            // the same way.
+            try
+            {
+                await RunCtlAsync(broker, ["delete_user", username], ChangeIntent.Change, ct);
+            }
+            catch (InvalidOperationException)
+            {
+                // The delete may have failed because the user was already gone — removed on the
+                // Users tab, or never made because the first sync stopped short. We look. Every
+                // broker has at least its admin user, so an empty listing means it could not be
+                // read, and the user may still be there.
+                List<JsonElement> users = await RunCtlListAsync(broker, ["list_users"], ct);
+                bool mayStillBeThere = users.Count == 0 || users.Any(u => CtlString(u, "user") == username);
+
+                if (mayStillBeThere)
+                {
+                    throw;
+                }
+            }
+
+            return;
+        }
+
+        // With the Topology Operator the user is a User object, given its rights by a Permission
+        // object and its password by a Secret. Deleting the User is what removes it from the
+        // broker; the Permission and the Secret go with it so nothing of it is left to re-apply.
+        // The kinds are named in full: a cluster that also runs the MariaDB operator has a "user"
+        // kind of its own.
+        string k8sUserName = ToK8sName(broker.Name, "u", username);
+        Clusters.IClusterClient client = await ClusterFor(binding.TenantId, broker.KubernetesClusterId, ct);
+
+        await client.DeleteManifestAsync("users.rabbitmq.com", k8sUserName, broker.Namespace, ct);
+        await client.DeleteManifestAsync(
+            "permissions.rabbitmq.com", ToK8sName(broker.Name, "perm", $"{username}-{binding.Vhost}"), broker.Namespace, ct);
+        await client.DeleteManifestAsync("secret", $"{k8sUserName}-credentials", broker.Namespace, ct);
     }
 
     public async Task SyncMessagingBindingAsync(
