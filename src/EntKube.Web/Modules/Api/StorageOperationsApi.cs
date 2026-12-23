@@ -402,9 +402,9 @@ public sealed partial class StorageOperationsApi(
             return new StorageChange<StorageLinkView>(StorageOutcome.Refused, taken, null);
         }
 
-        // The gateway is reached through the Kubernetes API server. The service records the link and
-        // its keys before it asks for the bucket, so without a way in we stop here, before anything
-        // is recorded.
+        // The gateway is reached through the Kubernetes API server, so without a way in there is
+        // nothing to ask. The service would refuse too, before it records anything; asked here, the
+        // answer is the clash it is, and names the cluster.
         if (await clusters.ForAsync(tenantId, cubefs.ClusterId, ct) is null)
         {
             return new StorageChange<StorageLinkView>(StorageOutcome.Refused,
@@ -432,13 +432,9 @@ public sealed partial class StorageOperationsApi(
             return StorageChange.NotFound;
         }
 
-        // Anything still bound to it would keep the link's keys in its Secret with nothing in EntKube
-        // left to rotate or remove them.
-        if (await UsedByAsync(storageLinkId, ct) is { } usedBy)
-        {
-            return new StorageChange(StorageOutcome.Refused, usedBy);
-        }
-
+        // The service refuses, before anything changes, while anything still uses the link: an app or
+        // component bound to it, a database or realm that backs up to it, data kept in it. Its
+        // refusal names every one of them, and is answered as the clash it is.
         return await AttemptAsync(() => storage.DeleteStorageLinkAsync(tenantId, storageLinkId, ct), ct);
     }
 
@@ -458,12 +454,8 @@ public sealed partial class StorageOperationsApi(
                 $"Only a Cleura S3 bucket is deleted here. A {link.Provider} link is forgotten with DeleteStorageLink, and its bucket stays.");
         }
 
-        if (await UsedByAsync(storageLinkId, ct) is { } usedBy)
-        {
-            return new StorageChange(StorageOutcome.Refused, usedBy);
-        }
-
-        // The objects first, then the bucket, then the link and its keys.
+        // The objects first, then the bucket, then the link and its keys; the service asks whether
+        // anything still uses the link before the first object goes, and refuses as for a delete.
         return await AttemptAsync(() => storage.DeleteCleuraS3BucketAsync(tenantId, storageLinkId, ct), ct);
     }
 
@@ -527,8 +519,10 @@ public sealed partial class StorageOperationsApi(
             return StorageChange.NotFound;
         }
 
-        // The service says whether there was a binding to remove; gone between our look and its is
-        // answered as not found.
+        // The service takes the link's keys out of the deployment's Secret first, and removes the
+        // binding only once they are out; when they cannot come out it keeps the binding and says
+        // why, which comes back as a failure. It also says whether there was a binding to remove:
+        // gone between our look and its is answered as not found.
         StorageChange<object> unbound = await AttemptAsync<object>(
             async () => (object)await storage.UnbindStorageAsync(tenantId, bindingId, ct), ct);
 
@@ -633,26 +627,6 @@ public sealed partial class StorageOperationsApi(
         return await db.Environments.AnyAsync(e => e.Id == environmentId && e.TenantId == tenantId, ct);
     }
 
-    /// <summary>
-    /// What is still bound to a link, said as a refusal; null when nothing is. Every row counts,
-    /// whoever's deployment or component it names: each would be left holding the link's keys.
-    /// </summary>
-    private async Task<string?> UsedByAsync(Guid storageLinkId, CancellationToken ct)
-    {
-        await using DataServicesDbContext db = await dbFactory.CreateDbContextAsync(ct);
-
-        int apps = await db.StorageBindings.CountAsync(b => b.StorageLinkId == storageLinkId && b.AppDeploymentId != null, ct);
-        int components = await db.StorageBindings.CountAsync(b => b.StorageLinkId == storageLinkId && b.ComponentId != null, ct);
-
-        if (apps + components == 0)
-        {
-            return null;
-        }
-
-        return $"Used by {apps} app binding(s) and {components} component binding(s). Unbind them first: they would keep "
-            + "the link's keys in their Secrets with nothing in EntKube left to rotate or remove them.";
-    }
-
     /// <summary>The tenant's link of that provider to that bucket, said as a refusal; null when there is none.</summary>
     private async Task<string?> LinkedAlreadyAsync(
         Guid tenantId, StorageProvider provider, System.Linq.Expressions.Expression<Func<StorageLink, bool>> through,
@@ -737,14 +711,12 @@ public sealed partial class StorageOperationsApi(
     };
 
     /// <summary>
-    /// How a refusal is answered. The service's own "in use" refusal is a clash, as ours is: a link
-    /// something is still bound to. Everything else got past every check here and was refused
-    /// further on.
+    /// How a refusal is answered. The service's "in use" refusal is a clash: a link something still
+    /// binds, backs up to or keeps data in, which trying again will not change. Everything else got
+    /// past every check here and was refused further on.
     /// </summary>
     private static StorageOutcome OutcomeOf(Exception refused)
-        => refused is InvalidOperationException && refused.Message.StartsWith("Used by", StringComparison.Ordinal)
-            ? StorageOutcome.Refused
-            : StorageOutcome.Failed;
+        => refused is StorageLinkInUseException ? StorageOutcome.Refused : StorageOutcome.Failed;
 
     // ── Names, URLs, keys, CORS and policies ──
 

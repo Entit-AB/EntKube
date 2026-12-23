@@ -1635,8 +1635,8 @@ public static class PublicApiEndpoints
             using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.RotateCredentialsAsync(principal.TenantId, storageLinkId, ct));
-        }).WithSummary("Replace a Cleura link's keys with new ones, made through its OpenStack connection; the old ones stop working.")
-            .WithDescription("THE OLD KEYS STOP WORKING. The new keys are checked against the bucket before the old ones are deleted, and kept in the vault; apps bound to the link get them on their next sync (`SyncStorageBinding`), and until then hold keys that no longer open the bucket. The keys are never answered. Refused (409) for any other provider, whose keys belong to that cloud's account, and for a link with no OpenStack connection. When OpenStack refuses, the reason comes back (422) and the old keys stay.")
+        }).WithSummary("Give a Cleura link new keys, made through its OpenStack connection, and deliver them to every app bound to it.")
+            .WithDescription("The new keys are checked against the bucket, stored in the vault together, then written into the Secret of every deployment bound to the link with sync on. The old keys are not revoked: they keep working. When some deployments could not be reached the answer is 422 naming them: the keys did change, those apps still hold the old ones, and `SyncStorageBinding` delivers the new ones; rotating again is not needed. The keys are never answered. Refused (409) for any other provider, whose keys belong to that cloud's account, and for a link with no OpenStack connection. When OpenStack or the vault refuses, the reason comes back (422) and the old keys stay everywhere.")
             .RequireApiScope("RotateStorageCredentials", ApiScopes.StorageWrite,
                 StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
@@ -1668,7 +1668,7 @@ public static class PublicApiEndpoints
 
             return StorageAnswer(await storage.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Unbind a storage link from a deployment.")
-            .WithDescription("The binding is removed and the link's keys are no longer delivered to the deployment's namespace. The link and its bucket stay. When the service refuses, the reason comes back (422).")
+            .WithDescription("The link's STORAGE_* keys are taken out of the deployment's Secret first, and the binding is removed only once they are out; keys another binding of the same link still hands that Secret stay, and another link's binding there writes its own keys back. When EntKube cannot reach the cluster or the Secret will not take the change, the binding is kept and the reason comes back (422). The link and its bucket stay.")
             .RequireApiScope("RemoveStorageBinding", ApiScopes.StorageWrite, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/deployments/{deploymentId:guid}/storage-bindings/{bindingId:guid}/sync",
@@ -1731,7 +1731,7 @@ public static class PublicApiEndpoints
                     input.Endpoint, input.AccessKey, input.SecretKey, input.Name, input.Notes), ct),
                 StorageLinkResponse.From);
         }).WithSummary("Make a bucket on one of the tenant's CubeFS installations, as a CubeFS user whose keys are given, and record it as a storage link.")
-            .WithDescription("`componentId` is an installed CubeFS. `endpoint` is its object gateway's Service in the cluster, in the CubeFS's namespace, such as http://objectnode.cubefs-system.svc.cluster.local:17410; it is reached through the Kubernetes API server. `accessKey` and `secretKey` are the CubeFS user's, required, kept in the vault and never answered. Refused (409) when the tenant already links that bucket on that CubeFS, and when EntKube has no way into the cluster, before anything is recorded. The link and its keys are recorded before the gateway is asked: when the gateway refuses, the reason comes back (422) and the link stays, to be deleted with `DeleteStorageLink`.")
+            .WithDescription("`componentId` is an installed CubeFS. `endpoint` is its object gateway's Service in the cluster, in the CubeFS's namespace, such as http://objectnode.cubefs-system.svc.cluster.local:17410; it is reached through the Kubernetes API server. `accessKey` and `secretKey` are the CubeFS user's, required, kept in the vault and never answered. Refused (409) when the tenant already links that bucket on that CubeFS, and when EntKube has no way into the cluster. The bucket is made first, and only then are the link and its keys recorded: when the gateway refuses, the reason comes back (422) and nothing is recorded. A bucket that already exists is linked.")
             .RequireApiScope("CreateCubeFsBucket", ApiScopes.StorageManage,
                 StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
@@ -1745,7 +1745,7 @@ public static class PublicApiEndpoints
 
             return StorageAnswer(await storage.DeleteLinkAsync(principal.TenantId, storageLinkId, ct));
         }).WithSummary("Delete a storage link and its keys in the vault. The bucket itself stays.")
-            .WithDescription("EntKube forgets the bucket and the keys it held for it; the bucket and its objects are left where they are (`DeleteCleuraBucket` deletes a Cleura bucket too). Refused (409) while anything is bound to the link, apps or components: they would keep its keys in their Secrets with nothing left to rotate or remove them.")
+            .WithDescription("EntKube forgets the bucket and the keys it held for it; the bucket and its objects are left where they are (`DeleteCleuraBucket` deletes a Cleura bucket too). Refused (409) while anything still uses the link, and the refusal names each one: apps or components bound to it, Postgres, MongoDB and RabbitMQ clusters and Keycloak realms that back up to it, Harbor, Elasticsearch, bare-metal, mail, telemetry or support attachments that write to it, and backups, dumps, snapshots or ticket attachments kept in it.")
             .RequireApiScope("DeleteStorageLink", ApiScopes.StorageManage,
                 StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
@@ -1759,7 +1759,7 @@ public static class PublicApiEndpoints
 
             return StorageAnswer(await storage.DeleteCleuraBucketAsync(principal.TenantId, storageLinkId, ct));
         }).WithSummary("Delete a Cleura S3 bucket with every object in it, then the link and its keys.")
-            .WithDescription("THIS DESTROYS EVERY OBJECT IN THE BUCKET, and cannot be undone. Refused (409) for any provider but Cleura S3, and while anything is bound to the link. When the bucket cannot be emptied or deleted, the reason comes back (422).")
+            .WithDescription("THIS DESTROYS EVERY OBJECT IN THE BUCKET, and cannot be undone. Refused (409) for any provider but Cleura S3, and while anything still uses the link, as for `DeleteStorageLink`, before any object is touched. When the bucket cannot be emptied or deleted, the reason comes back (422).")
             .RequireApiScope("DeleteCleuraBucket", ApiScopes.StorageManage,
                 StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 

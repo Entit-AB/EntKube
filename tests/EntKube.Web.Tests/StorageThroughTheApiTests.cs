@@ -127,8 +127,9 @@ public sealed class StorageThroughTheApiTests : IDisposable
         StorageBindingView binding = (await api.AddBindingAsync(tenantId, deploymentId, new NewStorageBinding(mediaId, "media"))).Value!;
 
         StorageChange refused = await api.DeleteLinkAsync(tenantId, mediaId);
+        // The service's own refusal, answered as a clash, naming the deployment that holds the keys.
         refused.Outcome.Should().Be(StorageOutcome.Refused);
-        refused.Refusal.Should().StartWith("Used by 1 app binding(s)");
+        refused.Refusal.Should().Contain("is still in use").And.Contain("through a storage binding");
 
         (await api.RemoveBindingAsync(tenantId, deploymentId, binding.Id)).Outcome.Should().Be(StorageOutcome.Done);
         StorageChange deleted = await api.DeleteLinkAsync(tenantId, mediaId);

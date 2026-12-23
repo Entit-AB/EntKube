@@ -227,6 +227,7 @@ public sealed class StorageApiTests : IDisposable
         db.VaultSecrets.RemoveRange(db.VaultSecrets.Where(s => s.StorageLinkId != null && links.Contains(s.StorageLinkId.Value)));
         db.StorageBindings.RemoveRange(db.StorageBindings.Where(
             b => links.Contains(b.StorageLinkId) || (b.AppDeploymentId != null && deployments.Contains(b.AppDeploymentId.Value))));
+        db.CnpgClusters.RemoveRange(db.CnpgClusters.Where(c => c.KubernetesClusterId == productionClusterId));
         db.SaveChanges();
         db.StorageLinks.RemoveRange(db.StorageLinks.Where(l => links.Contains(l.Id)));
         db.SaveChanges();
@@ -754,20 +755,25 @@ public sealed class StorageApiTests : IDisposable
     }
 
     [Fact]
-    public async Task RemoveStorageBinding_OnlyThroughItsDeployment_AndNotAStrangers()
+    public async Task RemoveStorageBinding_OnlyThroughItsDeployment_AndNotAStrangers_AndKeptWhileItsKeysCannotComeOut()
     {
         (HttpStatusCode wrongDeployment, _, _) = await CallAsync(
             "DELETE", $"/api/v1/deployments/{shopWorkerId}/storage-bindings/{shopBindingId}", StorageScope.Write);
         (HttpStatusCode theirs, _, _) = await CallAsync(
             "DELETE", $"/api/v1/deployments/{strangerDeploymentId}/storage-bindings/{strangerBindingId}", StorageScope.Write);
-        (HttpStatusCode removed, _, string raw) = await CallAsync(
+        (HttpStatusCode kept, _, string raw) = await CallAsync(
             "DELETE", $"/api/v1/deployments/{shopWebId}/storage-bindings/{shopBindingId}", StorageScope.Write);
 
         wrongDeployment.Should().Be(HttpStatusCode.NotFound);
         theirs.Should().Be(HttpStatusCode.NotFound);
         StoredBinding(strangerBindingId).Should().NotBeNull();
-        removed.Should().Be(HttpStatusCode.NoContent, raw);
-        StoredBinding(shopBindingId).Should().BeNull();
+
+        // This host holds no kubeconfig for the deployment's cluster, so the keys cannot be taken
+        // out of its Secret: the binding is kept, and the answer says why. The binding coming out
+        // once they do is StorageThroughTheApiTests', where a cluster answers.
+        kept.Should().Be(HttpStatusCode.UnprocessableEntity, raw);
+        raw.Should().Contain("the binding is kept");
+        StoredBinding(shopBindingId).Should().NotBeNull();
     }
 
     [Fact]
@@ -949,6 +955,32 @@ public sealed class StorageApiTests : IDisposable
         deleted.Should().Be(HttpStatusCode.NoContent, raw);
         Stored(backupsId).Should().BeNull();
         VaultKeysOf(backupsId).Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A link nothing is bound to can still be in use: here a Postgres cluster writes its backups
+    /// into it. The service refuses that delete and names the cluster; the API must answer it as the
+    /// clash it is (409), not as a failure (422) a caller might simply try again.
+    /// </summary>
+    [Fact]
+    public async Task DeleteStorageLink_RefusesALinkAPostgresClusterBacksUpTo_AndNamesIt()
+    {
+        using (ApplicationDbContext db = Db())
+        {
+            db.CnpgClusters.Add(new CnpgCluster
+            {
+                Id = Guid.NewGuid(), TenantId = fixture.TokenTenantId, KubernetesClusterId = productionClusterId,
+                Name = $"orders-{suffix}", Namespace = "db", PostgresVersion = "16", StorageSize = "10Gi",
+                StorageLinkId = backupsId,
+            });
+            db.SaveChanges();
+        }
+
+        (HttpStatusCode used, _, string raw) = await CallAsync("DELETE", $"/api/v1/storage-links/{backupsId}", StorageScope.Manage);
+
+        used.Should().Be(HttpStatusCode.Conflict, raw);
+        raw.Should().Contain($"the Postgres cluster 'orders-{suffix}' for backups");
+        Stored(backupsId).Should().NotBeNull();
     }
 
     [Fact]
