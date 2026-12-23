@@ -463,7 +463,9 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     }
 
     /// <summary>
-    /// Deletes a storage link and its associated vault secrets.
+    /// Deletes a storage link and its associated vault secrets — but only once nothing uses it.
+    /// While anything still does, the delete is refused before anything changes, and the refusal
+    /// names every user so the operator knows what to move first.
     /// </summary>
     public async Task DeleteStorageLinkAsync(Guid tenantId, Guid linkId, CancellationToken ct = default)
     {
@@ -480,6 +482,11 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
             return;
         }
 
+        // Before anything goes, we ask who still leans on this bucket. The database's delete
+        // rules would otherwise answer for us, quietly: bindings and dump records vanish with the
+        // link, and every cluster, realm and registry pointing at it is left pointing at nothing.
+        await RefuseWhileStorageLinkInUseAsync(db, tenantId, link, ct);
+
         // Remove vault secrets associated with this link.
 
         List<VaultSecret> secrets = await vaultService.GetStorageLinkSecretsAsync(tenantId, linkId, ct);
@@ -491,6 +498,266 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
 
         db.StorageLinks.Remove(link);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Refuses, in plain words, while anything of this tenant's still uses the link. Returns
+    /// quietly when nothing does, so the caller can go on and delete.
+    /// </summary>
+    private async Task RefuseWhileStorageLinkInUseAsync(
+        ApplicationDbContext db, Guid tenantId, StorageLink link, CancellationToken ct)
+    {
+        List<string> uses = await DescribeStorageLinkUsesAsync(db, tenantId, link.Id, ct);
+
+        if (uses.Count == 0)
+        {
+            return;
+        }
+
+        // One refusal that lists everything, so the operator does not move one thing, try again
+        // and only then learn about the next. The Storage tab shows this message as it is.
+        throw new InvalidOperationException(
+            $"The storage link '{link.Name}' is still in use, so nothing was deleted. "
+            + $"Used by: {string.Join("; ", uses)}. "
+            + "Point these at another storage link, or remove them, and try again.");
+    }
+
+    /// <summary>
+    /// Everything of this tenant's that still leans on a storage link, in the words an operator
+    /// would use to go and find it. Empty means the link can go.
+    ///
+    /// <para><b>What counts as a use, and why.</b> Something counts when deleting the link would
+    /// break it, or strand data in the bucket, without anyone being told:</para>
+    /// <list type="bullet">
+    ///   <item>A storage binding — the link's keys are synced into that workload's namespace, and
+    ///   the binding is cascade-deleted with the link, so the workload silently loses its storage.</item>
+    ///   <item>A Postgres, MongoDB or RabbitMQ cluster, or a Keycloak realm, that backs up to it —
+    ///   the database sets their link to null, so their backups stop having anywhere to go.</item>
+    ///   <item>Backups, dumps and snapshots already kept in it (RabbitMQ, Keycloak, Postgres dumps,
+    ///   etcd) — those records are what a restore reads; without the link they point at a bucket
+    ///   EntKube can no longer reach, and the dump records are cascade-deleted outright.</item>
+    ///   <item>Harbor's image storage, an Elasticsearch or bare-metal cluster's snapshot target,
+    ///   the mail server's message store, the tenant's telemetry storage and its support
+    ///   attachment storage — all of them write there, and none would be told it had gone.</item>
+    ///   <item>Stored ticket attachments — the files a customer sent live in that bucket.</item>
+    ///   <item>A component whose own configuration names the link — Loki, Mimir, Tempo and Velero
+    ///   keep it there rather than in a table of their own.</item>
+    /// </list>
+    /// <para><b>What does not count.</b> An app's storage <em>allowance</em> says the app may use
+    /// the bucket; it is a permission, not a use, and it goes with the link. The link's own vault
+    /// keys are part of the link and are deleted with it.</para>
+    ///
+    /// <para>Every lookup is this tenant's own. A stranger's row carrying this link's id is
+    /// neither counted nor named: naming it would read another tenant's data out to us.</para>
+    /// </summary>
+    private async Task<List<string>> DescribeStorageLinkUsesAsync(
+        ApplicationDbContext db, Guid tenantId, Guid linkId, CancellationToken ct)
+    {
+        List<string> uses = [];
+
+        // Components are Catalog's, so their names and settings come from Catalog's contract,
+        // asked as this tenant, rather than from its table.
+        IReadOnlyList<EntKube.Contracts.Catalog.InstalledComponent> components =
+            await catalog.GetComponentsForTenantAsync(tenantId, ct);
+
+        Dictionary<Guid, EntKube.Contracts.Catalog.InstalledComponent> componentsById =
+            components.ToDictionary(c => c.Id);
+
+        // App deployments that have the bucket's keys synced in through a binding. A deployment
+        // has no tenant of its own; it is the tenant's through its app's customer.
+        List<string> boundDeployments = await db.StorageBindings
+            .Where(b => b.StorageLinkId == linkId
+                     && b.AppDeploymentId != null
+                     && b.AppDeployment!.App.Customer.TenantId == tenantId)
+            .Select(b => b.AppDeployment!.Name)
+            .ToListAsync(ct);
+
+        foreach (string name in boundDeployments.Order())
+        {
+            uses.Add($"the app deployment '{name}' through a storage binding");
+        }
+
+        // Cluster components bound the same way. Only the tenant's own components can be named,
+        // so a binding to anything Catalog does not give us is left out.
+        List<Guid> boundComponentIds = await db.StorageBindings
+            .Where(b => b.StorageLinkId == linkId && b.ComponentId != null)
+            .Select(b => b.ComponentId!.Value)
+            .ToListAsync(ct);
+
+        foreach (string described in boundComponentIds
+                     .Where(componentsById.ContainsKey)
+                     .Select(id => DescribeComponent(componentsById[id]))
+                     .Order())
+        {
+            uses.Add($"{described} through a storage binding");
+        }
+
+        // Databases, brokers and realms that write their backups here.
+        uses.AddRange(Named("the Postgres cluster", "for backups", await db.CnpgClusters
+            .Where(c => c.TenantId == tenantId && c.StorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the MongoDB cluster", "for backups", await db.MongoClusters
+            .Where(c => c.TenantId == tenantId && c.StorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the RabbitMQ cluster", "for backups", await db.RabbitMQClusters
+            .Where(c => c.TenantId == tenantId && c.StorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the Keycloak realm", "for backups", await db.KeycloakRealms
+            .Where(r => r.TenantId == tenantId && r.StorageLinkId == linkId)
+            .Select(r => r.RealmName)
+            .ToListAsync(ct)));
+
+        // Backups, dumps and snapshots already kept in the bucket, counted per thing they are of.
+        uses.AddRange(Kept("backup", "backups", "of the RabbitMQ cluster", await db.RabbitMQBackups
+            .Where(b => b.TenantId == tenantId && b.StorageLinkId == linkId)
+            .Select(b => b.ClusterName)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Kept("backup", "backups", "of the Keycloak realm", await db.KeycloakBackups
+            .Where(b => b.TenantId == tenantId && b.StorageLinkId == linkId)
+            .Select(b => b.RealmName)
+            .ToListAsync(ct)));
+
+        // A dump carries no tenant; it is the tenant's through the registered Postgres server
+        // its database lives on.
+        uses.AddRange(Kept("Postgres dump", "Postgres dumps", "of the database", await db.RegisteredPostgresDumps
+            .Where(d => d.StorageLinkId == linkId
+                     && d.RegisteredPostgresDatabase.RegisteredPostgresInstance.TenantId == tenantId)
+            .Select(d => d.RegisteredPostgresDatabase.Name)
+            .ToListAsync(ct)));
+
+        // Bare-metal clusters are known by their Kubernetes cluster's name, and an etcd snapshot
+        // by the bare-metal cluster it was taken of — both joined as this tenant's.
+        IQueryable<KubernetesCluster> ourClusters = db.KubernetesClusters.Where(k => k.TenantId == tenantId);
+        IQueryable<BareMetalCluster> ourBareMetal = db.BareMetalClusters.Where(b => b.TenantId == tenantId);
+
+        uses.AddRange(Kept("etcd snapshot", "etcd snapshots", "of the cluster", await db.EtcdSnapshots
+            .Where(s => s.StorageLinkId == linkId)
+            .Join(ourBareMetal, s => s.BareMetalClusterId, b => b.Id, (s, b) => b.ClusterId)
+            .Join(ourClusters, id => id, k => k.Id, (id, k) => k.Name)
+            .ToListAsync(ct)));
+
+        // Things that write into the bucket as they run.
+        foreach (Guid componentId in (await db.HarborComponentConfigs
+                     .Where(h => h.TenantId == tenantId && h.StorageLinkId == linkId)
+                     .Select(h => h.ClusterComponentId)
+                     .ToListAsync(ct)))
+        {
+            string registry = componentsById.TryGetValue(componentId, out EntKube.Contracts.Catalog.InstalledComponent? harbor)
+                ? $"the Harbor registry '{harbor.Name}' on cluster '{harbor.ClusterName}'"
+                : "a Harbor registry";
+
+            uses.Add($"{registry} for its image storage");
+        }
+
+        uses.AddRange(Named("the Elasticsearch cluster", "for snapshots", await db.ElasticsearchClusters
+            .Where(c => c.TenantId == tenantId && c.SnapshotStorageLinkId == linkId)
+            .Select(c => c.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the bare-metal cluster", "for etcd snapshots", await ourBareMetal
+            .Where(b => b.SnapshotStorageLinkId == linkId)
+            .Join(ourClusters, b => b.ClusterId, k => k.Id, (b, k) => k.Name)
+            .ToListAsync(ct)));
+
+        uses.AddRange(Named("the mail server", "for message storage", await db.StalwartComponentConfigs
+            .Where(s => s.TenantId == tenantId && s.BlobStorageLinkId == linkId)
+            .Select(s => s.DisplayName ?? s.Hostname)
+            .ToListAsync(ct)));
+
+        if (await db.TelemetryStorageSettings.AnyAsync(s => s.TenantId == tenantId && s.StorageLinkId == linkId, ct))
+        {
+            uses.Add("this tenant's telemetry storage (logs, traces and RUM)");
+        }
+
+        if (await db.SupportAttachmentSettings.AnyAsync(s => s.TenantId == tenantId && s.StorageLinkId == linkId, ct))
+        {
+            uses.Add("support ticket attachments, which are kept in it");
+        }
+
+        // Only attachments that actually reached the bucket are lost with it; one that was never
+        // stored has nothing there to lose.
+        int storedAttachments = await db.TicketAttachments
+            .CountAsync(a => a.TenantId == tenantId && a.StorageLinkId == linkId && a.Stored, ct);
+
+        if (storedAttachments > 0)
+        {
+            uses.Add($"{Counted(storedAttachments, "ticket attachment", "ticket attachments")} kept in it");
+        }
+
+        // Components that keep the link in their own configuration rather than in a table.
+        foreach (string described in components
+                     .Where(c => ConfigurationNamesStorageLink(c.Configuration, linkId))
+                     .Select(DescribeComponent)
+                     .Order())
+        {
+            uses.Add($"{described} for its storage");
+        }
+
+        return uses;
+    }
+
+    /// <summary>"the Postgres cluster 'orders' for backups", one line per name.</summary>
+    private static IEnumerable<string> Named(string what, string why, List<string> names)
+        => names.Order().Select(name => $"{what} '{name}' {why}");
+
+    /// <summary>"2 backups of the RabbitMQ cluster 'events' kept in it", one line per owner.</summary>
+    private static IEnumerable<string> Kept(string one, string many, string of, List<string> owners)
+        => owners
+            .GroupBy(owner => owner)
+            .OrderBy(group => group.Key)
+            .Select(group => $"{Counted(group.Count(), one, many)} {of} '{group.Key}' kept in it");
+
+    private static string Counted(int count, string one, string many)
+        => count == 1 ? $"1 {one}" : $"{count} {many}";
+
+    private static string DescribeComponent(EntKube.Contracts.Catalog.InstalledComponent installed)
+        => $"the component '{installed.Name}' on cluster '{installed.ClusterName}'";
+
+    /// <summary>
+    /// Whether a component's stored configuration names this link as where it writes. Loki,
+    /// Mimir, Tempo and Velero all keep it as a top-level <c>StorageLinkId</c>. Configuration
+    /// that is not JSON names nothing.
+    /// </summary>
+    private static bool ConfigurationNamesStorageLink(string? configuration, Guid linkId)
+    {
+        if (string.IsNullOrWhiteSpace(configuration))
+        {
+            return false;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(configuration);
+
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (JsonProperty property in document.RootElement.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "StorageLinkId", StringComparison.OrdinalIgnoreCase)
+                    && property.Value.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(property.Value.GetString(), out Guid named)
+                    && named == linkId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     // ──────── Cleura S3 Bucket Provisioning ────────
@@ -789,6 +1056,13 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         Guid tenantId, Guid linkId, CancellationToken ct = default)
     {
         StorageLink link = await GetCleuraLinkOrThrowAsync(tenantId, linkId, ct);
+
+        // The bucket goes first and the link second, so the in-use question has to be asked
+        // before either. Asked any later, the refusal would arrive after the data was gone.
+        using (ApplicationDbContext db = dbFactory.CreateDbContext())
+        {
+            await RefuseWhileStorageLinkInUseAsync(db, tenantId, link, ct);
+        }
 
         // Only attempt S3 deletion when we have all the connection details.
         // If any field is missing the bucket may not exist (or was never fully provisioned),
