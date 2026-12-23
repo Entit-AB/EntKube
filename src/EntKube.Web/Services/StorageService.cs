@@ -344,6 +344,18 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+        // The ids handed to us decide where this bucket lives and how it is reached later: the
+        // environment it is filed under, and for Cleura the OpenStack project whose password and
+        // egress route every bucket call will use. Both must be this tenant's own, and that is
+        // checked before anything is written — a link carrying a stranger's connection would
+        // later send our traffic out through their proxy.
+        await EnsureOwnEnvironmentAsync(db, tenantId, environmentId, ct);
+
+        if (openStackConnectionId.HasValue)
+        {
+            await EnsureOwnOpenStackConnectionAsync(db, tenantId, openStackConnectionId.Value, ct);
+        }
+
         StorageLink link = new()
         {
             Id = Guid.NewGuid(),
@@ -794,7 +806,13 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
-        // Load the OpenStack connection.
+        // The environment is checked first, because the next step creates a real bucket in a
+        // real project: a refusal that arrived after Keystone had made it would leave a bucket
+        // behind that no link in EntKube points at.
+        await EnsureOwnEnvironmentAsync(db, tenantId, environmentId, ct);
+
+        // Load the OpenStack connection — under this tenant, so another tenant's project is
+        // never the one asked to make the bucket.
 
         OpenStackConnection connection = await db.OpenStackConnections
             .FirstOrDefaultAsync(c => c.Id == openStackConnectionId && c.TenantId == tenantId, ct)
@@ -1106,8 +1124,12 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
         {
             using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+            // Only the link's own tenant's connection counts. A link that somehow carries a
+            // stranger's connection id must not authenticate against their project or leave
+            // through their egress; it is treated as having no connection and falls back to
+            // the stored EC2 credentials below.
             OpenStackConnection? connection = await db.OpenStackConnections
-                .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value, ct);
+                .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value && c.TenantId == link.TenantId, ct);
 
             if (connection is not null)
             {
@@ -1366,10 +1388,46 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
 
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
+        // The connection is looked up under the link's own tenant. Another tenant's connection
+        // is the same as no connection at all: their proxy, relay or egress agent is never
+        // the way our bucket traffic leaves.
         OpenStackConnection? connection = await db.OpenStackConnections
-            .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value, ct);
+            .FirstOrDefaultAsync(c => c.Id == link.OpenStackConnectionId.Value && c.TenantId == link.TenantId, ct);
 
         return connection is null ? null : await keystone.ResolveEgressAsync(connection, ct);
+    }
+
+    /// <summary>
+    /// Refuses an environment id that is not one of this tenant's. Every caller that files a
+    /// link under an environment asks this before writing, so a public caller cannot file our
+    /// bucket under somebody else's environment.
+    /// </summary>
+    private static async Task EnsureOwnEnvironmentAsync(
+        ApplicationDbContext db, Guid tenantId, Guid environmentId, CancellationToken ct)
+    {
+        bool owned = await db.Set<Data.Environment>()
+            .AnyAsync(e => e.Id == environmentId && e.TenantId == tenantId, ct);
+
+        if (!owned)
+        {
+            throw new InvalidOperationException("Environment not found.");
+        }
+    }
+
+    /// <summary>
+    /// Refuses an OpenStack connection id that is not one of this tenant's. The message matches
+    /// the one provisioning already gives, so the Storage tab shows the same words either way.
+    /// </summary>
+    private static async Task EnsureOwnOpenStackConnectionAsync(
+        ApplicationDbContext db, Guid tenantId, Guid openStackConnectionId, CancellationToken ct)
+    {
+        bool owned = await db.OpenStackConnections
+            .AnyAsync(c => c.Id == openStackConnectionId && c.TenantId == tenantId, ct);
+
+        if (!owned)
+        {
+            throw new InvalidOperationException("OpenStack connection not found.");
+        }
     }
 
     /// <summary>
@@ -1414,22 +1472,35 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
     private async Task<string?> ResolveMinioKubeconfigAsync(StorageLink link, CancellationToken ct)
     {
         if (link.Provider is not (StorageProvider.MinIO or StorageProvider.CubeFS))
+        {
             return null;
+        }
 
         // Only proxy through K8s for internal cluster-local endpoints.
         // External endpoints are reached directly — no proxy needed.
-        if (KubernetesS3Proxy.ParseInternalServiceUrl(link.Endpoint ?? "") is null)
-            return null;
+        (string Service, string Namespace, int Port)? parsed = KubernetesS3Proxy.ParseInternalServiceUrl(link.Endpoint ?? "");
 
-        // Fast path: ComponentId was set at registration time.
-        string? kubeconfig = link.Component?.Cluster?.Kubeconfig;
+        if (parsed is null)
+        {
+            return null;
+        }
+
+        // Fast path: ComponentId was set at registration time. But the cluster that component
+        // sits on must be the link's own tenant's — the kubeconfig is materialised under the
+        // cluster's tenant, not ours, so without this check a link carrying a stranger's
+        // component id would have its S3 calls proxied with their cluster credential. A
+        // foreign component is treated as if the link had none: we fall through to the same
+        // tenant-scoped search that older links use, which can only find our own clusters.
+        KubernetesCluster? linkedCluster = link.Component?.Cluster;
+        string? kubeconfig = linkedCluster?.TenantId == link.TenantId ? linkedCluster?.Kubeconfig : null;
+
         if (!string.IsNullOrWhiteSpace(kubeconfig))
+        {
             return kubeconfig;
+        }
 
         // Fallback for links registered before ComponentId tracking.
-        // Parse the namespace from the internal endpoint and find a matching cluster.
-        var parsed = KubernetesS3Proxy.ParseInternalServiceUrl(link.Endpoint ?? "");
-
+        // Use the namespace from the internal endpoint to find a matching cluster.
         using ApplicationDbContext db = dbFactory.CreateDbContext();
 
         IQueryable<ClusterComponent> query = db.ClusterComponents
@@ -1439,9 +1510,10 @@ public class StorageService(IDbContextFactory<ApplicationDbContext> dbFactory, V
                 && c.Status == ComponentStatus.Installed
                 && c.Cluster.KubeconfigSecretId != null);
 
-        // Prefer the component whose namespace matches the endpoint namespace.
-        if (parsed is not null)
-            query = query.OrderByDescending(c => c.Namespace == parsed.Value.Namespace);
+        // Prefer the component whose namespace matches the endpoint namespace. The endpoint was
+        // already parsed above (an unparseable one never gets this far), so this always applies.
+        string endpointNamespace = parsed.Value.Namespace;
+        query = query.OrderByDescending(c => c.Namespace == endpointNamespace);
 
         ClusterComponent? component = await query.FirstOrDefaultAsync(ct);
         return component?.Cluster?.Kubeconfig;
