@@ -47,6 +47,7 @@ internal static class DataServicesServices
         services.AddScoped<RegisteredPostgresService>();
         services.AddScoped<OpenStackS3Service>();
         services.AddScoped<StorageService>();
+        services.AddScoped<EntKube.Contracts.DataServices.IStorageOperations, EntKube.Web.Modules.Api.StorageOperationsApi>();
         services.AddScoped<StorageLinkClientFactory>();
         services.AddScoped<StorageBrowserService>();
         services.AddScoped<RabbitMQService>();

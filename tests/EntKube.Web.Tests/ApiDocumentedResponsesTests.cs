@@ -79,8 +79,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>27 → 32: deleting an Elasticsearch cluster, re-applying and deleting a user, and
     /// unbinding and syncing a binding. Making a user and changing its access are not among them:
     /// they answer the user as it now is.</para>
+    ///
+    /// <para>32 → 39: setting a bucket's CORS rules and policy, rotating a Cleura link's keys,
+    /// unbinding and syncing a storage binding, and deleting a link or a Cleura bucket. Binding and
+    /// creating are not among them: they answer the binding or the link as it now is.</para>
     /// </summary>
-    private const int BodylessSuccesses = 32;
+    private const int BodylessSuccesses = 39;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -445,6 +449,20 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings"] = ["400", "409", "422"],
             ["DELETE /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}"] = ["422"],
             ["POST /api/v1/deployments/{deploymentId}/elasticsearch-bindings/{bindingId}/sync"] = ["422"],
+            ["GET /api/v1/storage-links/{storageLinkId}/buckets"] = ["409", "422"],
+            ["GET /api/v1/storage-links/{storageLinkId}/cors"] = ["409", "422"],
+            ["GET /api/v1/storage-links/{storageLinkId}/policy"] = ["409", "422"],
+            ["PUT /api/v1/storage-links/{storageLinkId}/cors"] = ["400", "409", "422"],
+            ["PUT /api/v1/storage-links/{storageLinkId}/policy"] = ["400", "409", "422"],
+            ["POST /api/v1/storage-links/{storageLinkId}/rotate-credentials"] = ["409", "422"],
+            ["POST /api/v1/deployments/{deploymentId}/storage-bindings"] = ["400", "409", "422"],
+            ["DELETE /api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}"] = ["422"],
+            ["POST /api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}/sync"] = ["422"],
+            ["POST /api/v1/storage-links"] = ["400", "422"],
+            ["POST /api/v1/storage-links/cleura-buckets"] = ["400", "409", "422"],
+            ["POST /api/v1/storage-links/cubefs-buckets"] = ["400", "409", "422"],
+            ["DELETE /api/v1/storage-links/{storageLinkId}"] = ["409", "422"],
+            ["DELETE /api/v1/storage-links/{storageLinkId}/bucket"] = ["409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

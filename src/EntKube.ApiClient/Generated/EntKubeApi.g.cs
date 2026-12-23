@@ -948,6 +948,25 @@ public sealed record ChartInput
     public string? Version { get; init; }
 }
 
+/// <summary>The <c>CleuraBucketInput</c> schema, as the document defines it.</summary>
+public sealed record CleuraBucketInput
+{
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("openStackConnectionId")]
+    public Guid OpenStackConnectionId { get; init; }
+
+    [JsonPropertyName("bucketName")]
+    public string? BucketName { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
+}
+
 /// <summary>The <c>ClusterRateResponse</c> schema, as the document defines it.</summary>
 public sealed record ClusterRateResponse
 {
@@ -1603,6 +1622,34 @@ public sealed record CostRunRateResponse
 
     [JsonPropertyName("namespaces")]
     public IReadOnlyList<CostNamespaceResponse?>? Namespaces { get; init; }
+}
+
+/// <summary>The <c>CubeFsBucketInput</c> schema, as the document defines it.</summary>
+public sealed record CubeFsBucketInput
+{
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("componentId")]
+    public Guid ComponentId { get; init; }
+
+    [JsonPropertyName("bucketName")]
+    public string? BucketName { get; init; }
+
+    [JsonPropertyName("endpoint")]
+    public string? Endpoint { get; init; }
+
+    [JsonPropertyName("accessKey")]
+    public string? AccessKey { get; init; }
+
+    [JsonPropertyName("secretKey")]
+    public string? SecretKey { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
 }
 
 /// <summary>The <c>CustomKyvernoPolicyInput</c> schema, as the document defines it.</summary>
@@ -4346,6 +4393,237 @@ public sealed record SloResponse
     public bool IsBreached { get; init; }
 }
 
+/// <summary>The <c>StorageBindingInput</c> schema, as the document defines it.</summary>
+public sealed record StorageBindingInput
+{
+    [JsonPropertyName("storageLinkId")]
+    public Guid StorageLinkId { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+}
+
+/// <summary>The <c>StorageBindingListResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageBindingListResponse
+{
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<StorageBindingResponse?>? Bindings { get; init; }
+}
+
+/// <summary>The <c>StorageBindingResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageBindingResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("storageLinkId")]
+    public Guid StorageLinkId { get; init; }
+
+    [JsonPropertyName("storageLinkName")]
+    public string? StorageLinkName { get; init; }
+
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("deploymentId")]
+    public Guid DeploymentId { get; init; }
+
+    [JsonPropertyName("deploymentName")]
+    public string? DeploymentName { get; init; }
+
+    [JsonPropertyName("appId")]
+    public Guid AppId { get; init; }
+
+    [JsonPropertyName("appName")]
+    public string? AppName { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("secretName")]
+    public string? SecretName { get; init; }
+
+    [JsonPropertyName("syncEnabled")]
+    public bool SyncEnabled { get; init; }
+
+    [JsonPropertyName("lastSyncedAt")]
+    public DateTime? LastSyncedAt { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>StorageBucketListResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageBucketListResponse
+{
+    [JsonPropertyName("buckets")]
+    public IReadOnlyList<StorageBucketResponse?>? Buckets { get; init; }
+}
+
+/// <summary>The <c>StorageBucketResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageBucketResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime? CreatedAt { get; init; }
+}
+
+/// <summary>The <c>StorageCorsInput</c> schema, as the document defines it.</summary>
+public sealed record StorageCorsInput
+{
+    [JsonPropertyName("rules")]
+    public IReadOnlyList<StorageCorsRuleInput?>? Rules { get; init; }
+}
+
+/// <summary>The <c>StorageCorsResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageCorsResponse
+{
+    [JsonPropertyName("rules")]
+    public IReadOnlyList<StorageCorsRuleResponse?>? Rules { get; init; }
+}
+
+/// <summary>The <c>StorageCorsRuleInput</c> schema, as the document defines it.</summary>
+public sealed record StorageCorsRuleInput
+{
+    [JsonPropertyName("allowedOrigins")]
+    public IReadOnlyList<string?>? AllowedOrigins { get; init; }
+
+    [JsonPropertyName("allowedMethods")]
+    public IReadOnlyList<string?>? AllowedMethods { get; init; }
+
+    [JsonPropertyName("allowedHeaders")]
+    public IReadOnlyList<string?>? AllowedHeaders { get; init; }
+
+    [JsonPropertyName("maxAgeSeconds")]
+    public int? MaxAgeSeconds { get; init; }
+}
+
+/// <summary>The <c>StorageCorsRuleResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageCorsRuleResponse
+{
+    [JsonPropertyName("allowedOrigins")]
+    public IReadOnlyList<string?>? AllowedOrigins { get; init; }
+
+    [JsonPropertyName("allowedMethods")]
+    public IReadOnlyList<string?>? AllowedMethods { get; init; }
+
+    [JsonPropertyName("allowedHeaders")]
+    public IReadOnlyList<string?>? AllowedHeaders { get; init; }
+
+    [JsonPropertyName("maxAgeSeconds")]
+    public int MaxAgeSeconds { get; init; }
+}
+
+/// <summary>The <c>StorageLinkDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageLinkDetailResponse
+{
+    [JsonPropertyName("link")]
+    public StorageLinkResponse? Link { get; init; }
+
+    [JsonPropertyName("bindings")]
+    public IReadOnlyList<StorageBindingResponse?>? Bindings { get; init; }
+
+    [JsonPropertyName("componentBindingCount")]
+    public int ComponentBindingCount { get; init; }
+}
+
+/// <summary>The <c>StorageLinkInput</c> schema, as the document defines it.</summary>
+public sealed record StorageLinkInput
+{
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("endpoint")]
+    public string? Endpoint { get; init; }
+
+    [JsonPropertyName("bucketName")]
+    public string? BucketName { get; init; }
+
+    [JsonPropertyName("region")]
+    public string? Region { get; init; }
+
+    [JsonPropertyName("accessKey")]
+    public string? AccessKey { get; init; }
+
+    [JsonPropertyName("secretKey")]
+    public string? SecretKey { get; init; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
+}
+
+/// <summary>The <c>StorageLinkListResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageLinkListResponse
+{
+    [JsonPropertyName("links")]
+    public IReadOnlyList<StorageLinkResponse?>? Links { get; init; }
+}
+
+/// <summary>The <c>StorageLinkResponse</c> schema, as the document defines it.</summary>
+public sealed record StorageLinkResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("provider")]
+    public string? Provider { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("endpoint")]
+    public string? Endpoint { get; init; }
+
+    [JsonPropertyName("bucketName")]
+    public string? BucketName { get; init; }
+
+    [JsonPropertyName("region")]
+    public string? Region { get; init; }
+
+    [JsonPropertyName("componentId")]
+    public Guid? ComponentId { get; init; }
+
+    [JsonPropertyName("openStackConnectionId")]
+    public Guid? OpenStackConnectionId { get; init; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
+
+    [JsonPropertyName("bindingCount")]
+    public int BindingCount { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>The <c>StoragePolicyInput</c> schema, as the document defines it.</summary>
+public sealed record StoragePolicyInput
+{
+    [JsonPropertyName("policy")]
+    public string? Policy { get; init; }
+}
+
+/// <summary>The <c>StoragePolicyResponse</c> schema, as the document defines it.</summary>
+public sealed record StoragePolicyResponse
+{
+    [JsonPropertyName("policy")]
+    public string? Policy { get; init; }
+}
+
 /// <summary>The <c>SupplyChainImageResponse</c> schema, as the document defines it.</summary>
 public sealed record SupplyChainImageResponse
 {
@@ -4850,6 +5128,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<RedisBindingResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/storage-bindings</c></summary>
+    public async Task<ApiResponse<StorageBindingResponse>> AddStorageBindingAsync(
+        Guid deploymentId, StorageBindingInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/storage-bindings";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<StorageBindingResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/tickets/{number}/notes</c></summary>
     public async Task<ApiResponse<OkResponse>> AddTicketNoteAsync(
         int number, TicketNoteInput body, CancellationToken ct = default)
@@ -5050,6 +5338,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<BlueprintCaptureResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/storage-links/cleura-buckets</c></summary>
+    public async Task<ApiResponse<StorageLinkResponse>> CreateCleuraBucketAsync(
+        CleuraBucketInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/cleura-buckets";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<StorageLinkResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/storage-links/cubefs-buckets</c></summary>
+    public async Task<ApiResponse<StorageLinkResponse>> CreateCubeFsBucketAsync(
+        CubeFsBucketInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/cubefs-buckets";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<StorageLinkResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/elasticsearch-clusters</c></summary>
     public async Task<ApiResponse<ElasticsearchClusterResponse>> CreateElasticsearchClusterAsync(
         ElasticsearchClusterInput body, CancellationToken ct = default)
@@ -5130,6 +5438,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<RedisClusterResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/storage-links</c></summary>
+    public async Task<ApiResponse<StorageLinkResponse>> CreateStorageLinkAsync(
+        StorageLinkInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<StorageLinkResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/apps/{appId}/secrets/{secretId}</c></summary>
     public async Task<ApiResponse> DeleteAppSecretAsync(
         Guid appId, Guid secretId, CancellationToken ct = default)
@@ -5155,6 +5473,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid blueprintId, CancellationToken ct = default)
     {
         string path = $"/api/v1/blueprints/{Uri.EscapeDataString(blueprintId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/storage-links/{storageLinkId}/bucket</c></summary>
+    public async Task<ApiResponse> DeleteCleuraBucketAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/bucket";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -5245,6 +5573,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid redisClusterId, CancellationToken ct = default)
     {
         string path = $"/api/v1/redis-clusters/{Uri.EscapeDataString(redisClusterId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/storage-links/{storageLinkId}</c></summary>
+    public async Task<ApiResponse> DeleteStorageLinkAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -5444,6 +5782,36 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<RedisClusterDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/storage-links/{storageLinkId}/cors</c></summary>
+    public async Task<ApiResponse<StorageCorsResponse>> GetStorageCorsAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/cors";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<StorageCorsResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/storage-links/{storageLinkId}</c></summary>
+    public async Task<ApiResponse<StorageLinkDetailResponse>> GetStorageLinkAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<StorageLinkDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/storage-links/{storageLinkId}/policy</c></summary>
+    public async Task<ApiResponse<StoragePolicyResponse>> GetStoragePolicyAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/policy";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<StoragePolicyResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/tickets/{number}</c></summary>
@@ -5887,6 +6255,37 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<IReadOnlyList<SloResponse?>>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/deployments/{deploymentId}/storage-bindings</c></summary>
+    public async Task<ApiResponse<StorageBindingListResponse>> ListStorageBindingsAsync(
+        Guid deploymentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/storage-bindings";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<StorageBindingListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/storage-links/{storageLinkId}/buckets</c></summary>
+    public async Task<ApiResponse<StorageBucketListResponse>> ListStorageBucketsAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/buckets";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<StorageBucketListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/storage-links</c></summary>
+    public async Task<ApiResponse<StorageLinkListResponse>> ListStorageLinksAsync(
+        Guid? environmentId = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links" + EntKubeApiClient.QueryString(
+            ("environmentId", environmentId?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<StorageLinkListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/supply-chain</c></summary>
     public async Task<ApiResponse<SupplyChainReportResponse>> ListSupplyChainFindingsAsync(
         CancellationToken ct = default)
@@ -6131,6 +6530,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<RedisBindingRemovedResponse>.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}</c></summary>
+    public async Task<ApiResponse> RemoveStorageBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/storage-bindings/{Uri.EscapeDataString(bindingId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/tickets/{number}/tags/{tag}</c></summary>
     public async Task<ApiResponse<TicketTagsResponse>> RemoveTicketTagAsync(
         int number, string tag, CancellationToken ct = default)
@@ -6247,6 +6656,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid postgresClusterId, Guid databaseId, CancellationToken ct = default)
     {
         string path = $"/api/v1/postgres-clusters/{Uri.EscapeDataString(postgresClusterId.ToString())}/databases/{Uri.EscapeDataString(databaseId.ToString())}/rotate-password";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/storage-links/{storageLinkId}/rotate-credentials</c></summary>
+    public async Task<ApiResponse> RotateStorageCredentialsAsync(
+        Guid storageLinkId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/rotate-credentials";
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse.From(result);
@@ -6496,6 +6915,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<RedisBindingResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/storage-links/{storageLinkId}/cors</c></summary>
+    public async Task<ApiResponse> SetStorageCorsAsync(
+        Guid storageLinkId, StorageCorsInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/cors";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/storage-links/{storageLinkId}/policy</c></summary>
+    public async Task<ApiResponse> SetStoragePolicyAsync(
+        Guid storageLinkId, StoragePolicyInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}/policy";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse<OkResponse>> SetTicketReminderAsync(
         int number, TicketReminderInput body, CancellationToken ct = default)
@@ -6612,6 +7051,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid deploymentId, Guid bindingId, CancellationToken ct = default)
     {
         string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/redis-bindings/{Uri.EscapeDataString(bindingId.ToString())}/sync";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/deployments/{deploymentId}/storage-bindings/{bindingId}/sync</c></summary>
+    public async Task<ApiResponse> SyncStorageBindingAsync(
+        Guid deploymentId, Guid bindingId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/deployments/{Uri.EscapeDataString(deploymentId.ToString())}/storage-bindings/{Uri.EscapeDataString(bindingId.ToString())}/sync";
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse.From(result);

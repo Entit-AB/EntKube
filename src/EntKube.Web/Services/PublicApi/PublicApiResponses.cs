@@ -3164,3 +3164,92 @@ public sealed record ElasticsearchClusterDetailResponse(
                 live.Ready, live.Health, live.Phase, live.AvailableNodes, live.PodsReady, live.PodsTotal, live.KibanaHealth),
             d.LiveError);
 }
+
+/// <summary>
+/// A tenant's storage link: a bucket somewhere, and where it is reached. <c>provider</c> is CleuraS3,
+/// CubeFS, MinIO, AwsS3 or AzureStorage; <c>openStackConnectionId</c> is set for a Cleura link,
+/// <c>componentId</c> for a CubeFS one. <c>bindingCount</c> counts what is bound to it, apps and
+/// components alike. Never a key: the link's access key and secret key stay in the vault.
+/// </summary>
+public sealed record StorageLinkResponse(
+    Guid Id,
+    string Name,
+    string Provider,
+    Guid EnvironmentId,
+    string EnvironmentName,
+    string? Endpoint,
+    string? BucketName,
+    string? Region,
+    Guid? ComponentId,
+    Guid? OpenStackConnectionId,
+    string? Notes,
+    int BindingCount,
+    DateTime CreatedAt)
+{
+    public static StorageLinkResponse From(EntKube.Contracts.DataServices.StorageLinkView l) =>
+        new(l.Id, l.Name, l.Provider, l.EnvironmentId, l.EnvironmentName, l.Endpoint, l.BucketName, l.Region,
+            l.ComponentId, l.OpenStackConnectionId, l.Notes, l.BindingCount, l.CreatedAt);
+}
+
+/// <summary>The tenant's storage links.</summary>
+public sealed record StorageLinkListResponse(IReadOnlyList<StorageLinkResponse> Links);
+
+/// <summary>
+/// A deployment's binding to a storage link: the Secret in the deployment's namespace the link's
+/// STORAGE_* keys are written into, and when they last were. Never a key.
+/// </summary>
+public sealed record StorageBindingResponse(
+    Guid Id,
+    Guid StorageLinkId,
+    string StorageLinkName,
+    string Provider,
+    Guid DeploymentId,
+    string DeploymentName,
+    Guid AppId,
+    string AppName,
+    string Namespace,
+    string SecretName,
+    bool SyncEnabled,
+    DateTime? LastSyncedAt,
+    DateTime CreatedAt)
+{
+    public static StorageBindingResponse From(EntKube.Contracts.DataServices.StorageBindingView b) =>
+        new(b.Id, b.StorageLinkId, b.StorageLinkName, b.Provider, b.DeploymentId, b.DeploymentName, b.AppId, b.AppName,
+            b.Namespace, b.SecretName, b.SyncEnabled, b.LastSyncedAt, b.CreatedAt);
+}
+
+/// <summary>A deployment's storage bindings.</summary>
+public sealed record StorageBindingListResponse(IReadOnlyList<StorageBindingResponse> Bindings);
+
+/// <summary>
+/// One storage link with the apps bound to it. Components bound to it (a backup target, say) are
+/// counted in <c>componentBindingCount</c>, not listed.
+/// </summary>
+public sealed record StorageLinkDetailResponse(
+    StorageLinkResponse Link,
+    IReadOnlyList<StorageBindingResponse> Bindings,
+    int ComponentBindingCount)
+{
+    public static StorageLinkDetailResponse From(EntKube.Contracts.DataServices.StorageLinkDetailView d) =>
+        new(StorageLinkResponse.From(d.Link), [.. d.Bindings.Select(StorageBindingResponse.From)], d.ComponentBindingCount);
+}
+
+/// <summary>A bucket the object store lists for a link, and when it was made when the store says.</summary>
+public sealed record StorageBucketResponse(string Name, DateTime? CreatedAt);
+
+/// <summary>The buckets a link's object store lists.</summary>
+public sealed record StorageBucketListResponse(IReadOnlyList<StorageBucketResponse> Buckets);
+
+/// <summary>One CORS rule on a bucket: the web origins, methods and headers it allows, and how long a browser may remember that.</summary>
+public sealed record StorageCorsRuleResponse(
+    IReadOnlyList<string> AllowedOrigins, IReadOnlyList<string> AllowedMethods, IReadOnlyList<string> AllowedHeaders, int MaxAgeSeconds);
+
+/// <summary>A bucket's CORS rules, as the object store reports them; none when it has none.</summary>
+public sealed record StorageCorsResponse(IReadOnlyList<StorageCorsRuleResponse> Rules)
+{
+    public static StorageCorsResponse From(EntKube.Contracts.DataServices.StorageCorsView c) =>
+        new([.. c.Rules.Select(r => new StorageCorsRuleResponse(r.AllowedOrigins, r.AllowedMethods, r.AllowedHeaders, r.MaxAgeSeconds))]);
+}
+
+/// <summary>A bucket's policy, the JSON document as the object store holds it; null when it has none.</summary>
+public sealed record StoragePolicyResponse(string? Policy);
