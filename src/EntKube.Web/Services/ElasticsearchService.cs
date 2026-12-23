@@ -2877,22 +2877,54 @@ public class ElasticsearchService(
         // One action, one acknowledgment: everything below is one decision.
         using IDisposable operation = gate.BeginOperation("delete an Elasticsearch user");
 
+        // A Job inside the cluster takes the user and its role off Elasticsearch. Until it says it
+        // has, the user may still be there with its rights, and its password still opens the
+        // cluster — so the user is kept, with its password Secret, and the operator is told why,
+        // rather than shown a user that is gone from EntKube but not from Elasticsearch. The Job
+        // counts a user that is already gone as removed, so trying again is always safe.
+
+        string configMap = UserConfigMapName(cluster, user, "delete");
+        string jobName = JobName(cluster, $"user-del-{user.Username}");
+        JobOutcome outcome;
+        string log;
+
         try
         {
-            string configMap = UserConfigMapName(cluster, user, "delete");
-            string jobName = JobName(cluster, $"user-del-{user.Username}");
-
             await client.ApplyManifestAsync(
                 BuildScriptConfigMap(cluster, configMap, BuildUserDeleteScript(cluster, user)), ct);
             await client.ApplyManifestAsync(
                 BuildElasticsearchJobManifest(cluster, jobName, configMap), ct);
-            await WaitForJobAsync(cluster, jobName, client, ct);
+            (outcome, log) = await WaitForJobAsync(cluster, jobName, client, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"'{user.Username}' could not be removed from Elasticsearch, so it is kept: {ex.Message}", ex);
+        }
 
+        if (outcome == JobOutcome.Failed)
+        {
+            throw new InvalidOperationException(
+                $"'{user.Username}' could not be removed from Elasticsearch, so it is kept. Elasticsearch said:\n"
+                + Truncate(log, 1200));
+        }
+
+        if (outcome == JobOutcome.StillRunning)
+        {
+            throw new InvalidOperationException(
+                $"The job '{jobName}' that removes '{user.Username}' is still running — the cluster may still be "
+                + "starting — so the user is kept. Delete it again once the cluster is up.");
+        }
+
+        // The user is off Elasticsearch, so the password in its Secret opens nothing any more.
+        // Removing the Secret is tidying, and does not hold the delete up.
+        try
+        {
             await client.DeleteManifestAsync("secret", user.CredentialsSecretName, cluster.Namespace, ct);
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Removing Elasticsearch user {User} from the cluster failed", user.Username);
+            logger.LogWarning(ex, "Removing the password Secret of Elasticsearch user {User} failed", user.Username);
         }
 
         db.ElasticsearchUsers.Remove(user);
