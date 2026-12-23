@@ -2641,6 +2641,11 @@ public class ElasticsearchService(
 
         ValidateUsername(username);
 
+        if (UsernameTakenBySomeoneElse(cluster, username) is { } taken)
+        {
+            throw new InvalidOperationException(taken);
+        }
+
         if (string.IsNullOrWhiteSpace(indexPattern))
             throw new InvalidOperationException(
                 "An index pattern is required. A user with access to everything is the superuser this exists to avoid.");
@@ -3176,6 +3181,41 @@ public class ElasticsearchService(
 
         db.ElasticsearchBindings.Remove(binding);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// The users Elasticsearch keeps for itself. Their passwords are its own, and it refuses a change
+    /// to them — but only once EntKube has recorded the user and run a Job to ask.
+    /// </summary>
+    private static readonly HashSet<string> ReservedUsernames = new(StringComparer.Ordinal)
+    {
+        "elastic", "kibana", "kibana_system", "logstash_system", "beats_system", "apm_system", "remote_monitoring_user",
+    };
+
+    /// <summary>
+    /// Why <paramref name="username"/> belongs to someone else on this cluster, or null when it is
+    /// free to take.
+    ///
+    /// <para>Besides Elasticsearch's reserved users, two names are EntKube's own. Its metrics
+    /// exporter signs in as <c>{cluster}-exporter</c>, so a user of that name would take over its
+    /// account. And the exporter's role is <c>entkube-exporter</c>, the role name a user called
+    /// <c>exporter</c> would get: creating one would rewrite the exporter's read-only role with the
+    /// user's index rights, and deleting it would take the exporter's role away.</para>
+    /// </summary>
+    public static string? UsernameTakenBySomeoneElse(ElasticsearchCluster cluster, string username)
+    {
+        if (ReservedUsernames.Contains(username))
+        {
+            return $"'{username}' is one of Elasticsearch's own users, and keeps its own password. Choose another name.";
+        }
+
+        // A user's role is "entkube-{username}", so "exporter" would be given the exporter's role.
+        if (username == cluster.ExporterUsername || username == "exporter")
+        {
+            return $"'{username}' is what EntKube's metrics exporter uses on this cluster, for its user or for its role. Choose another name.";
+        }
+
+        return null;
     }
 
     private static void ValidateUsername(string username)
