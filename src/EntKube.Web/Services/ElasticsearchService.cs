@@ -3163,6 +3163,11 @@ public class ElasticsearchService(
             .FirstOrDefaultAsync(b => b.Id == bindingId && b.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("Binding not found.");
 
+        // The binding handed the app the password of a user that outlives it — the user is the
+        // cluster's, and other apps may connect as it too. So what undoes the binding is taking that
+        // password back out of the app. Until it is out, the app can still connect, and the binding
+        // is kept rather than shown gone; the operator is told why.
+
         try
         {
             // Its own keys, not the Secret: the app may have pointed this binding at the
@@ -3174,9 +3179,11 @@ public class ElasticsearchService(
                 $"Remove Elasticsearch credentials from '{binding.KubernetesSecretName}'",
                 ct);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Removing the binding Secret {Secret} failed", binding.KubernetesSecretName);
+            throw new InvalidOperationException(
+                $"The Elasticsearch credentials could not be taken out of '{binding.KubernetesSecretName}', so the binding is "
+                + $"kept: the app still holds a password that opens the cluster. {ex.Message}", ex);
         }
 
         db.ElasticsearchBindings.Remove(binding);
