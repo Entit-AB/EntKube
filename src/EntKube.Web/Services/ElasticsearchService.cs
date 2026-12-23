@@ -3043,9 +3043,29 @@ public class ElasticsearchService(
     {
         using DataServicesDbContext db = dbFactory.CreateDbContext();
 
+        // Everything the binding joins must be this tenant's: the Elasticsearch cluster whose
+        // namespace holds the user's password, the user the app connects as, and the deployment the
+        // credentials go to. Asked before anything is recorded, a stranger's cluster or app leaves
+        // nothing behind.
+
+        ElasticsearchCluster cluster = await db.ElasticsearchClusters.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == clusterId && c.TenantId == tenantId, ct)
+            ?? throw new InvalidOperationException("Elasticsearch cluster not found.");
+
         if (!await db.ElasticsearchUsers.AnyAsync(
                 u => u.Id == userId && u.ElasticsearchClusterId == clusterId && u.TenantId == tenantId, ct))
             throw new InvalidOperationException("Pick a user on this cluster for the application to connect as.");
+
+        EntKube.Contracts.Delivery.DeploymentSummary deployment =
+            await delivery.GetDeploymentAsync(tenantId, appDeploymentId, ct)
+            ?? throw new InvalidOperationException("App deployment not found.");
+
+        // And EntKube must have a way into both Kubernetes clusters: the search cluster's, where the
+        // password is read, and the app's, where its Secret goes. Without either, the first sync
+        // could not write anything, and a binding that never wrote anything would be left behind.
+
+        await ClusterFor(tenantId, cluster.KubernetesClusterId, ct);
+        await ClusterFor(tenantId, deployment.ClusterId, ct);
 
         ElasticsearchBinding binding = new()
         {
