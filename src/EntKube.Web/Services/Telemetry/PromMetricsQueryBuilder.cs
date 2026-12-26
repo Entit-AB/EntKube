@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using EntKube.Telemetry;
 
 namespace EntKube.Web.Services.Telemetry;
@@ -192,8 +193,36 @@ public static class PromMetricsQueryBuilder
          : s.Labels.TryGetValue(scraped, out string? b) && !string.IsNullOrEmpty(b) ? b
          : "(unlabeled)";
 
+    /// <summary>
+    /// Prometheus's own rule for a metric name: a letter, <c>_</c> or <c>:</c>, then letters,
+    /// digits, <c>_</c> and <c>:</c>. <c>\z</c>, not <c>$</c>: in .NET <c>$</c> also matches
+    /// before a trailing newline, which would let <c>"up\n"</c> through.
+    /// </summary>
+    private static readonly Regex MetricNameRule =
+        new Regex(@"^[a-zA-Z_:][a-zA-Z0-9_:]*\z", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is a metric name and nothing more. The name is the one
+    /// word of the explorer's query that is written bare rather than inside quotes, so anything
+    /// else — a selector, an <c>or</c>, a bracket — would be PromQL of the caller's own, and in
+    /// the customer portal a selector of its own carries no namespace fence.
+    /// </summary>
+    public static bool IsMetricName(string? name) => name is not null && MetricNameRule.IsMatch(name);
+
+    /// <summary>The refusal a caller shows when <see cref="IsMetricName"/> says no.</summary>
+    public static string NotAMetricName(string? name) =>
+        $"\"{name}\" is not a metric name. A metric name is letters, digits, '_' and ':', and does not start with a digit.";
+
     private static string Union(string metric, IReadOnlyList<string> selectors, int rateWindowSeconds, bool counter)
     {
+        // The metric name is pasted into the query as it stands, so before anything is written
+        // we make sure it is only a name. A caller that checked first never gets here with
+        // anything else; one that did not gets an exception rather than a widened query.
+        if (!IsMetricName(metric))
+        {
+            throw new ArgumentException(NotAMetricName(metric), nameof(metric));
+        }
+
         string One(string selector) => counter
             ? $"rate({metric}{selector}[{rateWindowSeconds}s])"
             : $"{metric}{selector}";
@@ -211,7 +240,11 @@ public static class PromMetricsQueryBuilder
 
         if (namespaces is { Count: > 0 })
         {
-            string ns = Escape(string.Join("|", namespaces));
+            // The namespaces become one regular expression of alternatives, so each name is
+            // quoted for the regex first: a "|" or ".*" inside a name then matches itself, not
+            // every other namespace on the cluster. Kubernetes names have none of these
+            // characters, so an ordinary list reads exactly as it did.
+            string ns = Escape(string.Join("|", namespaces.Select(QuoteRegex)));
             otel.Add($"{NamespaceLabel}=~\"{ns}\"");
             scraped.Add($"{ScrapedNamespaceLabel}=~\"{ns}\"");
         }
@@ -235,6 +268,32 @@ public static class PromMetricsQueryBuilder
 
     private static string Wrap(IEnumerable<string> matchers) => "{" + string.Join(",", matchers) + "}";
 
+    /// <summary>
+    /// A value written as a PromQL double-quoted string literal: the backslash first (so the
+    /// escapes added after it are not doubled), then the double quote that would close the
+    /// string, then the newline PromQL does not allow raw inside one.
+    /// </summary>
     private static string Escape(string value) =>
-        new StringBuilder(value).Replace("\\", "\\\\").Replace("\"", "\\\"").ToString();
+        new StringBuilder(value).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").ToString();
+
+    /// <summary>
+    /// A value quoted for Prometheus's RE2 regex so it matches only itself — the same characters
+    /// Go's <c>regexp.QuoteMeta</c> escapes.
+    /// </summary>
+    private static string QuoteRegex(string value)
+    {
+        StringBuilder quoted = new StringBuilder(value.Length);
+
+        foreach (char c in value)
+        {
+            if (@"\.+*?()|[]{}^$".Contains(c))
+            {
+                quoted.Append('\\');
+            }
+
+            quoted.Append(c);
+        }
+
+        return quoted.ToString();
+    }
 }

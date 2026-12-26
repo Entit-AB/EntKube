@@ -83,6 +83,14 @@ public sealed class PromMetricsService(PrometheusService prometheus, ILogger<Pro
         int buckets = 60, CancellationToken ct = default,
         IReadOnlyList<string>? namespaces = null, string? podPattern = null)
     {
+        // The name comes from the page, and a browser can send any text in its place. Before
+        // anything is asked of the cluster — the counter lookup below asks too — we make sure it
+        // is only a metric name, and say so on the page when it is not.
+        if (!PromMetricsQueryBuilder.IsMetricName(name))
+        {
+            return KubernetesOperationResult<List<TimeSeriesDataPoint>>.Failure(PromMetricsQueryBuilder.NotAMetricName(name));
+        }
+
         IReadOnlyList<string> selectors = PromMetricsQueryBuilder.BuildSelectors(namespaces, podPattern, service);
         int rate = PromMetricsQueryBuilder.RateWindowSeconds(from, to, buckets);
         bool counter = await IsCounterAsync(name, namespaces, podPattern, service,
@@ -105,6 +113,13 @@ public sealed class PromMetricsService(PrometheusService prometheus, ILogger<Pro
         CancellationToken ct = default,
         IReadOnlyList<string>? namespaces = null, string? podPattern = null)
     {
+        // The same check as GetSeriesAsync: a name that is more than a name is refused here,
+        // as a message for the page, before the cluster is asked anything.
+        if (!PromMetricsQueryBuilder.IsMetricName(name))
+        {
+            return KubernetesOperationResult<List<MetricSeriesGroup>>.Failure(PromMetricsQueryBuilder.NotAMetricName(name));
+        }
+
         IReadOnlyList<string> selectors = PromMetricsQueryBuilder.BuildSelectors(namespaces, podPattern, service);
         int rate = PromMetricsQueryBuilder.RateWindowSeconds(from, to, buckets);
         bool counter = await IsCounterAsync(name, namespaces, podPattern, service,
