@@ -77,11 +77,20 @@ public sealed class RumSiteService(IDbContextFactory<TelemetryDbContext> dbFacto
             .ToListAsync(ct);
     }
 
-    public async Task<RumSite> CreateAsync(
+    /// <summary>Registers a site. Returns the site, or the problem (and no site) when it was refused.</summary>
+    public async Task<(RumSite? Site, string? Problem)> CreateAsync(
         Guid tenantId, string name, Guid? clusterId, string allowedOrigins, double sampleRate,
         CancellationToken ct = default, Guid? appId = null, bool feedbackEnabled = false)
     {
         using TelemetryDbContext db = dbFactory.CreateDbContext();
+
+        // A site's cluster is where a RUM alert rule on it files its incidents, so it must be one
+        // of this tenant's own (see IsOurClusterAsync below).
+        if (!await IsOurClusterAsync(db, tenantId, clusterId, ct))
+        {
+            return (null, ForeignClusterProblem);
+        }
+
         DateTime now = DateTime.UtcNow;
         RumSite site = new()
         {
@@ -100,16 +109,25 @@ public sealed class RumSiteService(IDbContextFactory<TelemetryDbContext> dbFacto
         };
         db.RumSites.Add(site);
         await db.SaveChangesAsync(ct);
-        return site;
+        return (site, null);
     }
 
-    public async Task UpdateAsync(
+    /// <summary>Changes a site. Returns the problem when it was refused, or null (also for a site that is gone).</summary>
+    public async Task<string?> UpdateAsync(
         Guid tenantId, Guid id, string name, Guid? clusterId, string allowedOrigins, double sampleRate, bool isEnabled,
         CancellationToken ct = default, Guid? appId = null, bool? feedbackEnabled = null)
     {
         using TelemetryDbContext db = dbFactory.CreateDbContext();
         RumSite? site = await db.RumSites.FirstOrDefaultAsync(s => s.Id == id && s.TenantId == tenantId, ct);
-        if (site is null) return;
+        if (site is null) return null;
+
+        // Moving a site onto somebody else's cluster is refused before anything changes, so the
+        // rest of the edit does not land half-way either.
+        if (!await IsOurClusterAsync(db, tenantId, clusterId, ct))
+        {
+            return ForeignClusterProblem;
+        }
+
         site.Name = name.Trim();
         site.ClusterId = clusterId;
         site.AppId = appId;
@@ -121,6 +139,7 @@ public sealed class RumSiteService(IDbContextFactory<TelemetryDbContext> dbFacto
         site.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         InvalidateCache();
+        return null;
     }
 
     /// <summary>Rotates the public key (invalidating the old snippet embed).</summary>
@@ -152,6 +171,25 @@ public sealed class RumSiteService(IDbContextFactory<TelemetryDbContext> dbFacto
 
         await db.RumSites.Where(s => s.Id == id && s.TenantId == tenantId).ExecuteDeleteAsync(ct);
         InvalidateCache();
+    }
+
+    private const string ForeignClusterProblem = "Choose one of this tenant's clusters.";
+
+    /// <summary>
+    /// Whether a site may be linked to this cluster. The page offers only the tenant's own, but the
+    /// value comes back from the browser. A RUM alert rule takes its site's cluster as the place to
+    /// file incidents, and the rule's own site decides when it fires — so a stranger's cluster here
+    /// would let us raise incidents, with our text, in their list. No cluster is always allowed.
+    /// </summary>
+    private static async Task<bool> IsOurClusterAsync(
+        TelemetryDbContext db, Guid tenantId, Guid? clusterId, CancellationToken ct)
+    {
+        if (clusterId is not Guid id)
+        {
+            return true;
+        }
+
+        return await db.KubernetesClusters.AnyAsync(c => c.Id == id && c.TenantId == tenantId, ct);
     }
 
     private static string NewPublicKey() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
