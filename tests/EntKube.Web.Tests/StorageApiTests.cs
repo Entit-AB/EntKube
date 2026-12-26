@@ -679,8 +679,10 @@ public sealed class StorageApiTests : IDisposable
         (HttpStatusCode reached, _, string raw) =
             await CallAsync("POST", $"/api/v1/storage-links/{mediaId}/rotate-credentials", StorageScope.Write);
 
+        // The AWS link has no OpenStack connection either, and that refusal names "Cleura" too, so
+        // the provider's own refusal is told apart by its words: an AWS link's keys are not EntKube's.
         aws.Should().Be(HttpStatusCode.Conflict, awsRaw);
-        awsRaw.Should().Contain("Cleura");
+        awsRaw.Should().Contain("Only a Cleura S3 link's keys are rotated here");
         theirs.Should().Be(HttpStatusCode.NotFound);
         noConnection.Should().Be(HttpStatusCode.Conflict, noConnectionRaw);
         noConnectionRaw.Should().Contain("OpenStack connection");
