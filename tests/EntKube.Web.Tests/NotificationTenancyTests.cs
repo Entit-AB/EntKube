@@ -59,8 +59,19 @@ public class NotificationTenancyTests : IDisposable
         http.Setup(f => f.CreateClient(It.IsAny<string>()))
             .Returns(() => new HttpClient(handler.Object));
 
+        // hooks.example.com does not resolve, and the outbound guard refuses what it cannot
+        // resolve. That refusal used to be counted as a channel notified; now that only real
+        // deliveries count, the made-up hosts have to be let through to reach the handler.
+
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Notifications:AllowPrivateWebhookTargets"] = "true",
+            })
+            .Build();
+
         sut = new NotificationService(
-            http.Object, dbFactory, new ConfigurationBuilder().Build(),
+            http.Object, dbFactory, configuration,
             NullLogger<NotificationService>.Instance);
     }
 
@@ -116,9 +127,9 @@ public class NotificationTenancyTests : IDisposable
 
         // ⚠️ The count is the assertion, not the webhook. Each tenant here has exactly one
         // enabled channel, so ReNotifyAsync returns the number of channels it dispatched to:
-        // 1 when the incident resolves, 0 when it does not. Asserting on the HTTP call instead
-        // would be asserting on this harness — a dispatch failure is caught and logged inside
-        // SendAsync, so the channel still counts as attempted either way.
+        // 1 when the incident resolves, 0 when it does not. The count is of real deliveries
+        // (see ReNotifyCountsTests), and this harness's webhook always answers OK, so a 0 here
+        // can only mean the incident was refused.
         int refused = await sut.ReNotifyAsync(them.Incident, us.Tenant);
 
         refused.Should().Be(0,
