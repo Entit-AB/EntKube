@@ -124,33 +124,16 @@ public class AlertRoutingService(IDbContextFactory<TelemetryDbContext> dbFactory
     {
         List<AlertRoutingRule> rules = await GetRulesAsync(tenantId, ct);
 
+        // The same question alert sync asks, so the page's answer is the one the alert would get.
+
         foreach (AlertRoutingRule rule in rules.Where(r => r.IsEnabled))
         {
-            if (rule.MatchClusterId.HasValue && rule.MatchClusterId != clusterId)
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchAlertName)
-                && !alertName.Contains(rule.MatchAlertName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchSeverity)
-                && !string.Equals(severity, rule.MatchSeverity, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchNamespace)
-                && !string.Equals(@namespace, rule.MatchNamespace, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchLabelKey) && labels is not null)
+            if (rule.Matches(clusterId, alertName, severity, @namespace, labels))
             {
-                if (!labels.TryGetValue(rule.MatchLabelKey, out string? labelVal)) continue;
-                if (!string.IsNullOrEmpty(rule.MatchLabelValue)
-                    && !string.Equals(labelVal, rule.MatchLabelValue, StringComparison.OrdinalIgnoreCase))
-                    continue;
+                return rule;
             }
-
-            return rule;
         }
+
         return null;
     }
 }
