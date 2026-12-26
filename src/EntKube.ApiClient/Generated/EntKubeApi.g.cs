@@ -57,6 +57,19 @@ public sealed record AdvisorFindingResponse
     public string? Customer { get; init; }
 }
 
+/// <summary>The <c>AlertFrequencyResponse</c> schema, as the document defines it.</summary>
+public sealed record AlertFrequencyResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("count")]
+    public int Count { get; init; }
+}
+
 /// <summary>The <c>AppCertificateInput</c> schema, as the document defines it.</summary>
 public sealed record AppCertificateInput
 {
@@ -1665,6 +1678,16 @@ public sealed record CustomKyvernoPolicyInput
     public string? Mode { get; init; }
 }
 
+/// <summary>The <c>DailyIncidentCountResponse</c> schema, as the document defines it.</summary>
+public sealed record DailyIncidentCountResponse
+{
+    [JsonPropertyName("date")]
+    public DateTime Date { get; init; }
+
+    [JsonPropertyName("count")]
+    public int Count { get; init; }
+}
+
 /// <summary>The <c>DeploymentDetailResponse</c> schema, as the document defines it.</summary>
 public sealed record DeploymentDetailResponse
 {
@@ -2410,6 +2433,47 @@ public sealed record FeedbackResponse
     public DateTime CreatedAt { get; init; }
 }
 
+/// <summary>The <c>FiringAlertListResponse</c> schema, as the document defines it.</summary>
+public sealed record FiringAlertListResponse
+{
+    [JsonPropertyName("alerts")]
+    public IReadOnlyList<FiringAlertResponse?>? Alerts { get; init; }
+}
+
+/// <summary>The <c>FiringAlertResponse</c> schema, as the document defines it.</summary>
+public sealed record FiringAlertResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("state")]
+    public string? State { get; init; }
+
+    [JsonPropertyName("fingerprint")]
+    public string? Fingerprint { get; init; }
+
+    [JsonPropertyName("runbookUrl")]
+    public string? RunbookUrl { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime EndsAt { get; init; }
+
+    [JsonPropertyName("labels")]
+    public object? Labels { get; init; }
+}
+
 /// <summary>The <c>GitSourceChangeResponse</c> schema, as the document defines it.</summary>
 public sealed record GitSourceChangeResponse
 {
@@ -2552,6 +2616,201 @@ public sealed record ImageSignatureRulesResponse
     public bool Required { get; init; }
 }
 
+/// <summary>The <c>IncidentAssigneeInput</c> schema, as the document defines it.</summary>
+public sealed record IncidentAssigneeInput
+{
+    [JsonPropertyName("assignee")]
+    public string? Assignee { get; init; }
+}
+
+/// <summary>The <c>IncidentBulkResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentBulkResponse
+{
+    [JsonPropertyName("changed")]
+    public IReadOnlyList<Guid>? Changed { get; init; }
+
+    [JsonPropertyName("unchanged")]
+    public IReadOnlyList<Guid>? Unchanged { get; init; }
+}
+
+/// <summary>The <c>IncidentDeliveryResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentDeliveryResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("channel")]
+    public string? Channel { get; init; }
+
+    [JsonPropertyName("channelType")]
+    public string? ChannelType { get; init; }
+
+    [JsonPropertyName("isFiring")]
+    public bool IsFiring { get; init; }
+
+    [JsonPropertyName("success")]
+    public bool Success { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+
+    [JsonPropertyName("sentAt")]
+    public DateTime SentAt { get; init; }
+}
+
+/// <summary>The <c>IncidentDetailResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentDetailResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid ClusterId { get; init; }
+
+    [JsonPropertyName("clusterName")]
+    public string? ClusterName { get; init; }
+
+    [JsonPropertyName("alertName")]
+    public string? AlertName { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("runbookUrl")]
+    public string? RunbookUrl { get; init; }
+
+    [JsonPropertyName("labels")]
+    public object? Labels { get; init; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime? EndsAt { get; init; }
+
+    [JsonPropertyName("acknowledgedBy")]
+    public string? AcknowledgedBy { get; init; }
+
+    [JsonPropertyName("acknowledgedAt")]
+    public DateTime? AcknowledgedAt { get; init; }
+
+    [JsonPropertyName("resolvedAt")]
+    public DateTime? ResolvedAt { get; init; }
+
+    [JsonPropertyName("assignedTo")]
+    public string? AssignedTo { get; init; }
+
+    [JsonPropertyName("assignedAt")]
+    public DateTime? AssignedAt { get; init; }
+
+    [JsonPropertyName("escalatedAt")]
+    public DateTime? EscalatedAt { get; init; }
+
+    [JsonPropertyName("notes")]
+    public IReadOnlyList<IncidentNoteResponse?>? Notes { get; init; }
+
+    [JsonPropertyName("deliveries")]
+    public IReadOnlyList<IncidentDeliveryResponse?>? Deliveries { get; init; }
+}
+
+/// <summary>The <c>IncidentGroupListResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentGroupListResponse
+{
+    [JsonPropertyName("groups")]
+    public IReadOnlyList<IncidentGroupResponse?>? Groups { get; init; }
+}
+
+/// <summary>The <c>IncidentGroupResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentGroupResponse
+{
+    [JsonPropertyName("key")]
+    public string? Key { get; init; }
+
+    [JsonPropertyName("alertName")]
+    public string? AlertName { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid ClusterId { get; init; }
+
+    [JsonPropertyName("clusterName")]
+    public string? ClusterName { get; init; }
+
+    [JsonPropertyName("environmentId")]
+    public Guid? EnvironmentId { get; init; }
+
+    [JsonPropertyName("environmentName")]
+    public string? EnvironmentName { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("count")]
+    public int Count { get; init; }
+
+    [JsonPropertyName("earliestStartsAt")]
+    public DateTime EarliestStartsAt { get; init; }
+
+    [JsonPropertyName("latestStartsAt")]
+    public DateTime LatestStartsAt { get; init; }
+
+    [JsonPropertyName("namespaces")]
+    public IReadOnlyList<string?>? Namespaces { get; init; }
+
+    [JsonPropertyName("incidentIds")]
+    public IReadOnlyList<Guid>? IncidentIds { get; init; }
+
+    [JsonPropertyName("leadIncidentId")]
+    public Guid LeadIncidentId { get; init; }
+
+    [JsonPropertyName("anyAcknowledged")]
+    public bool AnyAcknowledged { get; init; }
+
+    [JsonPropertyName("summary")]
+    public string? Summary { get; init; }
+
+    [JsonPropertyName("runbookUrl")]
+    public string? RunbookUrl { get; init; }
+}
+
+/// <summary>The <c>IncidentIdsInput</c> schema, as the document defines it.</summary>
+public sealed record IncidentIdsInput
+{
+    [JsonPropertyName("ids")]
+    public IReadOnlyList<Guid>? Ids { get; init; }
+}
+
+/// <summary>The <c>IncidentNoteInput</c> schema, as the document defines it.</summary>
+public sealed record IncidentNoteInput
+{
+    [JsonPropertyName("content")]
+    public string? Content { get; init; }
+}
+
+/// <summary>The <c>IncidentNoteResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentNoteResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("author")]
+    public string? Author { get; init; }
+
+    [JsonPropertyName("content")]
+    public string? Content { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+}
+
 /// <summary>The <c>IncidentResponse</c> schema, as the document defines it.</summary>
 public sealed record IncidentResponse
 {
@@ -2584,6 +2843,49 @@ public sealed record IncidentResponse
 
     [JsonPropertyName("runbookUrl")]
     public string? RunbookUrl { get; init; }
+}
+
+/// <summary>The <c>IncidentStatsResponse</c> schema, as the document defines it.</summary>
+public sealed record IncidentStatsResponse
+{
+    [JsonPropertyName("windowDays")]
+    public int WindowDays { get; init; }
+
+    [JsonPropertyName("total")]
+    public int Total { get; init; }
+
+    [JsonPropertyName("open")]
+    public int Open { get; init; }
+
+    [JsonPropertyName("active")]
+    public int Active { get; init; }
+
+    [JsonPropertyName("acknowledged")]
+    public int Acknowledged { get; init; }
+
+    [JsonPropertyName("resolved")]
+    public int Resolved { get; init; }
+
+    [JsonPropertyName("critical")]
+    public int Critical { get; init; }
+
+    [JsonPropertyName("warning")]
+    public int Warning { get; init; }
+
+    [JsonPropertyName("mttrMinutes")]
+    public decimal? MttrMinutes { get; init; }
+
+    [JsonPropertyName("mttaMinutes")]
+    public decimal? MttaMinutes { get; init; }
+
+    [JsonPropertyName("daily")]
+    public IReadOnlyList<DailyIncidentCountResponse?>? Daily { get; init; }
+
+    [JsonPropertyName("topAlerts")]
+    public IReadOnlyList<AlertFrequencyResponse?>? TopAlerts { get; init; }
+
+    [JsonPropertyName("byCluster")]
+    public IReadOnlyList<AlertFrequencyResponse?>? ByCluster { get; init; }
 }
 
 /// <summary>The <c>KyvernoDetectionResponse</c> schema, as the document defines it.</summary>
@@ -2811,6 +3113,75 @@ public sealed record LogQueryResponse
 
     [JsonPropertyName("partial")]
     public bool Partial { get; init; }
+}
+
+/// <summary>The <c>MaintenanceWindowInput</c> schema, as the document defines it.</summary>
+public sealed record MaintenanceWindowInput
+{
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime? StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime? EndsAt { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("announcedAt")]
+    public DateTime? AnnouncedAt { get; init; }
+}
+
+/// <summary>The <c>MaintenanceWindowListResponse</c> schema, as the document defines it.</summary>
+public sealed record MaintenanceWindowListResponse
+{
+    [JsonPropertyName("windows")]
+    public IReadOnlyList<MaintenanceWindowResponse?>? Windows { get; init; }
+}
+
+/// <summary>The <c>MaintenanceWindowResponse</c> schema, as the document defines it.</summary>
+public sealed record MaintenanceWindowResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("clusterName")]
+    public string? ClusterName { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime EndsAt { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("announcedAt")]
+    public DateTime? AnnouncedAt { get; init; }
+
+    [JsonPropertyName("createdBy")]
+    public string? CreatedBy { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
 }
 
 /// <summary>The <c>ManifestChangeResponse</c> schema, as the document defines it.</summary>
@@ -3911,6 +4282,13 @@ public sealed record RabbitMQLiveStateResponse
     public int ReadyReplicas { get; init; }
 }
 
+/// <summary>The <c>ReNotifyResponse</c> schema, as the document defines it.</summary>
+public sealed record ReNotifyResponse
+{
+    [JsonPropertyName("channelsNotified")]
+    public int ChannelsNotified { get; init; }
+}
+
 /// <summary>The <c>RedisBindingInput</c> schema, as the document defines it.</summary>
 public sealed record RedisBindingInput
 {
@@ -4354,6 +4732,77 @@ public sealed record SecretFamilySyncFailureResponse
 
     [JsonPropertyName("error")]
     public string? Error { get; init; }
+}
+
+/// <summary>The <c>SilenceInput</c> schema, as the document defines it.</summary>
+public sealed record SilenceInput
+{
+    [JsonPropertyName("matchers")]
+    public IReadOnlyList<SilenceMatcherInput?>? Matchers { get; init; }
+
+    [JsonPropertyName("durationHours")]
+    public int? DurationHours { get; init; }
+
+    [JsonPropertyName("comment")]
+    public string? Comment { get; init; }
+}
+
+/// <summary>The <c>SilenceListResponse</c> schema, as the document defines it.</summary>
+public sealed record SilenceListResponse
+{
+    [JsonPropertyName("silences")]
+    public IReadOnlyList<SilenceResponse?>? Silences { get; init; }
+}
+
+/// <summary>The <c>SilenceMatcherInput</c> schema, as the document defines it.</summary>
+public sealed record SilenceMatcherInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+}
+
+/// <summary>The <c>SilenceMatcherResponse</c> schema, as the document defines it.</summary>
+public sealed record SilenceMatcherResponse
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("value")]
+    public string? Value { get; init; }
+
+    [JsonPropertyName("isRegex")]
+    public bool IsRegex { get; init; }
+
+    [JsonPropertyName("isEqual")]
+    public bool IsEqual { get; init; }
+}
+
+/// <summary>The <c>SilenceResponse</c> schema, as the document defines it.</summary>
+public sealed record SilenceResponse
+{
+    [JsonPropertyName("id")]
+    public string? Id { get; init; }
+
+    [JsonPropertyName("state")]
+    public string? State { get; init; }
+
+    [JsonPropertyName("comment")]
+    public string? Comment { get; init; }
+
+    [JsonPropertyName("createdBy")]
+    public string? CreatedBy { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime EndsAt { get; init; }
+
+    [JsonPropertyName("matchers")]
+    public IReadOnlyList<SilenceMatcherResponse?>? Matchers { get; init; }
 }
 
 /// <summary>The <c>SloResponse</c> schema, as the document defines it.</summary>
@@ -5048,6 +5497,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<OkResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/incidents/{incidentId}/acknowledge</c></summary>
+    public async Task<ApiResponse> AcknowledgeIncidentAsync(
+        Guid incidentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/{Uri.EscapeDataString(incidentId.ToString())}/acknowledge";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/incidents/acknowledge</c></summary>
+    public async Task<ApiResponse<IncidentBulkResponse>> AcknowledgeIncidentsAsync(
+        IncidentIdsInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/acknowledge";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<IncidentBulkResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/blueprints/{blueprintId}/steps</c></summary>
     public async Task<ApiResponse<BlueprintResponse>> AddBlueprintStepAsync(
         Guid blueprintId, BlueprintStepInput body, CancellationToken ct = default)
@@ -5086,6 +5555,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<ElasticsearchBindingResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/incidents/{incidentId}/notes</c></summary>
+    public async Task<ApiResponse> AddIncidentNoteAsync(
+        Guid incidentId, IncidentNoteInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/{Uri.EscapeDataString(incidentId.ToString())}/notes";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/mongo-bindings</c></summary>
@@ -5206,6 +5685,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<GovernanceApplyResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/incidents/{incidentId}/assignee</c></summary>
+    public async Task<ApiResponse> AssignIncidentAsync(
+        Guid incidentId, IncidentAssigneeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/{Uri.EscapeDataString(incidentId.ToString())}/assignee";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/mongo-clusters/{mongoClusterId}/backups</c></summary>
@@ -5378,6 +5867,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<ElasticsearchUserResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/maintenance-windows</c></summary>
+    public async Task<ApiResponse<MaintenanceWindowResponse>> CreateMaintenanceWindowAsync(
+        MaintenanceWindowInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/maintenance-windows";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<MaintenanceWindowResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/mongo-clusters</c></summary>
     public async Task<ApiResponse<MongoClusterResponse>> CreateMongoClusterAsync(
         MongoClusterInput body, CancellationToken ct = default)
@@ -5436,6 +5935,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<RedisClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/clusters/{clusterId}/silences</c></summary>
+    public async Task<ApiResponse> CreateSilenceAsync(
+        Guid clusterId, SilenceInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/silences";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>POST /api/v1/storage-links</c></summary>
@@ -5513,6 +6022,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         Guid elasticsearchClusterId, Guid userId, CancellationToken ct = default)
     {
         string path = $"/api/v1/elasticsearch-clusters/{Uri.EscapeDataString(elasticsearchClusterId.ToString())}/users/{Uri.EscapeDataString(userId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/maintenance-windows/{windowId}</c></summary>
+    public async Task<ApiResponse> DeleteMaintenanceWindowAsync(
+        Guid windowId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/maintenance-windows/{Uri.EscapeDataString(windowId.ToString())}";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -5722,6 +6241,27 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<ElasticsearchClusterDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/incidents/{incidentId}</c></summary>
+    public async Task<ApiResponse<IncidentDetailResponse>> GetIncidentAsync(
+        Guid incidentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/{Uri.EscapeDataString(incidentId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IncidentDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/incidents/stats</c></summary>
+    public async Task<ApiResponse<IncidentStatsResponse>> GetIncidentStatsAsync(
+        int? windowDays = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/stats" + EntKubeApiClient.QueryString(
+            ("windowDays", windowDays?.ToString()));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IncidentStatsResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/environments/{environmentId}/kyverno-policies/results</c></summary>
@@ -5975,6 +6515,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<IReadOnlyList<CatalogEntryResponse?>>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/clusters/{clusterId}/alerts</c></summary>
+    public async Task<ApiResponse<FiringAlertListResponse>> ListClusterAlertsAsync(
+        Guid clusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/alerts";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<FiringAlertListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/clusters/{clusterId}/components</c></summary>
     public async Task<ApiResponse<IReadOnlyList<ComponentResponse?>>> ListClusterComponentsAsync(
         Guid clusterId, CancellationToken ct = default)
@@ -6110,6 +6660,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<IReadOnlyList<FeedbackResponse?>>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/incidents/groups</c></summary>
+    public async Task<ApiResponse<IncidentGroupListResponse>> ListIncidentGroupsAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/groups";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<IncidentGroupListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/incidents</c></summary>
     public async Task<ApiResponse<IReadOnlyList<IncidentResponse?>>> ListIncidentsAsync(
         bool? open = null, CancellationToken ct = default)
@@ -6129,6 +6689,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<KyvernoPolicyListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/maintenance-windows</c></summary>
+    public async Task<ApiResponse<MaintenanceWindowListResponse>> ListMaintenanceWindowsAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/maintenance-windows";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<MaintenanceWindowListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/mongo-clusters/{mongoClusterId}/backups</c></summary>
@@ -6243,6 +6813,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<RolloutResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/clusters/{clusterId}/silences</c></summary>
+    public async Task<ApiResponse<SilenceListResponse>> ListSilencesAsync(
+        Guid clusterId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/silences";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<SilenceListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/slos</c></summary>
@@ -6420,6 +7000,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<LogQueryResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/incidents/{incidentId}/renotify</c></summary>
+    public async Task<ApiResponse<ReNotifyResponse>> ReNotifyIncidentAsync(
+        Guid incidentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/{Uri.EscapeDataString(incidentId.ToString())}/renotify";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<ReNotifyResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/reapply</c></summary>
     public async Task<ApiResponse<PostgresReapplyResponse>> ReapplyPostgresClusterAsync(
         Guid postgresClusterId, CancellationToken ct = default)
@@ -6558,6 +7148,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<MongoClusterResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/incidents/{incidentId}/resolve</c></summary>
+    public async Task<ApiResponse> ResolveIncidentAsync(
+        Guid incidentId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/{Uri.EscapeDataString(incidentId.ToString())}/resolve";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/incidents/resolve</c></summary>
+    public async Task<ApiResponse<IncidentBulkResponse>> ResolveIncidentsAsync(
+        IncidentIdsInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/incidents/resolve";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<IncidentBulkResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/restart</c></summary>

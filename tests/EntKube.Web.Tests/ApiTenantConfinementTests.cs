@@ -158,6 +158,24 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "cluster with the same tenant (not found otherwise); a binding must be that deployment's own and "
         + "its link the tenant's, and a new binding's link must be the tenant's.";
 
+    private const string IncidentReach =
+        "IncidentOperationsApi reads the incident's status with Cluster.TenantId == the token's tenant "
+        + "before IncidentService is called (not found otherwise), and every IncidentService and "
+        + "NotificationService call is keyed on the same tenant.";
+
+    private const string IncidentListReach =
+        "Every id must be the token's tenant's, read through Cluster.TenantId, or the whole list is "
+        + "answered not found and nothing is done; the bulk service call is keyed on the same tenant.";
+
+    private const string MaintenanceWindowReach =
+        "IncidentService.GetMaintenanceWindowsAsync and DeleteMaintenanceWindowAsync filter on "
+        + "MaintenanceWindow.TenantId == the token's tenant; a new window's cluster must be the tenant's "
+        + "(not found before anything is written) and the window is stamped with the tenant.";
+
+    private const string AlertmanagerReach =
+        "IncidentOperationsApi answers not-found unless the cluster's TenantId is the token's, before "
+        + "PrometheusService is called — which resolves the cluster with the same tenant again.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -469,6 +487,25 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
                 (TenantReach.ConfinedToTheTokenTenant,
                  "Filtered through the cluster, because an incident has no tenant column of its "
                  + "own; the contract applies that once rather than each route repeating it."),
+            ["GET /api/v1/incidents/{incidentId}"] = (TenantReach.ConfinedToTheTokenTenant,
+                "IncidentService.GetByIdAsync and GetDeliveriesAsync both ask through Cluster.TenantId == the token's tenant."),
+            ["GET /api/v1/incidents/groups"] = (TenantReach.ConfinedToTheTokenTenant,
+                "IncidentCorrelationService groups GetActiveIncidentsForTenantAsync, which filters Cluster.TenantId."),
+            ["GET /api/v1/incidents/stats"] = (TenantReach.ConfinedToTheTokenTenant,
+                "GetStatsForTenantAsync, GetTopAlertsAsync and GetAlertsByClusterAsync each filter Cluster.TenantId."),
+            ["POST /api/v1/incidents/{incidentId}/acknowledge"] = (TenantReach.ConfinedToTheTokenTenant, IncidentReach),
+            ["POST /api/v1/incidents/{incidentId}/resolve"] = (TenantReach.ConfinedToTheTokenTenant, IncidentReach),
+            ["PUT /api/v1/incidents/{incidentId}/assignee"] = (TenantReach.ConfinedToTheTokenTenant, IncidentReach),
+            ["POST /api/v1/incidents/{incidentId}/notes"] = (TenantReach.ConfinedToTheTokenTenant, IncidentReach),
+            ["POST /api/v1/incidents/{incidentId}/renotify"] = (TenantReach.ConfinedToTheTokenTenant, IncidentReach),
+            ["POST /api/v1/incidents/acknowledge"] = (TenantReach.ConfinedToTheTokenTenant, IncidentListReach),
+            ["POST /api/v1/incidents/resolve"] = (TenantReach.ConfinedToTheTokenTenant, IncidentListReach),
+            ["GET /api/v1/maintenance-windows"] = (TenantReach.ConfinedToTheTokenTenant, MaintenanceWindowReach),
+            ["POST /api/v1/maintenance-windows"] = (TenantReach.ConfinedToTheTokenTenant, MaintenanceWindowReach),
+            ["DELETE /api/v1/maintenance-windows/{windowId}"] = (TenantReach.ConfinedToTheTokenTenant, MaintenanceWindowReach),
+            ["GET /api/v1/clusters/{clusterId}/alerts"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
+            ["GET /api/v1/clusters/{clusterId}/silences"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
+            ["POST /api/v1/clusters/{clusterId}/silences"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
             // ⚠️ The reason first written here was wrong, and the verdict was right for a
             // different reason than the one given. AdvisorStateService.MutateAsync looks up
             // (TenantId == tenantId && FindingKey == key) and INSERTS a row stamped with the
@@ -651,8 +688,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>173 → 186 with the thirteen Elasticsearch cluster, user and binding routes, one read each.</para>
     ///
     /// <para>186 → 203 with the seventeen storage link, bucket and binding routes, one read each.</para>
+    ///
+    /// <para>203 → 219 with the sixteen incident, maintenance window and silence routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 203;
+    private const int ApiV1PrincipalReads = 219;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -723,7 +762,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(201, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(217, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

@@ -83,8 +83,13 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>32 → 39: setting a bucket's CORS rules and policy, rotating a Cleura link's keys,
     /// unbinding and syncing a storage binding, and deleting a link or a Cleura bucket. Binding and
     /// creating are not among them: they answer the binding or the link as it now is.</para>
+    ///
+    /// <para>39 → 45: acknowledging, resolving and assigning an incident, writing a note on it,
+    /// deleting a maintenance window, and adding a silence. The bulk acknowledge and resolve, re-sending
+    /// and scheduling a window are not among them: they answer what changed, how many channels, or the
+    /// window as it now is.</para>
     /// </summary>
-    private const int BodylessSuccesses = 39;
+    private const int BodylessSuccesses = 45;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -463,6 +468,17 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["POST /api/v1/storage-links/cubefs-buckets"] = ["400", "409", "422"],
             ["DELETE /api/v1/storage-links/{storageLinkId}"] = ["409", "422"],
             ["DELETE /api/v1/storage-links/{storageLinkId}/bucket"] = ["409", "422"],
+            ["GET /api/v1/incidents/stats"] = ["400"],
+            ["POST /api/v1/incidents/{incidentId}/acknowledge"] = ["409"],
+            ["POST /api/v1/incidents/{incidentId}/resolve"] = ["409"],
+            ["POST /api/v1/incidents/acknowledge"] = ["400"],
+            ["POST /api/v1/incidents/resolve"] = ["400"],
+            ["PUT /api/v1/incidents/{incidentId}/assignee"] = ["400"],
+            ["POST /api/v1/incidents/{incidentId}/notes"] = ["400"],
+            ["POST /api/v1/maintenance-windows"] = ["400", "422"],
+            ["GET /api/v1/clusters/{clusterId}/alerts"] = ["409", "422"],
+            ["GET /api/v1/clusters/{clusterId}/silences"] = ["409", "422"],
+            ["POST /api/v1/clusters/{clusterId}/silences"] = ["400", "409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()

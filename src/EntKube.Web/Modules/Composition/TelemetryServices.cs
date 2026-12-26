@@ -97,6 +97,8 @@ internal static class TelemetryServices
         // The module's contract — what everyone else is allowed to know about it.
         services.AddScoped<EntKube.Contracts.Telemetry.ITelemetryApi,
             EntKube.Web.Modules.Api.TelemetryApi>();
+        services.AddScoped<EntKube.Contracts.Telemetry.IIncidentOperations,
+            EntKube.Web.Modules.Api.IncidentOperationsApi>();
 
         return services;
     }
