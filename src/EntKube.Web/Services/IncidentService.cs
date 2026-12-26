@@ -66,9 +66,13 @@ public class IncidentService(IDbContextFactory<ApplicationDbContext> dbFactory, 
         DateTime now = DateTime.UtcNow;
         DateTime lookahead = now.AddDays(7);
 
+        // The coming week's windows, for the customer maintenance notice and the monitoring
+        // overview. As in the full list, a window that names someone else's cluster is left out,
+        // so a forged row on file can never put a stranger's cluster name on these pages.
         List<MaintenanceWindow> windows = await db.MaintenanceWindows
             .Include(w => w.Cluster)
             .Where(w => w.TenantId == tenantId
+                     && (w.ClusterId == null || w.Cluster!.TenantId == tenantId)
                      && w.EndsAt >= now
                      && w.StartsAt <= lookahead)
             .OrderBy(w => w.StartsAt)
@@ -505,9 +509,17 @@ public class IncidentService(IDbContextFactory<ApplicationDbContext> dbFactory, 
         Guid tenantId, CancellationToken ct = default)
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        // The tenant's own windows, each with the cluster it covers so the page can show its
+        // name. A window that names a cluster belonging to someone else is left out: creating
+        // refuses those now, but one stored before that refusal existed would otherwise hand a
+        // stranger's cluster, name and all, to this tenant. Such a window silences nothing —
+        // alerts are only ever checked against the owning tenant's windows — so hiding it
+        // costs nothing, where showing it would leak.
         return await db.MaintenanceWindows
             .Include(w => w.Cluster)
-            .Where(w => w.TenantId == tenantId)
+            .Where(w => w.TenantId == tenantId
+                     && (w.ClusterId == null || w.Cluster!.TenantId == tenantId))
             .OrderByDescending(w => w.StartsAt)
             .ToListAsync(ct);
     }
@@ -528,6 +540,24 @@ public class IncidentService(IDbContextFactory<ApplicationDbContext> dbFactory, 
         CancellationToken ct = default)
     {
         using ApplicationDbContext db = dbFactory.CreateDbContext();
+
+        // A window covers either every cluster the tenant has, or one named cluster. That name
+        // arrives as an id from a form or an API caller, so before writing anything we make sure
+        // the cluster is this tenant's own. Otherwise a forged id would file a stranger's
+        // cluster under our window and put its name on our maintenance list.
+        if (clusterId is Guid namedCluster)
+        {
+            bool ours = await db.KubernetesClusters
+                .AnyAsync(c => c.Id == namedCluster && c.TenantId == tenantId, ct);
+
+            if (!ours)
+            {
+                throw new InvalidOperationException(
+                    "That cluster does not belong to this tenant, so no maintenance window can be scheduled on it.");
+            }
+        }
+
+        // The cluster checks out (or the window covers them all), so the window is recorded.
         db.MaintenanceWindows.Add(new MaintenanceWindow
         {
             TenantId = tenantId,
