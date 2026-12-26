@@ -238,7 +238,16 @@ else if (rules.Count > 0)
             editing.SiteId = null;
             editing.ClusterId = string.IsNullOrEmpty(clusterIdStr) ? null : Guid.Parse(clusterIdStr);
         }
-        await Rules.UpsertAsync(TenantId, editing);
+        // A refusal (a cluster that is not this tenant's) is said out loud, and the form stays
+        // open with what was typed, rather than closing as if it had saved.
+        string? problem = await Rules.UpsertAsync(TenantId, editing);
+
+        if (problem is not null)
+        {
+            Toasts.Error(problem);
+            return;
+        }
+
         editing = null;
         await Reload();
     }

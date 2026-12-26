@@ -29,11 +29,24 @@ public class TelemetryAlertRuleService(IDbContextFactory<TelemetryDbContext> dbF
     /// fail. A comment claiming a guarantee the code does not make is worse than no comment:
     /// it tells the next reader not to look.</para>
     /// </param>
-    public async Task UpsertAsync(
+    /// <returns>The problem, for the person saving, or null when the rule was saved.</returns>
+    public async Task<string?> UpsertAsync(
         Guid tenantId, TelemetryAlertRule rule, CancellationToken ct = default)
     {
         using TelemetryDbContext db = dbFactory.CreateDbContext();
         DateTime now = DateTime.UtcNow;
+
+        // A rule may only watch one of this tenant's own clusters. The page offers nothing else,
+        // but the cluster comes back from the browser, and a firing rule files its incident on
+        // whatever cluster it names: a stranger's would put our rule name and runbook link in
+        // their incident list and their escalations. That holds for every kind, including the
+        // objective- and check-owned kinds the page never offers. No cluster means "every one
+        // of ours", which the evaluator works out for itself.
+        if (rule.ClusterId is Guid clusterId
+            && !await db.KubernetesClusters.AnyAsync(c => c.Id == clusterId && c.TenantId == tenantId, ct))
+        {
+            return "Choose one of this tenant's clusters.";
+        }
 
         // Keep fields within the AlertIncident column caps they flow into, so a firing rule can never
         // produce an incident that overflows and rolls back the evaluator's batch save.
@@ -54,7 +67,7 @@ public class TelemetryAlertRuleService(IDbContextFactory<TelemetryDbContext> dbF
         {
             TelemetryAlertRule? existing = await db.TelemetryAlertRules
                 .FirstOrDefaultAsync(r => r.Id == rule.Id && r.TenantId == tenantId, ct);
-            if (existing is null) return;
+            if (existing is null) return null;
 
             existing.Name = rule.Name;
             existing.ClusterId = rule.ClusterId;
@@ -72,6 +85,7 @@ public class TelemetryAlertRuleService(IDbContextFactory<TelemetryDbContext> dbF
             existing.UpdatedAt = now;
         }
         await db.SaveChangesAsync(ct);
+        return null;
     }
 
     private static string Cap(string s, int max) => string.IsNullOrEmpty(s) || s.Length <= max ? s : s[..max];

@@ -342,12 +342,24 @@ public sealed class TelemetryAlertEvaluator(
 
     /// <summary>Clusters to evaluate a rule against: the pinned cluster, or (for a tenant-wide rule)
     /// only the clusters that actually carry telemetry for this signal — idle clusters are skipped so
-    /// they don't cost an aggregate scan every cycle.</summary>
-    private static async Task<List<Guid>> ResolveClustersAsync(
+    /// they don't cost an aggregate scan every cycle.
+    ///
+    /// <para>Public only so a test can ask it about a rule stored before the save checked its
+    /// cluster. Nothing else calls it.</para></summary>
+    public static async Task<List<Guid>> ResolveClustersAsync(
         TelemetryDbContext db, Guid tenantId, TelemetryAlertRule rule, ITraceQueryService trace,
         ILogBackend log, CancellationToken ct)
     {
-        if (rule.ClusterId is Guid cid) return [cid];
+        if (rule.ClusterId is Guid cid)
+        {
+            // A pinned cluster is only evaluated if it is this tenant's. The save refuses anything
+            // else now, but a rule stored before it did may still name a stranger's cluster, and an
+            // incident filed there would land in their list and their escalations with our text.
+            // Such a rule simply evaluates nowhere until somebody fixes it.
+            bool ours = await db.KubernetesClusters.AnyAsync(c => c.Id == cid && c.TenantId == tenantId, ct);
+
+            return ours ? [cid] : [];
+        }
 
         // RUM rules are site-scoped and must carry the (site's) cluster the incident is attributed to; never
         // fan a RUM rule out across all clusters (that would raise a duplicate incident per cluster).
