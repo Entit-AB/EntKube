@@ -512,10 +512,9 @@ else if (!isLoading)
 
         try
         {
-            int count = await NotificationService.ReNotifyAsync(incident.Id, TenantId);
-            reNotifyResults[incident.Id] = count > 0
-                ? $"✓ Notified {count} channel{(count == 1 ? "" : "s")}"
-                : "✓ No channels to notify";
+            // Both numbers, so the line can tell "nobody to tell" from "nobody took it".
+            ReNotifyOutcome outcome = await NotificationService.ReNotifyWithOutcomeAsync(incident.Id, TenantId);
+            reNotifyResults[incident.Id] = outcome.Describe();
 
             // Refresh deliveries so the new entry appears
             await LoadDeliveriesAsync(incident.Id);
@@ -854,7 +853,7 @@ else if (!isLoading)
                 </button>
                 @if (reNotifyResults.TryGetValue(incident.Id, out string? reNotifyMsg))
                 {
-                    <span class="small @(reNotifyMsg.StartsWith("✓") ? "text-success" : "text-danger")">@reNotifyMsg</span>
+                    <span class="small @(reNotifyMsg.StartsWith("✓") ? "text-success" : reNotifyMsg.StartsWith("⚠") ? "text-warning" : "text-danger")">@reNotifyMsg</span>
                 }
             </div>
 
