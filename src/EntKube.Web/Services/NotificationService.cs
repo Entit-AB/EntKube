@@ -43,14 +43,27 @@ public class NotificationService(
         return false;
     }
 
-    public async Task SendAsync(
+    /// <summary>
+    /// Sends one incident to one channel and records the attempt. Answers true only when the
+    /// channel actually took the message: a switched-off channel, one whose filters skip this
+    /// incident, and a delivery that failed all answer false, so a caller that counts can count
+    /// people told rather than channels tried.
+    /// </summary>
+    public async Task<bool> SendAsync(
         AlertIncident incident,
         NotificationChannel channel,
         bool isFiring,
         CancellationToken ct = default)
     {
-        if (!channel.IsEnabled) return;
-        if (!MeetsFilters(channel, incident.Severity, isFiring, incident.Status)) return;
+        if (!channel.IsEnabled)
+        {
+            return false;
+        }
+
+        if (!MeetsFilters(channel, incident.Severity, isFiring, incident.Status))
+        {
+            return false;
+        }
 
         NotificationMessage message = FromIncident(incident, isFiring);
 
@@ -77,6 +90,8 @@ public class NotificationService(
             Error = Truncate(error)
         });
         await db.SaveChangesAsync(ct);
+
+        return success;
     }
 
     /// <summary>
@@ -345,7 +360,7 @@ public class NotificationService(
 
     /// <summary>
     /// Re-dispatches an existing incident to channels, respecting routing rules.
-    /// Returns the number of channels notified.
+    /// Returns the number of channels that actually received it — not the number tried.
     /// </summary>
     public async Task<int> ReNotifyAsync(Guid incidentId, Guid tenantId, CancellationToken ct = default)
     {
@@ -365,11 +380,18 @@ public class NotificationService(
             .ToListAsync(ct);
         if (channels.Count == 0) return 0;
 
-        List<AlertRoutingRule> routingRules = await db.AlertRoutingRules
+        // Only rules that can deliver are worth matching, as in alert sync: a rule whose channel
+        // is switched off, or that names no channel at all, would "win" and then tell nobody.
+        // Leaving it out lets the incident fall through to the next rule or to every channel.
+        // ⚠️ Without this the Incidents page said "Notified 1 channel" when nothing was sent.
+
+        List<AlertRoutingRule> routingRules = (await db.AlertRoutingRules
             .Include(r => r.Channel)
             .Where(r => r.TenantId == tenantId && r.IsEnabled)
             .OrderBy(r => r.Priority)
-            .ToListAsync(ct);
+            .ToListAsync(ct))
+            .Where(r => r.Channel?.IsEnabled == true)
+            .ToList();
 
         string? ns = null;
         Dictionary<string, string>? labels = null;
@@ -407,19 +429,26 @@ public class NotificationService(
                     continue;
             }
 
-            if (rule.ChannelId.HasValue)
-            {
-                NotificationChannel? ruleChannel = channelsById.GetValueOrDefault(rule.ChannelId.Value) ?? rule.Channel;
-                await SendAsync(incident, ruleChannel, isFiring: true, ct);
-            }
-            return 1;
+            // The first rule that matches decides where the incident goes, and it goes only
+            // there. It counts as one channel told only if that channel really took it.
+
+            NotificationChannel ruleChannel = channelsById.GetValueOrDefault(rule.Channel!.Id) ?? rule.Channel;
+            bool delivered = await SendAsync(incident, ruleChannel, isFiring: true, ct);
+
+            return delivered ? 1 : 0;
         }
+
+        // No rule claimed the incident, so every enabled channel gets it. A channel whose
+        // filters skip this incident, or whose delivery failed, was not told and is not counted.
 
         foreach (NotificationChannel channel in channels)
         {
-            await SendAsync(incident, channel, isFiring: true, ct);
-            sent++;
+            if (await SendAsync(incident, channel, isFiring: true, ct))
+            {
+                sent++;
+            }
         }
+
         return sent;
     }
 
