@@ -86,6 +86,12 @@ Beyond the page:
   Azure bucket, making a Cleura or CubeFS bucket, and deleting a link or a Cleura bucket are Manage, as on the tab;
   a bucket's CORS and policy, rotating a Cleura link's keys, and binding, unbinding and syncing an app are Edit;
   no scope reads a key),
+  `incidents:read`/`incidents:write` Incidents: View/Edit (opening an incident and the open ones grouped by cause
+  are View; acknowledging, resolving, assigning, a note and re-sending one are Edit, as on the Incidents page, the
+  fleet advisor and the Alerts tab; no scope reads a notification channel's configuration),
+  `alerts:read`/`alerts:write` Alerting: View/Edit (maintenance windows and a cluster's Alertmanager alerts and
+  silences; scheduling and deleting a window and adding a silence are Edit, as on the tab; the incident figures are
+  `ops:read`),
   `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.

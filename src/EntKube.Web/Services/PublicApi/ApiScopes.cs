@@ -311,6 +311,31 @@ public static class ApiScopes
     /// </summary>
     public const string VmsWrite = "vms:write";
 
+    /// <summary>
+    /// The tenant's incidents one at a time, as the Incidents page opens them: the alert, who has
+    /// it, the notes written on it, and which notification channels it was sent to, by name — never
+    /// a channel's webhook address or token — and the open incidents grouped by cause.
+    /// </summary>
+    public const string IncidentsRead = "incidents:read";
+
+    /// <summary>
+    /// Working an incident, as the Incidents page's Edit: acknowledge it, resolve it, hand it to
+    /// somebody, write a note on it, and send it to the tenant's notification channels again.
+    /// </summary>
+    public const string IncidentsWrite = "incidents:write";
+
+    /// <summary>
+    /// What keeps alerts quiet: the tenant's maintenance windows, and a cluster's Alertmanager —
+    /// the alerts it holds now and its silences.
+    /// </summary>
+    public const string AlertsRead = "alerts:read";
+
+    /// <summary>
+    /// Deciding what nobody will be told about, as the Alerting tab's Edit: schedule and end
+    /// maintenance windows, and add silences to a cluster's Alertmanager.
+    /// </summary>
+    public const string AlertsWrite = "alerts:write";
+
     /// <summary>The operational reports, cost among them.</summary>
     public const string OpsRead = "ops:read";
 
@@ -407,6 +432,13 @@ public static class ApiScopes
         SecretsWrite => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.Edit)],
         SecretsManage => [(EntKube.Web.Data.TenantFeature.Secrets, EntKube.Web.Data.AccessLevel.Manage)],
         VmsWrite => [(EntKube.Web.Data.TenantFeature.VirtualMachines, EntKube.Web.Data.AccessLevel.Edit)],
+        // The Incidents page's levels: every acknowledge, resolve, assign, note and re-send there
+        // (and on the Fleet advisor and the Alerts tab) asks Incidents: Edit. Maintenance windows and
+        // silences are the Alerting tab's, at Alerting: Edit, whichever panel they are made from.
+        IncidentsRead => [(EntKube.Web.Data.TenantFeature.Incidents, EntKube.Web.Data.AccessLevel.View)],
+        IncidentsWrite => [(EntKube.Web.Data.TenantFeature.Incidents, EntKube.Web.Data.AccessLevel.Edit)],
+        AlertsRead => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.View)],
+        AlertsWrite => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.Edit)],
         OpsRead or LogsRead => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.View)],
         OpsWrite => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.Edit)],
         ConfigRead => [(EntKube.Web.Data.TenantFeature.Cost, EntKube.Web.Data.AccessLevel.View)],
@@ -424,7 +456,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, IncidentsRead, IncidentsWrite, AlertsRead, AlertsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -775,13 +807,48 @@ public static class ApiScopes
             new("an app's secrets", ["DELETE /apps/{}/secrets/{}"]),
         ]),
 
+        // Says what an incident carries and what it does not: a delivery names its channel, never
+        // the channel's webhook address or token.
+        [IncidentsRead] = new("Read", [
+            new("incidents one at a time, with their notes and the notification channels each was sent to, by name",
+                ["GET /incidents/{}"]),
+            new("the open incidents grouped by cause", ["GET /incidents/groups"]),
+        ]),
+
+        // ⚠️ Re-sending pages people: spelled out, so a token minted to acknowledge from a chat bot
+        // is seen to be able to wake the on-call too.
+        [IncidentsWrite] = new("Acknowledge, resolve, assign, annotate and re-send", [
+            new("incidents, one or many at once",
+                [
+                    "POST /incidents/{}/acknowledge", "POST /incidents/{}/resolve",
+                    "POST /incidents/acknowledge", "POST /incidents/resolve",
+                    "PUT /incidents/{}/assignee", "POST /incidents/{}/notes",
+                ]),
+            new("an incident to the tenant's notification channels again, which pages people",
+                ["POST /incidents/{}/renotify"]),
+        ]),
+
+        [AlertsRead] = new("Read", [
+            new("maintenance windows", ["GET /maintenance-windows"]),
+            new("the alerts and silences a cluster's Alertmanager holds", ["GET /clusters/{}/alerts", "GET /clusters/{}/silences"]),
+        ]),
+
+        // ⚠️ Both decide what nobody will be told about, and deleting a past window counts its
+        // downtime against the agreement again.
+        [AlertsWrite] = new("Schedule, delete and add", [
+            new("maintenance windows, which quiet a cluster's alerts and keep its downtime out of availability",
+                ["POST /maintenance-windows", "DELETE /maintenance-windows/{}"]),
+            new("silences on a cluster's Alertmanager, which keep alerts from reaching anyone for up to a week",
+                ["POST /clusters/{}/silences"]),
+        ]),
+
         [LogsRead] = new("Read", [
             new("the contents of application logs, through log queries", ["GET /logs/query"]),
         ]),
 
         [OpsRead] = new("Read", [
             new("advisor findings", ["GET /advisor/findings"]),
-            new("incidents", ["GET /incidents"]),
+            new("incidents, and the alerting figures over a window", ["GET /incidents", "GET /incidents/stats"]),
             // Carries what anonymous visitors wrote and any address they typed.
             new("in-app feedback, including messages and contact addresses", ["GET /feedback"]),
             new("synthetic checks and their uptime", ["GET /synthetic-checks"]),

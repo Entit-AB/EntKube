@@ -426,6 +426,46 @@ deployment may not bind a link twice, nor have two storage bindings write one Se
 a Cleura bucket with every object in it. Both are refused while anything is bound to the link.
 Changing a link, registering MinIO, and the zero-touch CubeFS backup target are not in the API yet.
 
+Incidents take the Incidents scopes, at the Incidents page's levels: `incidents:read` opens one
+incident with its labels, notes and where it was sent, and lists the open incidents grouped by
+cause; `incidents:write` acknowledges, resolves, assigns, writes a note on, and re-sends one, and
+acknowledges or resolves many at once. Maintenance windows and a cluster's Alertmanager take the
+Alerting scopes: `alerts:read` lists windows, and a cluster's alerts and silences as Alertmanager
+holds them now; `alerts:write` schedules and deletes windows and adds silences. The analytics
+tab's figures (`GetIncidentStats`) are `ops:read`, beside `ListIncidents`. **No operation returns a
+notification channel's configuration**: a delivery is told by the channel's name and type, and
+anything from its webhook address, tokens or signing secret that turns up in an error is replaced
+by `[redacted]`.
+
+```bash
+entkube api ListIncidentGroups --json
+entkube api GetIncident --incident-id 9b3...
+entkube api AcknowledgeIncident --incident-id 9b3...
+entkube api AcknowledgeIncidents --body '{"ids":["9b3...","4e1..."]}'
+entkube api AddIncidentNote --incident-id 9b3... --body '{"content":"Rolled back to 4.2.1"}'
+entkube api CreateMaintenanceWindow \
+    --body '{"title":"Node upgrades","clusterId":"7f0...","startsAt":"2027-01-10T20:00:00Z","endsAt":"2027-01-10T22:00:00Z"}'
+entkube api CreateSilence --cluster-id 7f0... \
+    --body '{"matchers":[{"name":"alertname","value":"ApiDown"}],"durationHours":2,"comment":"Deploying the fix"}'
+```
+
+What the token does is recorded as `api-token:<token name>`: who acknowledged, who wrote a note,
+who made a window or a silence. A write that would change nothing is refused (409) rather than
+answered as done: acknowledging an incident that is not firing, resolving one already resolved.
+`AcknowledgeIncidents` and `ResolveIncidents` take 1 to 1000 ids and refuse the whole list (404,
+naming none) when any of them is not the tenant's; otherwise they answer which changed and which
+were already as asked. `ReNotifyIncident` pages people: it answers how many channels the incident
+really went to, 0 when none is switched on, their filters skip it, or the send failed.
+
+A maintenance window needs a title, a start and an end after it, in UTC (a time without an offset
+is read as UTC); `kind` is `Planned` (the default, which owes the agreement's notice) or
+`Emergency`. A window on a cluster that is not the tenant's is not found. Deleting a past window
+counts its downtime against the agreement again, so it is a destructive tool to an agent. A silence
+takes 1 to 10 exact `label=value` matchers (no regular expressions or not-equals, as on the page),
+1 to 168 hours (2 when not given) and a comment saying why. A cluster with no
+kube-prometheus-stack has no Alertmanager to ask (409). Expiring a silence, escalation policies,
+on-call rotas, alert rules and routing, and notification channels are not in the API yet.
+
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.
 

@@ -3008,6 +3008,243 @@ public static class PublicApiEndpoints
             .WithDescription("Pass open=true for unresolved incidents only.")
             .RequireApiScope("ListIncidents", ApiScopes.OpsRead);
 
+        // ── Incidents, maintenance windows and silences ──
+        //
+        // The Incidents page and the Alerting tab, at the page's levels. Opening an incident and the
+        // open incidents grouped by cause are incidents:read (Incidents: View); acknowledging,
+        // resolving, assigning, a note and sending it again are incidents:write (Incidents: Edit, as
+        // on the Incidents page, the Fleet advisor and the Alerts tab). Maintenance windows and a
+        // cluster's Alertmanager are alerts:read and alerts:write (Alerting: View and Edit). The
+        // figures are the analytics tab's, ops:read (Monitoring: View), beside GET /incidents.
+        //
+        // Every outcome is answered the same way (IncidentAnswer): not the tenant's is 404, a
+        // request the page would not send is 400, a write that would change nothing — acknowledging
+        // what is not firing, resolving what is resolved — or a cluster with no Alertmanager is 409,
+        // and what the cluster or Alertmanager refused after every check here passed is 422 with its
+        // reason. Nobody is behind the token to name, so what it does is recorded as
+        // api-token:{name}. A delivery is told by its channel's name and type, never by the
+        // channel's configuration: that holds webhook addresses, tokens and signing secrets.
+
+        api.MapGet("/incidents/{incidentId:guid}",
+            async Task<Results<Ok<IncidentDetailResponse>, NotFound>> (
+            Guid incidentId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await incidents.GetIncidentAsync(tenantId, incidentId, ct) is { } incident
+                ? TypedResults.Ok(IncidentDetailResponse.From(incident))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one incident as the Incidents page opens it: the alert and its labels, who acknowledged it and who has it, its notes, and where it was sent.")
+            .WithDescription("`deliveries` are the latest thirty times it was sent to one of the tenant's notification channels, newest first, each with the channel's name and type, whether it went through and the error when it did not. Never a channel's webhook address, token or signing secret: anything from the channel's configuration that turns up in an error is replaced by [redacted].")
+            .RequireApiScope("GetIncident", ApiScopes.IncidentsRead);
+
+        api.MapGet("/incidents/groups",
+            async Task<Ok<IncidentGroupListResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Telemetry.IncidentGroupView> groups = await incidents.ListOpenGroupsAsync(tenantId, ct);
+
+            return TypedResults.Ok(new IncidentGroupListResponse([.. groups.Select(IncidentGroupResponse.From)]));
+        }).WithSummary("List the open incidents grouped by cause: one alert firing on one cluster is one group, however many pods it fires on.")
+            .WithDescription("Firing and acknowledged incidents only. Each group names its incidents in `incidentIds`, which `AcknowledgeIncidents` and `ResolveIncidents` take as they are; `severity` is the highest among them and `namespaces` the ones they touch.")
+            .RequireApiScope("ListIncidentGroups", ApiScopes.IncidentsRead);
+
+        api.MapGet("/incidents/stats",
+            async Task<Results<Ok<IncidentStatsResponse>, ProblemHttpResult>> (
+            int? windowDays, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            EntKube.Contracts.Telemetry.IncidentChange<EntKube.Contracts.Telemetry.IncidentStatsView> stats =
+                await incidents.GetStatsAsync(tenantId, windowDays ?? 30, ct);
+
+            return stats.Outcome == EntKube.Contracts.Telemetry.IncidentOutcome.Done
+                ? TypedResults.Ok(IncidentStatsResponse.From(stats.Value!))
+                : IncidentRefusal(stats.Outcome, stats.Refusal);
+        }).WithSummary("The alerting figures the analytics tab shows: incidents in the window, open now by severity, time to acknowledge and resolve, and the alerts and clusters that raised the most.")
+            .WithDescription("`windowDays` is 1 to 90 (30 when not given); the tab offers 7, 30 and 90. `total`, `resolved`, the times and the top lists count incidents that began inside the window; `open`, `active`, `acknowledged`, `critical` and `warning` count what is open now, however long ago it began, so a severity's share of the open incidents is divided by `open`, never by `total`.")
+            .RequireApiScope("GetIncidentStats", ApiScopes.OpsRead, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/incidents/{incidentId:guid}/acknowledge",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid incidentId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await incidents.AcknowledgeAsync(
+                principal.TenantId, incidentId, $"api-token:{principal.TokenName}", ct));
+        }).WithSummary("Acknowledge a firing incident: somebody has taken it on. It keeps firing until it resolves.")
+            .WithDescription("Recorded as acknowledged by api-token:{the token's name}. Refused (409) for an incident that is already acknowledged or resolved, which would change nothing.")
+            .RequireApiScope("AcknowledgeIncident", ApiScopes.IncidentsWrite, StatusCodes.Status409Conflict);
+
+        api.MapPost("/incidents/{incidentId:guid}/resolve",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid incidentId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await incidents.ResolveAsync(
+                principal.TenantId, incidentId, $"api-token:{principal.TokenName}", ct));
+        }).WithSummary("Resolve an incident, firing or acknowledged, by hand.")
+            .WithDescription("Records when it was resolved; an incident does not record who resolved it. If the alert is still firing in Alertmanager, the next sync opens a new incident for it. Refused (409) for an incident already resolved.")
+            .RequireApiScope("ResolveIncident", ApiScopes.IncidentsWrite, StatusCodes.Status409Conflict);
+
+        api.MapPost("/incidents/acknowledge",
+            async Task<Results<Ok<IncidentBulkResponse>, NotFound, ProblemHttpResult>> (
+            IncidentIdsInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await incidents.AcknowledgeManyAsync(
+                principal.TenantId, input.Ids, $"api-token:{principal.TokenName}", ct), IncidentBulkResponse.From);
+        }).WithSummary("Acknowledge many incidents at once, such as a group's `incidentIds`.")
+            .WithDescription("`ids` is 1 to 1000 incidents. If any is not the tenant's the whole list is refused as not found (404) and nothing is acknowledged, and the refusal does not say which: a list with a wrong id in it is a mistake to find out about, not to half-carry out. Otherwise each firing one is acknowledged and named in `changed`; those already acknowledged or resolved are left alone and named in `unchanged`.")
+            .RequireApiScope("AcknowledgeIncidents", ApiScopes.IncidentsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/incidents/resolve",
+            async Task<Results<Ok<IncidentBulkResponse>, NotFound, ProblemHttpResult>> (
+            IncidentIdsInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await incidents.ResolveManyAsync(
+                principal.TenantId, input.Ids, $"api-token:{principal.TokenName}", ct), IncidentBulkResponse.From);
+        }).WithSummary("Resolve many incidents at once, such as a group's `incidentIds`.")
+            .WithDescription("`ids` is 1 to 1000 incidents. If any is not the tenant's the whole list is refused as not found (404) and nothing is resolved, and the refusal does not say which. Otherwise each open one is resolved and named in `changed`; those already resolved are named in `unchanged`.")
+            .RequireApiScope("ResolveIncidents", ApiScopes.IncidentsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPut("/incidents/{incidentId:guid}/assignee",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid incidentId, IncidentAssigneeInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await incidents.AssignAsync(tenantId, incidentId, input.Assignee, ct));
+        }).WithSummary("Hand an incident to somebody, by name or address, in any state, as on the page.")
+            .WithDescription("`assignee` is free text of 1 to 200 characters, not checked against anyone's account; it replaces whoever had it.")
+            .RequireApiScope("AssignIncident", ApiScopes.IncidentsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/incidents/{incidentId:guid}/notes",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid incidentId, IncidentNoteInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await incidents.AddNoteAsync(
+                principal.TenantId, incidentId, $"api-token:{principal.TokenName}", input.Content, ct));
+        }).WithSummary("Write a note on an incident, which everyone working it sees on the Incidents page.")
+            .WithDescription("`content` is 1 to 2000 characters, written by api-token:{the token's name}. Notes cannot be changed or deleted afterwards. `GetIncident` lists them.")
+            .RequireApiScope("AddIncidentNote", ApiScopes.IncidentsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/incidents/{incidentId:guid}/renotify",
+            async Task<Results<Ok<ReNotifyResponse>, NotFound, ProblemHttpResult>> (
+            Guid incidentId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await incidents.ReNotifyAsync(tenantId, incidentId, ct), r => new ReNotifyResponse(r.ChannelsNotified));
+        }).WithSummary("Send an incident to the tenant's notification channels again, as its alert routing rules choose. People are paged or mailed.")
+            .WithDescription("`channelsNotified` is how many channels really took it: the matching routing rule's channel, or every switched-on channel when no rule matches. 0 when none is switched on, their filters skip this incident, or the send failed; `GetIncident` shows each delivery and its error.")
+            .RequireApiScope("ReNotifyIncident", ApiScopes.IncidentsWrite);
+
+        api.MapGet("/maintenance-windows",
+            async Task<Ok<MaintenanceWindowListResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Telemetry.MaintenanceWindowView> windows = await incidents.ListMaintenanceWindowsAsync(tenantId, ct);
+
+            return TypedResults.Ok(new MaintenanceWindowListResponse([.. windows.Select(MaintenanceWindowResponse.From)]));
+        }).WithSummary("List the tenant's maintenance windows, latest start first, past ones included.")
+            .WithDescription("A window covers one cluster, or every cluster when `clusterId` is null. While one is open its alerts are quiet, and the time is left out of availability. `kind` Planned owes the agreement's notice; Emergency does not.")
+            .RequireApiScope("ListMaintenanceWindows", ApiScopes.AlertsRead);
+
+        api.MapPost("/maintenance-windows",
+            async Task<Results<Ok<MaintenanceWindowResponse>, NotFound, ProblemHttpResult>> (
+            MaintenanceWindowInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await incidents.CreateMaintenanceWindowAsync(principal.TenantId,
+                new EntKube.Contracts.Telemetry.NewMaintenanceWindow(input.Title, input.Description, input.ClusterId,
+                    input.StartsAt, input.EndsAt, input.Kind, input.AnnouncedAt),
+                $"api-token:{principal.TokenName}", ct), MaintenanceWindowResponse.From);
+        }).WithSummary("Schedule a maintenance window: while it is open, alerts from the cluster (or from every cluster, with no `clusterId`) are kept quiet.")
+            .WithDescription("`title` is 1 to 200 characters, `description` at most 2000. `startsAt` and `endsAt` are UTC (a time with an offset is converted, one without is read as UTC), and the end must be after the start. `kind` is Planned (the default), which owes the agreement's notice, or Emergency. `announcedAt` is when the customer was told, if before now, and not after the start. A cluster that is not the tenant's is not found (404). Recorded as made by api-token:{the token's name}.")
+            .RequireApiScope("CreateMaintenanceWindow", ApiScopes.AlertsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapDelete("/maintenance-windows/{windowId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid windowId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await incidents.DeleteMaintenanceWindowAsync(tenantId, windowId, ct));
+        }).WithSummary("Delete a maintenance window. An open one ends at once and its alerts come through again.")
+            .WithDescription("A past window is the record that its downtime is left out of availability; deleting it counts that downtime against the agreement again, and nothing puts the window back but scheduling it anew.")
+            .ForAgents(AgentExposure.Destructive,
+                "deleting a past window counts its downtime against the customer's agreement again, and an open one lets its alerts through at once")
+            .RequireApiScope("DeleteMaintenanceWindow", ApiScopes.AlertsWrite);
+
+        api.MapGet("/clusters/{clusterId:guid}/alerts",
+            async Task<Results<Ok<FiringAlertListResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await incidents.ListAlertsAsync(tenantId, clusterId, ct),
+                alerts => new FiringAlertListResponse([.. alerts.Select(FiringAlertResponse.From)]));
+        }).WithSummary("List the alerts a cluster's Alertmanager holds now, firing and silenced, with their labels.")
+            .WithDescription("Asked of Alertmanager now, not of EntKube's incidents: `ListIncidents` has those. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager, the reason comes back (422).")
+            .RequireApiScope("ListClusterAlerts", ApiScopes.AlertsRead,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapGet("/clusters/{clusterId:guid}/silences",
+            async Task<Results<Ok<SilenceListResponse>, NotFound, ProblemHttpResult>> (
+            Guid clusterId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await incidents.ListSilencesAsync(tenantId, clusterId, ct),
+                silences => new SilenceListResponse([.. silences.Select(SilenceResponse.From)]));
+        }).WithSummary("List a cluster's Alertmanager silences: which alerts each keeps quiet, until when, who made it and why.")
+            .WithDescription("Expired silences are listed too, with `state` expired. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager, the reason comes back (422).")
+            .RequireApiScope("ListSilences", ApiScopes.AlertsRead,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        api.MapPost("/clusters/{clusterId:guid}/silences",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid clusterId, SilenceInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents,
+            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
+
+            return IncidentAnswer(await incidents.CreateSilenceAsync(principal.TenantId, clusterId,
+                new EntKube.Contracts.Telemetry.NewSilence(
+                    input.Matchers?.Select(m => new EntKube.Contracts.Telemetry.NewSilenceMatcher(m.Name, m.Value)).ToList(),
+                    input.DurationHours, input.Comment),
+                $"api-token:{principal.TokenName}", ct));
+        }).WithSummary("Silence alerts on a cluster from now for a number of hours: Alertmanager tells nobody about an alert carrying every label given.")
+            .WithDescription("`matchers` are 1 to 10 labels, each with the exact value an alert must carry, such as {\"name\":\"alertname\",\"value\":\"ApiDown\"}; a regular expression or a not-equal is not taken, as the page offers neither. `durationHours` is 1 to 168 (2 when not given), `comment` says why in 1 to 500 characters, and the silence is made by api-token:{the token's name}. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422). Expiring a silence early is not in the API yet.")
+            .RequireApiScope("CreateSilence", ApiScopes.AlertsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
         // A status the enum does not name answers 400 here rather than reaching Enum.Parse in the
         // contract. Numeric spellings are refused too, because TryParse would accept "2".
         api.MapGet("/feedback", async Task<Results<Ok<IEnumerable<FeedbackResponse>>, BadRequest<string>>> (
@@ -4356,6 +4593,57 @@ public static class PublicApiEndpoints
 
     /// <summary>The link to bind, and the Secret its keys go into (storage when not given).</summary>
     public sealed record StorageBindingInput(Guid StorageLinkId, string? SecretName);
+
+    /// <summary>The incidents to act on, by id.</summary>
+    public sealed record IncidentIdsInput(IReadOnlyList<Guid>? Ids);
+
+    /// <summary>Who an incident is handed to: a name or an address.</summary>
+    public sealed record IncidentAssigneeInput(string? Assignee);
+
+    /// <summary>A note to write on an incident.</summary>
+    public sealed record IncidentNoteInput(string? Content);
+
+    /// <summary>A maintenance window to schedule; times are UTC, and a time without an offset is read as UTC.</summary>
+    public sealed record MaintenanceWindowInput(
+        string? Title, string? Description, Guid? ClusterId, DateTime? StartsAt, DateTime? EndsAt, string? Kind, DateTime? AnnouncedAt);
+
+    /// <summary>A silence to add: the labels it matches, how many hours from now, and why.</summary>
+    public sealed record SilenceInput(IReadOnlyList<SilenceMatcherInput>? Matchers, int? DurationHours, string? Comment);
+
+    /// <summary>A label an alert must carry, with exactly this value, to be silenced.</summary>
+    public sealed record SilenceMatcherInput(string? Name, string? Value);
+
+    /// <summary>
+    /// A request about an incident, a maintenance window or a silence as an answer: not the tenant's
+    /// is 404, a request the page would not send is 400, a write that would change nothing or a
+    /// cluster with no Alertmanager is 409, and what the cluster or Alertmanager refused after every
+    /// check passed is 422.
+    /// </summary>
+    private static Results<NoContent, NotFound, ProblemHttpResult> IncidentAnswer(
+        EntKube.Contracts.Telemetry.IncidentChange change) => change.Outcome switch
+    {
+        EntKube.Contracts.Telemetry.IncidentOutcome.Done => TypedResults.NoContent(),
+        EntKube.Contracts.Telemetry.IncidentOutcome.NotFound => TypedResults.NotFound(),
+        _ => IncidentRefusal(change.Outcome, change.Refusal),
+    };
+
+    /// <summary>As <see cref="IncidentAnswer(EntKube.Contracts.Telemetry.IncidentChange)"/>, with what was made, changed or read.</summary>
+    private static Results<Ok<TResponse>, NotFound, ProblemHttpResult> IncidentAnswer<T, TResponse>(
+        EntKube.Contracts.Telemetry.IncidentChange<T> change, Func<T, TResponse> answer) where T : class
+        => change.Outcome switch
+        {
+            EntKube.Contracts.Telemetry.IncidentOutcome.Done => TypedResults.Ok(answer(change.Value!)),
+            EntKube.Contracts.Telemetry.IncidentOutcome.NotFound => TypedResults.NotFound(),
+            _ => IncidentRefusal(change.Outcome, change.Refusal),
+        };
+
+    private static ProblemHttpResult IncidentRefusal(EntKube.Contracts.Telemetry.IncidentOutcome outcome, string? refusal)
+        => TypedResults.Problem(refusal, statusCode: outcome switch
+        {
+            EntKube.Contracts.Telemetry.IncidentOutcome.Refused => StatusCodes.Status409Conflict,
+            EntKube.Contracts.Telemetry.IncidentOutcome.Failed => StatusCodes.Status422UnprocessableEntity,
+            _ => StatusCodes.Status400BadRequest,
+        });
 
     /// <summary>
     /// A request about a storage link or binding as an answer: not the tenant's is 404, a request the

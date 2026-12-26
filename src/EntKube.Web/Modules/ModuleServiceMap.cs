@@ -232,6 +232,7 @@ public static partial class ModuleMap
         [typeof(EntKube.Web.Services.Tickets.AlertTicketBridge)] = Module.Telemetry,
         [typeof(EntKube.Web.Services.Tickets.FeedbackTicketBridge)] = Module.Telemetry,
         [typeof(Api.TelemetryApi)] = Module.Telemetry,
+        [typeof(Api.IncidentOperationsApi)] = Module.Telemetry,
         [typeof(TelemetryBackendRouter)] = Module.Telemetry,
         [typeof(CustomerNotificationService)] = Module.Telemetry,
         [typeof(DashboardService)] = Module.Telemetry,

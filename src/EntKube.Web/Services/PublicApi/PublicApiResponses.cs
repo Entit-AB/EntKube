@@ -3253,3 +3253,257 @@ public sealed record StorageCorsResponse(IReadOnlyList<StorageCorsRuleResponse> 
 
 /// <summary>A bucket's policy, the JSON document as the object store holds it; null when it has none.</summary>
 public sealed record StoragePolicyResponse(string? Policy);
+
+/// <summary>A note written on an incident, by whom and when.</summary>
+public sealed record IncidentNoteResponse(Guid Id, string Author, string Content, DateTime CreatedAt);
+
+/// <summary>
+/// One time an incident was sent to one of the tenant's notification channels: the channel's name
+/// and type (Slack, Teams, Email or Webhook), whether it went through, and the error when it did not.
+/// Never the channel's configuration — its webhook address, tokens and signing secrets — and
+/// anything from it that turns up in <c>error</c> is replaced by [redacted].
+/// </summary>
+public sealed record IncidentDeliveryResponse(
+    Guid Id, string Channel, string ChannelType, bool IsFiring, bool Success, string? Error, DateTime SentAt);
+
+/// <summary>
+/// One incident, opened: the alert, its labels, where it stands, who acknowledged it and who has it,
+/// the notes on it and where it was sent. <c>status</c> is Active (firing), Acknowledged or Resolved.
+/// </summary>
+public sealed record IncidentDetailResponse(
+    Guid Id,
+    Guid ClusterId,
+    string ClusterName,
+    string AlertName,
+    string Severity,
+    string Summary,
+    string Description,
+    string? RunbookUrl,
+    IReadOnlyDictionary<string, string> Labels,
+    string Status,
+    DateTime StartsAt,
+    DateTime? EndsAt,
+    string? AcknowledgedBy,
+    DateTime? AcknowledgedAt,
+    DateTime? ResolvedAt,
+    string? AssignedTo,
+    DateTime? AssignedAt,
+    DateTime? EscalatedAt,
+    IReadOnlyList<IncidentNoteResponse> Notes,
+    IReadOnlyList<IncidentDeliveryResponse> Deliveries)
+{
+    /// <summary>Named arguments: six adjacent strings, and a swap of any two would still compile.</summary>
+    public static IncidentDetailResponse From(EntKube.Contracts.Telemetry.IncidentDetailView i) =>
+        new(
+            Id: i.Id,
+            ClusterId: i.ClusterId,
+            ClusterName: i.ClusterName,
+            AlertName: i.AlertName,
+            Severity: i.Severity,
+            Summary: i.Summary,
+            Description: i.Description,
+            RunbookUrl: i.RunbookUrl,
+            Labels: i.Labels,
+            Status: i.Status.ToString(),
+            StartsAt: i.StartsAt,
+            EndsAt: i.EndsAt,
+            AcknowledgedBy: i.AcknowledgedBy,
+            AcknowledgedAt: i.AcknowledgedAt,
+            ResolvedAt: i.ResolvedAt,
+            AssignedTo: i.AssignedTo,
+            AssignedAt: i.AssignedAt,
+            EscalatedAt: i.EscalatedAt,
+            Notes: [.. i.Notes.Select(n => new IncidentNoteResponse(n.Id, n.Author, n.Content, n.CreatedAt))],
+            Deliveries: [.. i.Deliveries.Select(d => new IncidentDeliveryResponse(
+                d.Id, d.Channel, d.ChannelType, d.IsFiring, d.Success, d.Error, d.SentAt))]);
+}
+
+/// <summary>
+/// Open incidents with one cause — one alert on one cluster — as one group. <c>incidentIds</c> are
+/// what the bulk routes take; <c>leadIncidentId</c> stands for the group.
+/// </summary>
+public sealed record IncidentGroupResponse(
+    string Key,
+    string AlertName,
+    Guid ClusterId,
+    string ClusterName,
+    Guid? EnvironmentId,
+    string EnvironmentName,
+    string Severity,
+    int Count,
+    DateTime EarliestStartsAt,
+    DateTime LatestStartsAt,
+    IReadOnlyList<string> Namespaces,
+    IReadOnlyList<Guid> IncidentIds,
+    Guid LeadIncidentId,
+    bool AnyAcknowledged,
+    string Summary,
+    string RunbookUrl)
+{
+    public static IncidentGroupResponse From(EntKube.Contracts.Telemetry.IncidentGroupView g) =>
+        new(
+            Key: g.Key,
+            AlertName: g.AlertName,
+            ClusterId: g.ClusterId,
+            ClusterName: g.ClusterName,
+            EnvironmentId: g.EnvironmentId,
+            EnvironmentName: g.EnvironmentName,
+            Severity: g.Severity,
+            Count: g.Count,
+            EarliestStartsAt: g.EarliestStartsAt,
+            LatestStartsAt: g.LatestStartsAt,
+            Namespaces: g.Namespaces,
+            IncidentIds: g.IncidentIds,
+            LeadIncidentId: g.LeadIncidentId,
+            AnyAcknowledged: g.AnyAcknowledged,
+            Summary: g.Summary,
+            RunbookUrl: g.RunbookUrl);
+}
+
+/// <summary>The tenant's open incidents, grouped by cause.</summary>
+public sealed record IncidentGroupListResponse(IReadOnlyList<IncidentGroupResponse> Groups);
+
+/// <summary>How many incidents began on one day.</summary>
+public sealed record DailyIncidentCountResponse(DateTime Date, int Count);
+
+/// <summary>An alert, or a cluster, and how many incidents it raised in the window.</summary>
+public sealed record AlertFrequencyResponse(string Name, string Severity, int Count);
+
+/// <summary>
+/// The analytics tab's alerting figures over a window. <c>total</c>, <c>resolved</c>, the times and
+/// the lists count incidents that began inside it; <c>open</c>, <c>active</c>, <c>acknowledged</c>,
+/// <c>critical</c> and <c>warning</c> count what is open now, however long ago it began.
+/// </summary>
+public sealed record IncidentStatsResponse(
+    int WindowDays,
+    int Total,
+    int Open,
+    int Active,
+    int Acknowledged,
+    int Resolved,
+    int Critical,
+    int Warning,
+    double? MttrMinutes,
+    double? MttaMinutes,
+    IReadOnlyList<DailyIncidentCountResponse> Daily,
+    IReadOnlyList<AlertFrequencyResponse> TopAlerts,
+    IReadOnlyList<AlertFrequencyResponse> ByCluster)
+{
+    public static IncidentStatsResponse From(EntKube.Contracts.Telemetry.IncidentStatsView s) =>
+        new(
+            WindowDays: s.WindowDays,
+            Total: s.Total,
+            Open: s.Open,
+            Active: s.Active,
+            Acknowledged: s.Acknowledged,
+            Resolved: s.Resolved,
+            Critical: s.Critical,
+            Warning: s.Warning,
+            MttrMinutes: s.MttrMinutes,
+            MttaMinutes: s.MttaMinutes,
+            Daily: [.. s.Daily.Select(d => new DailyIncidentCountResponse(d.Date, d.Count))],
+            TopAlerts: [.. s.TopAlerts.Select(a => new AlertFrequencyResponse(a.Name, a.Severity, a.Count))],
+            ByCluster: [.. s.ByCluster.Select(c => new AlertFrequencyResponse(c.Name, c.Severity, c.Count))]);
+}
+
+/// <summary>Which incidents a request about many changed, and which were already as asked and were left alone.</summary>
+public sealed record IncidentBulkResponse(IReadOnlyList<Guid> Changed, IReadOnlyList<Guid> Unchanged)
+{
+    public static IncidentBulkResponse From(EntKube.Contracts.Telemetry.IncidentBulkView b) => new(b.Changed, b.Unchanged);
+}
+
+/// <summary>How many of the tenant's notification channels the incident was sent to again.</summary>
+public sealed record ReNotifyResponse(int ChannelsNotified);
+
+/// <summary>
+/// A maintenance window. <c>clusterId</c> null covers every cluster of the tenant's. <c>kind</c> is
+/// Planned, which owes the agreement's notice, or Emergency; <c>announcedAt</c> is when the customer
+/// was told, when that was not when the window was recorded.
+/// </summary>
+public sealed record MaintenanceWindowResponse(
+    Guid Id,
+    string Title,
+    string? Description,
+    Guid? ClusterId,
+    string? ClusterName,
+    DateTime StartsAt,
+    DateTime EndsAt,
+    string Kind,
+    DateTime? AnnouncedAt,
+    string CreatedBy,
+    DateTime CreatedAt)
+{
+    public static MaintenanceWindowResponse From(EntKube.Contracts.Telemetry.MaintenanceWindowView w) =>
+        new(
+            Id: w.Id,
+            Title: w.Title,
+            Description: w.Description,
+            ClusterId: w.ClusterId,
+            ClusterName: w.ClusterName,
+            StartsAt: w.StartsAt,
+            EndsAt: w.EndsAt,
+            Kind: w.Kind,
+            AnnouncedAt: w.AnnouncedAt,
+            CreatedBy: w.CreatedBy,
+            CreatedAt: w.CreatedAt);
+}
+
+/// <summary>The tenant's maintenance windows.</summary>
+public sealed record MaintenanceWindowListResponse(IReadOnlyList<MaintenanceWindowResponse> Windows);
+
+/// <summary>An alert as a cluster's Alertmanager holds it now. <c>state</c> is active, suppressed or unprocessed.</summary>
+public sealed record FiringAlertResponse(
+    string Name,
+    string Severity,
+    string Summary,
+    string Description,
+    string State,
+    string Fingerprint,
+    string RunbookUrl,
+    DateTime StartsAt,
+    DateTime EndsAt,
+    IReadOnlyDictionary<string, string> Labels)
+{
+    public static FiringAlertResponse From(EntKube.Contracts.Telemetry.FiringAlertView a) =>
+        new(
+            Name: a.Name,
+            Severity: a.Severity,
+            Summary: a.Summary,
+            Description: a.Description,
+            State: a.State,
+            Fingerprint: a.Fingerprint,
+            RunbookUrl: a.RunbookUrl,
+            StartsAt: a.StartsAt,
+            EndsAt: a.EndsAt,
+            Labels: a.Labels);
+}
+
+/// <summary>The alerts a cluster's Alertmanager holds now.</summary>
+public sealed record FiringAlertListResponse(IReadOnlyList<FiringAlertResponse> Alerts);
+
+/// <summary>A label a silence matches: equal (or not) to a value, or to a regular expression.</summary>
+public sealed record SilenceMatcherResponse(string Name, string Value, bool IsRegex, bool IsEqual);
+
+/// <summary>An Alertmanager silence. <c>state</c> is active, pending or expired.</summary>
+public sealed record SilenceResponse(
+    string Id,
+    string State,
+    string Comment,
+    string CreatedBy,
+    DateTime StartsAt,
+    DateTime EndsAt,
+    IReadOnlyList<SilenceMatcherResponse> Matchers)
+{
+    public static SilenceResponse From(EntKube.Contracts.Telemetry.SilenceView s) =>
+        new(
+            Id: s.Id,
+            State: s.State,
+            Comment: s.Comment,
+            CreatedBy: s.CreatedBy,
+            StartsAt: s.StartsAt,
+            EndsAt: s.EndsAt,
+            Matchers: [.. s.Matchers.Select(m => new SilenceMatcherResponse(m.Name, m.Value, m.IsRegex, m.IsEqual))]);
+}
+
+/// <summary>A cluster's Alertmanager silences.</summary>
+public sealed record SilenceListResponse(IReadOnlyList<SilenceResponse> Silences);
