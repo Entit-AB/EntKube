@@ -318,6 +318,12 @@ public class NotificationService(
     /// Resolves the channels a secret-expiry notice should reach, applying routing
     /// rules with the same precedence as alert dispatch: the first matching rule wins
     /// (suppress → none; channel → just that channel); no match → all enabled channels.
+    ///
+    /// <para>⚠️ A rule only wins if its channel can carry the notice: one of the tenant's own
+    /// enabled channels, which is exactly what <paramref name="channels"/> holds. A rule naming
+    /// a switched-off channel used to win anyway, the send then skipped that channel, and the
+    /// notice reached nobody; a rule naming a customer's channel sent the tenant's notice to
+    /// the customer. Such a rule is now passed over, as alert sync and re-notify do.</para>
     /// </summary>
     private static List<NotificationChannel> ResolveSecretExpiryTargets(
         List<NotificationChannel> channels, List<AlertRoutingRule> rules, string title, string severity)
@@ -339,12 +345,17 @@ public class NotificationService(
 
             if (rule.SuppressIncident) return [];
 
-            if (rule.ChannelId.HasValue)
+            // The rule's channel is looked up among the channels that can carry this notice,
+            // never taken from the rule itself: a channel that is off, or that a customer owns,
+            // is not among them, and the search goes on to the next rule.
+
+            if (rule.ChannelId is Guid channelId && byId.TryGetValue(channelId, out NotificationChannel? ruleChannel))
             {
-                NotificationChannel? ruleChannel = byId.GetValueOrDefault(rule.ChannelId.Value) ?? rule.Channel;
-                if (ruleChannel is not null) return [ruleChannel];
+                return [ruleChannel];
             }
-            // Matched but has no channel and isn't a suppress rule — fall through.
+
+            // Matched, but has no channel that can carry the notice and isn't a suppress
+            // rule — fall through.
         }
 
         return channels;
