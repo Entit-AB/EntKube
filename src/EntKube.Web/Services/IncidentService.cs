@@ -66,9 +66,13 @@ public class IncidentService(IDbContextFactory<ApplicationDbContext> dbFactory, 
         DateTime now = DateTime.UtcNow;
         DateTime lookahead = now.AddDays(7);
 
+        // The coming week's windows, for the customer maintenance notice and the monitoring
+        // overview. As in the full list, a window that names someone else's cluster is left out,
+        // so a forged row on file can never put a stranger's cluster name on these pages.
         List<MaintenanceWindow> windows = await db.MaintenanceWindows
             .Include(w => w.Cluster)
             .Where(w => w.TenantId == tenantId
+                     && (w.ClusterId == null || w.Cluster!.TenantId == tenantId)
                      && w.EndsAt >= now
                      && w.StartsAt <= lookahead)
             .OrderBy(w => w.StartsAt)

@@ -109,6 +109,30 @@ public class MaintenanceWindowTenancyTests : IDisposable
     }
 
     [Fact]
+    public async Task GetUpcomingMaintenanceAsync_NeverNamesAnotherTenantsCluster()
+    {
+        // The customer maintenance notice and the monitoring overview read the coming week's
+        // windows the same way the list does, cluster and all. A forged window already on file
+        // in our name must not carry their cluster's name onto those pages either.
+        db.MaintenanceWindows.Add(new MaintenanceWindow
+        {
+            TenantId = ourTenant, ClusterId = theirCluster, Title = "legacy-forged",
+            StartsAt = DateTime.UtcNow, EndsAt = DateTime.UtcNow.AddHours(1), CreatedBy = "someone",
+        });
+        await db.SaveChangesAsync();
+        await CreateAsync(ourTenant, ourCluster, "ours");
+
+        List<MaintenanceWindow> upcoming = await sut.GetUpcomingMaintenanceAsync(ourTenant);
+
+        // Our own window is there with our cluster's name, so the read does load clusters...
+        upcoming.Should().Contain(w => w.Title == "ours" && w.Cluster != null && w.Cluster.Name == "ours-1");
+
+        // ...and nothing it hands back carries their cluster, by id or by name.
+        upcoming.Should().NotContain(w => w.ClusterId == theirCluster);
+        upcoming.Select(w => w.Cluster?.Name).Should().NotContain("theirs-1");
+    }
+
+    [Fact]
     public async Task DeleteMaintenanceWindowAsync_ByAStranger_LeavesOurWindowInPlace()
     {
         await CreateAsync(ourTenant, ourCluster, "ours");
