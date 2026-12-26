@@ -231,10 +231,25 @@ else if (sites.Count > 0)
             return;
         }
 
+        // The service refuses a cluster that is not this tenant's. That refusal is shown, and the
+        // form stays open with what was typed, rather than closing as if it had saved.
+        string? problem;
+
         if (editingIsNew)
-            await Sites.CreateAsync(TenantId, editing.Name, clusterId, editing.AllowedOrigins, editing.SampleRate, appId: appId, feedbackEnabled: editing.FeedbackEnabled);
+        {
+            (_, problem) = await Sites.CreateAsync(TenantId, editing.Name, clusterId, editing.AllowedOrigins, editing.SampleRate, appId: appId, feedbackEnabled: editing.FeedbackEnabled);
+        }
         else
-            await Sites.UpdateAsync(TenantId, editing.Id, editing.Name, clusterId, editing.AllowedOrigins, editing.SampleRate, editing.IsEnabled, appId: appId, feedbackEnabled: editing.FeedbackEnabled);
+        {
+            problem = await Sites.UpdateAsync(TenantId, editing.Id, editing.Name, clusterId, editing.AllowedOrigins, editing.SampleRate, editing.IsEnabled, appId: appId, feedbackEnabled: editing.FeedbackEnabled);
+        }
+
+        if (problem is not null)
+        {
+            Toasts.Error(problem);
+            return;
+        }
+
         editing = null;
         await ReloadAndNotify();
     }
@@ -249,7 +264,15 @@ else if (sites.Count > 0)
             return;
         }
 
-        await Sites.UpdateAsync(TenantId, s.Id, s.Name, s.ClusterId, s.AllowedOrigins, s.SampleRate, enabled, appId: s.AppId);
+        // A site stored before the cluster check may name a stranger's cluster; the toggle is then
+        // refused like any other save, and the reload puts the switch back where it really is.
+        string? problem = await Sites.UpdateAsync(TenantId, s.Id, s.Name, s.ClusterId, s.AllowedOrigins, s.SampleRate, enabled, appId: s.AppId);
+
+        if (problem is not null)
+        {
+            Toasts.Error(problem);
+        }
+
         await ReloadAndNotify();
     }
 
