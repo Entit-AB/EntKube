@@ -85,6 +85,7 @@ public sealed class IncidentsThroughTheApiTests : IDisposable
         IncidentDeliveryView delivery = incident.Deliveries.Should().ContainSingle().Subject;
         delivery.Channel.Should().Be("on-call");
         delivery.ChannelType.Should().Be("Webhook");
+        delivery.Success.Should().BeTrue("the count is of channels that really took it");
         incident.ToString().Should().NotContain(WebhookToken).And.NotContain(BearerToken);
     }
 
@@ -155,8 +156,16 @@ public sealed class IncidentsThroughTheApiTests : IDisposable
         DeliveryApi delivery = new(factory);
         CatalogApi catalog = new(factory);
         IncidentService incidents = new(factory, delivery);
+        // The made-up webhook host does not resolve, and the outbound guard would refuse it before the
+        // handler above is ever asked; re-notify counts only the channels that really took it.
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Notifications:AllowPrivateWebhookTargets"] = "true",
+            })
+            .Build();
         NotificationService notifications = new(
-            http.Object, factory, new ConfigurationBuilder().Build(), NullLogger<NotificationService>.Instance);
+            http.Object, factory, configuration, NullLogger<NotificationService>.Instance);
         PrometheusService prometheus = new(
             delivery, TestServices.NoClusterAccess, catalog, new EntKube.Web.Services.Telemetry.PromQueryCache(),
             NullLogger<PrometheusService>.Instance);

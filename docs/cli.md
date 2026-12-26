@@ -455,7 +455,7 @@ answered as done: acknowledging an incident that is not firing, resolving one al
 `AcknowledgeIncidents` and `ResolveIncidents` take 1 to 1000 ids and refuse the whole list (404,
 naming none) when any of them is not the tenant's; otherwise they answer which changed and which
 were already as asked. `ReNotifyIncident` pages people: it answers how many channels the incident
-went to, 0 when none is switched on or a routing rule suppresses it.
+really went to, 0 when none is switched on, their filters skip it, or the send failed.
 
 A maintenance window needs a title, a start and an end after it, in UTC (a time without an offset
 is read as UTC); `kind` is `Planned` (the default, which owes the agreement's notice) or

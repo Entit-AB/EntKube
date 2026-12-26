@@ -3153,7 +3153,7 @@ public static class PublicApiEndpoints
 
             return IncidentAnswer(await incidents.ReNotifyAsync(tenantId, incidentId, ct), r => new ReNotifyResponse(r.ChannelsNotified));
         }).WithSummary("Send an incident to the tenant's notification channels again, as its alert routing rules choose. People are paged or mailed.")
-            .WithDescription("`channelsNotified` is how many channels it was sent to: 0 when none is switched on or a rule suppresses it. A channel that could not be reached still counts; `GetIncident` shows the delivery and its error.")
+            .WithDescription("`channelsNotified` is how many channels really took it: the matching routing rule's channel, or every switched-on channel when no rule matches. 0 when none is switched on, their filters skip this incident, or the send failed; `GetIncident` shows each delivery and its error.")
             .RequireApiScope("ReNotifyIncident", ApiScopes.IncidentsWrite);
 
         api.MapGet("/maintenance-windows",

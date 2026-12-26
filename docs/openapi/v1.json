@@ -13930,7 +13930,7 @@
           "EntKube.Web"
         ],
         "summary": "Send an incident to the tenant's notification channels again, as its alert routing rules choose. People are paged or mailed.",
-        "description": "`channelsNotified` is how many channels it was sent to: 0 when none is switched on or a rule suppresses it. A channel that could not be reached still counts; `GetIncident` shows the delivery and its error.\n\nRequires the `incidents:write` scope.",
+        "description": "`channelsNotified` is how many channels really took it: the matching routing rule's channel, or every switched-on channel when no rule matches. 0 when none is switched on, their filters skip this incident, or the send failed; `GetIncident` shows each delivery and its error.\n\nRequires the `incidents:write` scope.",
         "operationId": "ReNotifyIncident",
         "parameters": [
           {

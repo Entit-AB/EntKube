@@ -244,9 +244,9 @@ public sealed partial class IncidentOperationsApi(
             return IncidentChange<ReNotifyView>.NotFound;
         }
 
-        // The tenant's switched-on channels, as its routing rules choose: none is an answer, not a
-        // failure, and a channel that could not be reached still counts as sent to — its delivery
-        // records the failure, which GetIncidentAsync shows.
+        // The tenant's switched-on channels, as its routing rules choose. The answer is how many
+        // really took it: none is an answer, not a failure, and a channel that could not be
+        // reached is not counted — its delivery records the failure, which GetIncidentAsync shows.
         int channels = await notifications.ReNotifyAsync(incidentId, tenantId, ct);
 
         return new IncidentChange<ReNotifyView>(IncidentOutcome.Done, null, new ReNotifyView(channels));
@@ -361,8 +361,9 @@ public sealed partial class IncidentOperationsApi(
             return Invalid<MaintenanceWindowView>("`kind` is Planned or Emergency.");
         }
 
-        // A window on a cluster that is not the tenant's would quiet nothing of ours and record
-        // downtime against somebody else's; it is answered as the cluster not being found.
+        // A window on a cluster that is not the tenant's would quiet nothing, ours or theirs, and
+        // would put that cluster's name on our maintenance list; the service refuses it too. It is
+        // answered as the cluster not being found, the same as a cluster that does not exist.
         if (window.ClusterId is { } clusterId && !await IsTenantsClusterAsync(tenantId, clusterId, ct))
         {
             return IncidentChange<MaintenanceWindowView>.NotFound;
