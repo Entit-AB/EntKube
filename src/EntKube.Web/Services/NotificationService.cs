@@ -393,40 +393,25 @@ public class NotificationService(
             .Where(r => r.Channel?.IsEnabled == true)
             .ToList();
 
-        string? ns = null;
-        Dictionary<string, string>? labels = null;
-        try
-        {
-            using JsonDocument doc = JsonDocument.Parse(incident.LabelsJson);
-            labels = doc.RootElement.EnumerateObject()
-                .ToDictionary(p => p.Name, p => p.Value.GetString() ?? "");
-            labels.TryGetValue("namespace", out ns);
-        }
-        catch { }
+        // The rules look at the incident's labels and its namespace, which is one of them.
+        // Labels that cannot be read come back as null and meet no label condition.
+
+        Dictionary<string, string>? labels = AlertLabels.Read(incident.LabelsJson);
+        string? ns = labels?.GetValueOrDefault("namespace");
 
         Dictionary<Guid, NotificationChannel> channelsById = channels.ToDictionary(c => c.Id);
         int sent = 0;
 
         foreach (AlertRoutingRule rule in routingRules.Where(r => r.IsEnabled))
         {
-            if (rule.SuppressIncident) continue;
-            if (rule.MatchClusterId.HasValue && rule.MatchClusterId != incident.ClusterId) continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchAlertName)
-                && !incident.AlertName.Contains(rule.MatchAlertName, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (!string.IsNullOrEmpty(rule.MatchSeverity)
-                && !string.Equals(incident.Severity, rule.MatchSeverity, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (!string.IsNullOrEmpty(rule.MatchNamespace)
-                && !string.Equals(ns, rule.MatchNamespace, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (!string.IsNullOrEmpty(rule.MatchLabelKey) && labels is not null)
+            if (rule.SuppressIncident)
             {
-                if (!labels.TryGetValue(rule.MatchLabelKey, out string? labelVal)) continue;
-                if (!string.IsNullOrEmpty(rule.MatchLabelValue)
-                    && !string.Equals(labelVal, rule.MatchLabelValue, StringComparison.OrdinalIgnoreCase))
-                    continue;
+                continue;
+            }
+
+            if (!rule.Matches(incident.ClusterId, incident.AlertName, incident.Severity, ns, labels))
+            {
+                continue;
             }
 
             // The first rule that matches decides where the incident goes, and it goes only
