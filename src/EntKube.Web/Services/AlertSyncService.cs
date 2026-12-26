@@ -75,9 +75,10 @@ public class AlertSyncService(
             }
 
             // Rule matched — send only to the rule's channel
-            if (rule.ChannelId.HasValue)
+            // The rules handed in can all deliver (see where they are filtered), so the channel
+            // is always among the tenant's own enabled channels — never taken from the rule.
+            if (rule.ChannelId is Guid channelId && channelsById.TryGetValue(channelId, out NotificationChannel? ruleChannel))
             {
-                NotificationChannel? ruleChannel = channelsById.GetValueOrDefault(rule.ChannelId.Value) ?? rule.Channel;
                 await notificationService.SendAsync(incident, ruleChannel, isFiring, ct);
             }
             return;
@@ -337,12 +338,16 @@ public class AlertSyncService(
         }
 
         // Use the routing rules already loaded above; filter to those with an enabled channel
-        List<AlertRoutingRule> routingRules = allRoutingRules
-            .Where(r => r.SuppressIncident || (r.Channel?.IsEnabled == true))
-            .ToList();
+        // A rule that cannot deliver is left out, so the alert falls through to the next rule or
+        // to every channel: its channel must be one of the tenant's own enabled channels. ⚠️ A
+        // channel one of the tenant's customers owns is not, and was sent our alerts.
 
         Dictionary<Guid, NotificationChannel> channelsById =
             channels.ToDictionary(c => c.Id);
+
+        List<AlertRoutingRule> routingRules = allRoutingRules
+            .Where(r => r.SuppressIncident || r.CanDeliverThrough(channelsById))
+            .ToList();
 
         // Collapse a storm to one notification per root cause (throttled across cycles).
         foreach (AlertIncident incident in newIncidents)

@@ -21,6 +21,16 @@ public class AlertRoutingRule
     // Optional: restrict this rule to a specific cluster (null = match all clusters).
     public Guid? MatchClusterId { get; set; }
 
+    /// <summary>
+    /// Whether this rule can deliver an alert: its channel is one of
+    /// <paramref name="deliverable"/>, the channels this alert may go to (the tenant's own
+    /// enabled ones). ⚠️ The rule's <see cref="Channel"/> is never used in its place — a channel
+    /// that is off, or that one of the tenant's customers owns, is not deliverable, and a rule
+    /// naming one is passed over rather than obeyed.
+    /// </summary>
+    public bool CanDeliverThrough(IReadOnlyDictionary<Guid, NotificationChannel> deliverable) =>
+        ChannelId is Guid channelId && deliverable.ContainsKey(channelId);
+
     public Tenant Tenant { get; set; } = null!;
     public NotificationChannel? Channel { get; set; }
     public KubernetesCluster? MatchCluster { get; set; }
