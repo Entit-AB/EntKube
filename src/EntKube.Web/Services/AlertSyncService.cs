@@ -297,24 +297,7 @@ public class AlertSyncService(
         }
 
         // Resolve incidents no longer in Alertmanager
-        List<AlertIncident> resolvedIncidents = [];
-        foreach (AlertIncident incident in openIncidents)
-        {
-            if (liveFingerprints.Contains(incident.Fingerprint))
-            {
-                // Still firing — update timestamp
-                incident.UpdatedAt = now;
-            }
-            else
-            {
-                // No longer in Alertmanager — resolve
-                incident.Status = IncidentStatus.Resolved;
-                incident.EndsAt ??= now;
-                incident.ResolvedAt = now;
-                incident.UpdatedAt = now;
-                resolvedIncidents.Add(incident);
-            }
-        }
+        List<AlertIncident> resolvedIncidents = ResolveVanishedIncidents(openIncidents, liveFingerprints, now);
 
         await db.SaveChangesAsync(ct);
 
@@ -412,5 +395,54 @@ public class AlertSyncService(
             incident.Cluster = cluster;
             await DispatchAsync(incident, isFiring: false, channels, channelsById, routingRules, notificationService, ct);
         }
+    }
+
+    /// <summary>
+    /// How the incidents EntKube raises itself are marked — <see cref="TelemetryAlertEvaluator"/>
+    /// fingerprints them <c>telemetry:{rule}:{cluster}</c>. Alertmanager's own fingerprints are
+    /// hex hashes, so the two can never be confused.
+    /// </summary>
+    private const string TelemetryFingerprintPrefix = "telemetry:";
+
+    /// <summary>
+    /// Closes the open incidents that Alertmanager raised and has stopped reporting, and returns
+    /// them so their all-clear can be sent. Incidents EntKube raised itself are left alone.
+    /// Public only so a test can ask it the question; nothing outside this class calls it.
+    /// </summary>
+    public static List<AlertIncident> ResolveVanishedIncidents(
+        IEnumerable<AlertIncident> openIncidents, IReadOnlySet<string> liveFingerprints, DateTime now)
+    {
+        List<AlertIncident> resolvedIncidents = [];
+
+        foreach (AlertIncident incident in openIncidents)
+        {
+            // Not every incident on a cluster came from Alertmanager. EntKube raises its own for
+            // synthetic checks, SLO budgets and log, trace and RUM alert rules, and Alertmanager
+            // has never heard of those — so "not on Alertmanager's list" says nothing about them.
+            // Closing them here made them flap: the telemetry evaluator found the rule still
+            // breached and opened the incident again, wiping the acknowledgement and restarting
+            // its clock. They are the evaluator's to close, and it does, when they clear.
+            if (incident.Fingerprint.StartsWith(TelemetryFingerprintPrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (liveFingerprints.Contains(incident.Fingerprint))
+            {
+                // Still firing — update timestamp
+                incident.UpdatedAt = now;
+            }
+            else
+            {
+                // No longer in Alertmanager — resolve
+                incident.Status = IncidentStatus.Resolved;
+                incident.EndsAt ??= now;
+                incident.ResolvedAt = now;
+                incident.UpdatedAt = now;
+                resolvedIncidents.Add(incident);
+            }
+        }
+
+        return resolvedIncidents;
     }
 }
