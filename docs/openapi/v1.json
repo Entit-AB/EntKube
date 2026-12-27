@@ -14412,6 +14412,820 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/alert-routing-rules": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's alert routing rules in the order they are tried: which alerts each catches, and where it sends them or that it drops them.",
+        "description": "The first enabled rule that matches an alert decides: it goes to that rule's channel only, or, for a `suppressIncident` rule, is dropped before it becomes an incident. An alert no rule catches goes to every switched-on channel. A condition left empty matches any alert; `matchAlertName` matches part of the name. The channel is named, never described: its configuration holds webhook addresses and tokens.\n\nRequires the `alerts:read` scope.",
+        "operationId": "ListAlertRoutingRules",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingRuleListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Add an alert routing rule: alerts it catches go to one channel, or are dropped before they become incidents.",
+        "description": "`name` is 1 to 200 characters. `priority` is 0 to 999, lower tried first; when not given the rule goes 10 after the last one. `channelId` is one of the tenant's own notification channels, required unless `suppressIncident` is true, when it is ignored. `matchAlertName` (part of the name), `matchSeverity` (critical, warning or info), `matchNamespace`, `matchLabelKey` with an optional `matchLabelValue`, and `matchClusterId` narrow what it catches; empty ones match any alert, and a label condition is never met by an alert whose labels cannot be read. A channel or cluster that is not the tenant's is not found (404) — so is a channel one of the tenant's customers keeps in the portal. `isEnabled` is true when not given.\n\nRequires the `alerts:write` scope.",
+        "operationId": "CreateAlertRoutingRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutingRuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/alert-routing-rules/{ruleId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one alert routing rule.",
+        "description": "Requires the `alerts:read` scope.",
+        "operationId": "GetAlertRoutingRule",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Replace an alert routing rule with the one given.",
+        "description": "The whole rule, as `CreateAlertRoutingRule` takes it: a condition left out no longer narrows the rule. A `priority` left out keeps the one it has; `isEnabled` left out is true.\n\nRequires the `alerts:write` scope.",
+        "operationId": "UpdateAlertRoutingRule",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutingRuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete an alert routing rule. What it caught goes to the next rule that matches, or to every switched-on channel.",
+        "description": "Deleting a `suppressIncident` rule lets the alerts it dropped become incidents again, from the next sync on.\n\nRequires the `alerts:write` scope.",
+        "operationId": "DeleteAlertRoutingRule",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/alert-routing-rules/match": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Ask which routing rule would catch an alert like the one described, as the Routing tab's test panel does. Nothing is sent or changed.",
+        "description": "`alertName` is required; `severity`, `namespace`, `clusterId` and `labels` are what the alert would carry, `labels` as comma-separated `key=value` pairs (`team=payments,pod=api-0`), so a value cannot hold a comma. `rule` is null when no rule would catch it, and then the incident would go to every switched-on channel. A cluster that is not the tenant's is not found (404).\n\nRequires the `alerts:read` scope.",
+        "operationId": "MatchAlertRoutingRule",
+        "parameters": [
+          {
+            "name": "alertName",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "clusterId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "labels",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingMatchResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/telemetry-alert-rules": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's telemetry alert rules: when EntKube raises an incident from the logs, traces and browser data it holds.",
+        "description": "By name. A rule with `managedBy` SyntheticCheck or SloBudget belongs to a synthetic check or an objective: it is listed so an incident it raised can be explained, and is changed on that check's or objective's page, never here. `threshold` is in the kind's unit: percent for TraceErrorRate, milliseconds for TraceLatencyP95 and RumLcpP75, per minute for LogErrorRate and RumErrorRate, issues for NewErrorIssues, and the query's value (or row count) for LogQuery.\n\nRequires the `alerts:read` scope.",
+        "operationId": "ListTelemetryAlertRules",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryRuleListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Add a telemetry alert rule: an incident is raised when what it watches crosses `threshold` over `windowMinutes`.",
+        "description": "`kind` is TraceErrorRate or TraceLatencyP95 (both need `service`), LogErrorRate (optionally `namespace` and `matchText`, which the log body must contain), LogQuery (needs `query`, which must parse), NewErrorIssues, or RumErrorRate or RumLcpP75 (both need `siteId`, one of the tenant's RUM sites with a cluster linked — the incident is filed on that cluster, and a site with none is refused, 409). `name` is 1 to 200 characters, `threshold` 0 or more, `windowMinutes` 1 to 1440 (5 when not given), `severity` critical, warning or info (warning), `runbookUrl` an http or https address. `clusterId` is one of the tenant's clusters, or none for every one of them. A cluster or site that is not the tenant's is not found (404). A synthetic check's or an objective's rule is made by that check or objective, not here.\n\nRequires the `alerts:write` scope.",
+        "operationId": "CreateTelemetryAlertRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryRuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/telemetry-alert-rules/{ruleId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one telemetry alert rule.",
+        "description": "Requires the `alerts:read` scope.",
+        "operationId": "GetTelemetryAlertRule",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Replace a telemetry alert rule with the one given.",
+        "description": "The whole rule, as `CreateTelemetryAlertRule` takes it. A rule a synthetic check or an objective owns is refused (409): change it on that check's or objective's page.\n\nRequires the `alerts:write` scope.",
+        "operationId": "UpdateTelemetryAlertRule",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryRuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a telemetry alert rule and resolve the incidents it has open. No telemetry is lost.",
+        "description": "A rule a synthetic check or an objective owns is refused (409): delete the check or objective instead.\n\nRequires the `alerts:write` scope.",
+        "operationId": "DeleteTelemetryAlertRule",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/telemetry-alert-rules/{ruleId}/enabled": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Switch a telemetry alert rule on or off. Off resolves the incidents it has open.",
+        "description": "A rule switched off is not evaluated, so an incident it has open would never get its all-clear: it is resolved at once. A rule a synthetic check or an objective owns is refused (409).\n\nRequires the `alerts:write` scope.",
+        "operationId": "SetTelemetryAlertRuleEnabled",
+        "parameters": [
+          {
+            "name": "ruleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryRuleEnabledInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/feedback": {
       "get": {
         "tags": [
@@ -26022,6 +26836,218 @@
           }
         }
       },
+      "RoutingMatchResponse": {
+        "required": [
+          "rule"
+        ],
+        "type": "object",
+        "properties": {
+          "rule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoutingRuleResponse"
+              }
+            ]
+          }
+        }
+      },
+      "RoutingRuleInput": {
+        "required": [
+          "name",
+          "priority",
+          "channelId",
+          "suppressIncident",
+          "isEnabled",
+          "matchAlertName",
+          "matchSeverity",
+          "matchNamespace",
+          "matchLabelKey",
+          "matchLabelValue",
+          "matchClusterId"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "priority": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "channelId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "suppressIncident": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "matchAlertName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchSeverity": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchNamespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchLabelKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchLabelValue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchClusterId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "RoutingRuleListResponse": {
+        "required": [
+          "rules"
+        ],
+        "type": "object",
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingRuleResponse"
+            }
+          }
+        }
+      },
+      "RoutingRuleResponse": {
+        "required": [
+          "id",
+          "name",
+          "priority",
+          "isEnabled",
+          "suppressIncident",
+          "channelId",
+          "channelName",
+          "matchAlertName",
+          "matchSeverity",
+          "matchNamespace",
+          "matchLabelKey",
+          "matchLabelValue",
+          "matchClusterId"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "suppressIncident": {
+            "type": "boolean"
+          },
+          "channelId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "channelName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchAlertName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchSeverity": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchNamespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchLabelKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchLabelValue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchClusterId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "ScimAuthenticationSchemeResponse": {
         "required": [
           "type",
@@ -27237,6 +28263,254 @@
               "null",
               "string"
             ],
+            "format": "date-time"
+          }
+        }
+      },
+      "TelemetryRuleEnabledInput": {
+        "required": [
+          "enabled"
+        ],
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "TelemetryRuleInput": {
+        "required": [
+          "name",
+          "kind",
+          "clusterId",
+          "siteId",
+          "service",
+          "namespace",
+          "matchText",
+          "query",
+          "threshold",
+          "windowMinutes",
+          "severity",
+          "runbookUrl",
+          "isEnabled"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "clusterId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "siteId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "service": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchText": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "query": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "threshold": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "windowMinutes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "severity": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "runbookUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "TelemetryRuleListResponse": {
+        "required": [
+          "rules"
+        ],
+        "type": "object",
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TelemetryRuleResponse"
+            }
+          }
+        }
+      },
+      "TelemetryRuleResponse": {
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "isEnabled",
+          "clusterId",
+          "siteId",
+          "service",
+          "namespace",
+          "matchText",
+          "query",
+          "threshold",
+          "windowMinutes",
+          "severity",
+          "runbookUrl",
+          "managedBy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "clusterId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "siteId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "service": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "namespace": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "matchText": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "query": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "threshold": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "windowMinutes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "runbookUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "managedBy": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
             "format": "date-time"
           }
         }

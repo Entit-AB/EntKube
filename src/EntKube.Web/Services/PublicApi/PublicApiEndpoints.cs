@@ -3245,6 +3245,178 @@ public static class PublicApiEndpoints
             .RequireApiScope("CreateSilence", ApiScopes.AlertsWrite,
                 StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
+        // ── Alert routing rules and telemetry alert rules ──
+        //
+        // The Alerting tab's Routing and Rules tabs, at the tab's levels: reading is alerts:read
+        // (Alerting: View), and everything that changes a rule is alerts:write (Alerting: Edit), as on
+        // the page. Asking which rule would catch an alert writes nothing, so it is alerts:read too.
+        //
+        // Answered as the incident routes are (IncidentAnswer): what is not the tenant's is 404 — a
+        // rule, a cluster, a RUM site, and a channel that is not the tenant's OWN, which includes one
+        // a customer keeps in the portal — what the form would not send is 400, and a change to a rule
+        // a synthetic check or an objective owns is 409. A rule's channel is told by its name, never by
+        // its configuration.
+
+        api.MapGet("/alert-routing-rules",
+            async Task<Ok<RoutingRuleListResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Telemetry.RoutingRuleView> listed = await rules.ListRoutingRulesAsync(tenantId, ct);
+
+            return TypedResults.Ok(new RoutingRuleListResponse([.. listed.Select(RoutingRuleResponse.From)]));
+        }).WithSummary("List the tenant's alert routing rules in the order they are tried: which alerts each catches, and where it sends them or that it drops them.")
+            .WithDescription("The first enabled rule that matches an alert decides: it goes to that rule's channel only, or, for a `suppressIncident` rule, is dropped before it becomes an incident. An alert no rule catches goes to every switched-on channel. A condition left empty matches any alert; `matchAlertName` matches part of the name. The channel is named, never described: its configuration holds webhook addresses and tokens.")
+            .RequireApiScope("ListAlertRoutingRules", ApiScopes.AlertsRead);
+
+        api.MapGet("/alert-routing-rules/{ruleId:guid}",
+            async Task<Results<Ok<RoutingRuleResponse>, NotFound>> (
+            Guid ruleId, HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await rules.GetRoutingRuleAsync(tenantId, ruleId, ct) is { } rule
+                ? TypedResults.Ok(RoutingRuleResponse.From(rule))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one alert routing rule.")
+            .RequireApiScope("GetAlertRoutingRule", ApiScopes.AlertsRead);
+
+        api.MapPost("/alert-routing-rules",
+            async Task<Results<Ok<RoutingRuleResponse>, NotFound, ProblemHttpResult>> (
+            RoutingRuleInput input, HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await rules.CreateRoutingRuleAsync(tenantId, input.ToRule(), ct), RoutingRuleResponse.From);
+        }).WithSummary("Add an alert routing rule: alerts it catches go to one channel, or are dropped before they become incidents.")
+            .WithDescription("`name` is 1 to 200 characters. `priority` is 0 to 999, lower tried first; when not given the rule goes 10 after the last one. `channelId` is one of the tenant's own notification channels, required unless `suppressIncident` is true, when it is ignored. `matchAlertName` (part of the name), `matchSeverity` (critical, warning or info), `matchNamespace`, `matchLabelKey` with an optional `matchLabelValue`, and `matchClusterId` narrow what it catches; empty ones match any alert, and a label condition is never met by an alert whose labels cannot be read. A channel or cluster that is not the tenant's is not found (404) — so is a channel one of the tenant's customers keeps in the portal. `isEnabled` is true when not given.")
+            .RequireApiScope("CreateAlertRoutingRule", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPut("/alert-routing-rules/{ruleId:guid}",
+            async Task<Results<Ok<RoutingRuleResponse>, NotFound, ProblemHttpResult>> (
+            Guid ruleId, RoutingRuleInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await rules.UpdateRoutingRuleAsync(tenantId, ruleId, input.ToRule(), ct), RoutingRuleResponse.From);
+        }).WithSummary("Replace an alert routing rule with the one given.")
+            .WithDescription("The whole rule, as `CreateAlertRoutingRule` takes it: a condition left out no longer narrows the rule. A `priority` left out keeps the one it has; `isEnabled` left out is true.")
+            .RequireApiScope("UpdateAlertRoutingRule", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/alert-routing-rules/{ruleId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid ruleId, HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await rules.DeleteRoutingRuleAsync(tenantId, ruleId, ct));
+        }).WithSummary("Delete an alert routing rule. What it caught goes to the next rule that matches, or to every switched-on channel.")
+            .WithDescription("Deleting a `suppressIncident` rule lets the alerts it dropped become incidents again, from the next sync on.")
+            .RequireApiScope("DeleteAlertRoutingRule", ApiScopes.AlertsWrite);
+
+        // Asking changes nothing, so it is a read and a GET: the alert is described in the query,
+        // its labels in one parameter as kubectl writes a label selector. One parameter rather than
+        // a repeated one, because the generated client and the agent tools send one value each.
+        api.MapGet("/alert-routing-rules/match",
+            async Task<Results<Ok<RoutingMatchResponse>, NotFound, ProblemHttpResult>> (
+            string? alertName, string? severity, string? @namespace, Guid? clusterId, string? labels,
+            HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            // A label that is not a key and a value cannot be matched against anything, so the
+            // question is sent back rather than answered as though the label were absent.
+            if (!RoutingMatchLabels.TryRead(labels, out Dictionary<string, string>? alertLabels, out string? problem))
+            {
+                return TypedResults.Problem(problem, statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            return IncidentAnswer(await rules.MatchRoutingRuleAsync(tenantId,
+                new EntKube.Contracts.Telemetry.RoutingMatchQuestion(clusterId, alertName, severity, @namespace, alertLabels), ct),
+                match => new RoutingMatchResponse(match.Rule is null ? null : RoutingRuleResponse.From(match.Rule)));
+        }).WithSummary("Ask which routing rule would catch an alert like the one described, as the Routing tab's test panel does. Nothing is sent or changed.")
+            .WithDescription("`alertName` is required; `severity`, `namespace`, `clusterId` and `labels` are what the alert would carry, `labels` as comma-separated `key=value` pairs (`team=payments,pod=api-0`), so a value cannot hold a comma. `rule` is null when no rule would catch it, and then the incident would go to every switched-on channel. A cluster that is not the tenant's is not found (404).")
+            .RequireApiScope("MatchAlertRoutingRule", ApiScopes.AlertsRead, StatusCodes.Status400BadRequest);
+
+        api.MapGet("/telemetry-alert-rules",
+            async Task<Ok<TelemetryRuleListResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Telemetry.TelemetryRuleView> listed = await rules.ListTelemetryRulesAsync(tenantId, ct);
+
+            return TypedResults.Ok(new TelemetryRuleListResponse([.. listed.Select(TelemetryRuleResponse.From)]));
+        }).WithSummary("List the tenant's telemetry alert rules: when EntKube raises an incident from the logs, traces and browser data it holds.")
+            .WithDescription("By name. A rule with `managedBy` SyntheticCheck or SloBudget belongs to a synthetic check or an objective: it is listed so an incident it raised can be explained, and is changed on that check's or objective's page, never here. `threshold` is in the kind's unit: percent for TraceErrorRate, milliseconds for TraceLatencyP95 and RumLcpP75, per minute for LogErrorRate and RumErrorRate, issues for NewErrorIssues, and the query's value (or row count) for LogQuery.")
+            .RequireApiScope("ListTelemetryAlertRules", ApiScopes.AlertsRead);
+
+        api.MapGet("/telemetry-alert-rules/{ruleId:guid}",
+            async Task<Results<Ok<TelemetryRuleResponse>, NotFound>> (
+            Guid ruleId, HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await rules.GetTelemetryRuleAsync(tenantId, ruleId, ct) is { } rule
+                ? TypedResults.Ok(TelemetryRuleResponse.From(rule))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one telemetry alert rule.")
+            .RequireApiScope("GetTelemetryAlertRule", ApiScopes.AlertsRead);
+
+        api.MapPost("/telemetry-alert-rules",
+            async Task<Results<Ok<TelemetryRuleResponse>, NotFound, ProblemHttpResult>> (
+            TelemetryRuleInput input, HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await rules.CreateTelemetryRuleAsync(tenantId, input.ToRule(), ct), TelemetryRuleResponse.From);
+        }).WithSummary("Add a telemetry alert rule: an incident is raised when what it watches crosses `threshold` over `windowMinutes`.")
+            .WithDescription("`kind` is TraceErrorRate or TraceLatencyP95 (both need `service`), LogErrorRate (optionally `namespace` and `matchText`, which the log body must contain), LogQuery (needs `query`, which must parse), NewErrorIssues, or RumErrorRate or RumLcpP75 (both need `siteId`, one of the tenant's RUM sites with a cluster linked — the incident is filed on that cluster, and a site with none is refused, 409). `name` is 1 to 200 characters, `threshold` 0 or more, `windowMinutes` 1 to 1440 (5 when not given), `severity` critical, warning or info (warning), `runbookUrl` an http or https address. `clusterId` is one of the tenant's clusters, or none for every one of them. A cluster or site that is not the tenant's is not found (404). A synthetic check's or an objective's rule is made by that check or objective, not here.")
+            .RequireApiScope("CreateTelemetryAlertRule", ApiScopes.AlertsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/telemetry-alert-rules/{ruleId:guid}",
+            async Task<Results<Ok<TelemetryRuleResponse>, NotFound, ProblemHttpResult>> (
+            Guid ruleId, TelemetryRuleInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await rules.UpdateTelemetryRuleAsync(tenantId, ruleId, input.ToRule(), ct), TelemetryRuleResponse.From);
+        }).WithSummary("Replace a telemetry alert rule with the one given.")
+            .WithDescription("The whole rule, as `CreateTelemetryAlertRule` takes it. A rule a synthetic check or an objective owns is refused (409): change it on that check's or objective's page.")
+            .RequireApiScope("UpdateTelemetryAlertRule", ApiScopes.AlertsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/telemetry-alert-rules/{ruleId:guid}/enabled",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid ruleId, TelemetryRuleEnabledInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            if (input.Enabled is not bool enabled)
+            {
+                return TypedResults.Problem("`enabled` is true or false.", statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            return IncidentAnswer(await rules.SetTelemetryRuleEnabledAsync(tenantId, ruleId, enabled, ct));
+        }).WithSummary("Switch a telemetry alert rule on or off. Off resolves the incidents it has open.")
+            .WithDescription("A rule switched off is not evaluated, so an incident it has open would never get its all-clear: it is resolved at once. A rule a synthetic check or an objective owns is refused (409).")
+            .RequireApiScope("SetTelemetryAlertRuleEnabled", ApiScopes.AlertsWrite,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/telemetry-alert-rules/{ruleId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid ruleId, HttpContext ctx, EntKube.Contracts.Telemetry.IAlertRuleOperations rules, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await rules.DeleteTelemetryRuleAsync(tenantId, ruleId, ct));
+        }).WithSummary("Delete a telemetry alert rule and resolve the incidents it has open. No telemetry is lost.")
+            .WithDescription("A rule a synthetic check or an objective owns is refused (409): delete the check or objective instead.")
+            .RequireApiScope("DeleteTelemetryAlertRule", ApiScopes.AlertsWrite, StatusCodes.Status409Conflict);
+
         // A status the enum does not name answers 400 here rather than reaching Enum.Parse in the
         // contract. Numeric spellings are refused too, because TryParse would accept "2".
         api.MapGet("/feedback", async Task<Results<Ok<IEnumerable<FeedbackResponse>>, BadRequest<string>>> (
@@ -4612,6 +4784,70 @@ public static class PublicApiEndpoints
 
     /// <summary>A label an alert must carry, with exactly this value, to be silenced.</summary>
     public sealed record SilenceMatcherInput(string? Name, string? Value);
+
+    /// <summary>An alert routing rule, whole, as the Routing tab's form sends it.</summary>
+    public sealed record RoutingRuleInput(
+        string? Name, int? Priority, Guid? ChannelId, bool? SuppressIncident, bool? IsEnabled,
+        string? MatchAlertName, string? MatchSeverity, string? MatchNamespace,
+        string? MatchLabelKey, string? MatchLabelValue, Guid? MatchClusterId)
+    {
+        public EntKube.Contracts.Telemetry.NewRoutingRule ToRule() => new(
+            Name, Priority, ChannelId, SuppressIncident ?? false, IsEnabled,
+            MatchAlertName, MatchSeverity, MatchNamespace, MatchLabelKey, MatchLabelValue, MatchClusterId);
+    }
+
+    /// <summary>The labels of an alert to try the routing rules on, as the match route reads them from its query.</summary>
+    public static class RoutingMatchLabels
+    {
+        /// <summary>
+        /// The alert's labels, from <c>team=payments,pod=api-0</c>. The first <c>=</c> of each pair
+        /// ends the key, so a value may hold one of its own; a pair with no key, or no <c>=</c> at
+        /// all, is refused. The same key twice keeps the last, as an alert can carry it only once.
+        /// A trailing comma is forgiven.
+        /// </summary>
+        public static bool TryRead(string? selector, out Dictionary<string, string>? labels, out string? problem)
+        {
+            labels = null;
+            problem = null;
+
+            if (string.IsNullOrWhiteSpace(selector))
+            {
+                return true;
+            }
+
+            Dictionary<string, string> read = new(StringComparer.Ordinal);
+
+            foreach (string pair in selector.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            {
+                int split = pair.IndexOf('=', StringComparison.Ordinal);
+
+                if (split <= 0)
+                {
+                    problem = $"`labels` is comma-separated key=value pairs; \"{pair}\" is not one.";
+                    return false;
+                }
+
+                read[pair[..split]] = pair[(split + 1)..];
+            }
+
+            labels = read;
+            return true;
+        }
+    }
+
+    /// <summary>A telemetry alert rule, whole, as the Rules tab's form sends it.</summary>
+    public sealed record TelemetryRuleInput(
+        string? Name, string? Kind, Guid? ClusterId, Guid? SiteId, string? Service, string? Namespace,
+        string? MatchText, string? Query, double? Threshold, int? WindowMinutes, string? Severity,
+        string? RunbookUrl, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Telemetry.NewTelemetryRule ToRule() => new(
+            Name, Kind, ClusterId, SiteId, Service, Namespace, MatchText, Query, Threshold, WindowMinutes,
+            Severity, RunbookUrl, IsEnabled);
+    }
+
+    /// <summary>Whether a telemetry alert rule is on.</summary>
+    public sealed record TelemetryRuleEnabledInput(bool? Enabled);
 
     /// <summary>
     /// A request about an incident, a maintenance window or a silence as an answer: not the tenant's

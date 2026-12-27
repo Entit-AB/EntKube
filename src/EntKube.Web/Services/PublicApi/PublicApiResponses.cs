@@ -3507,3 +3507,66 @@ public sealed record SilenceResponse(
 
 /// <summary>A cluster's Alertmanager silences.</summary>
 public sealed record SilenceListResponse(IReadOnlyList<SilenceResponse> Silences);
+
+/// <summary>
+/// An alert routing rule. <c>channelId</c> and <c>channelName</c> are null for a rule that only
+/// suppresses. Conditions left empty match any alert. Never the channel's configuration: that holds
+/// its webhook address, tokens and signing secrets.
+/// </summary>
+public sealed record RoutingRuleResponse(
+    Guid Id,
+    string Name,
+    int Priority,
+    bool IsEnabled,
+    bool SuppressIncident,
+    Guid? ChannelId,
+    string? ChannelName,
+    string? MatchAlertName,
+    string? MatchSeverity,
+    string? MatchNamespace,
+    string? MatchLabelKey,
+    string? MatchLabelValue,
+    Guid? MatchClusterId)
+{
+    public static RoutingRuleResponse From(EntKube.Contracts.Telemetry.RoutingRuleView r) =>
+        new(r.Id, r.Name, r.Priority, r.IsEnabled, r.SuppressIncident, r.ChannelId, r.ChannelName,
+            r.MatchAlertName, r.MatchSeverity, r.MatchNamespace, r.MatchLabelKey, r.MatchLabelValue, r.MatchClusterId);
+}
+
+/// <summary>The tenant's alert routing rules, in the order they are tried.</summary>
+public sealed record RoutingRuleListResponse(IReadOnlyList<RoutingRuleResponse> Rules);
+
+/// <summary>Which routing rule would catch the alert; null when none would, and it would go to every switched-on channel.</summary>
+public sealed record RoutingMatchResponse(RoutingRuleResponse? Rule);
+
+/// <summary>
+/// A telemetry alert rule. <c>managedBy</c> is SyntheticCheck or SloBudget for a rule a check or an
+/// objective owns, changed on its page; null for the tenant's own. <c>threshold</c> is in the kind's
+/// unit.
+/// </summary>
+public sealed record TelemetryRuleResponse(
+    Guid Id,
+    string Name,
+    string Kind,
+    bool IsEnabled,
+    Guid? ClusterId,
+    Guid? SiteId,
+    string? Service,
+    string? Namespace,
+    string? MatchText,
+    string? Query,
+    double Threshold,
+    int WindowMinutes,
+    string Severity,
+    string? RunbookUrl,
+    string? ManagedBy,
+    DateTime CreatedAt,
+    DateTime UpdatedAt)
+{
+    public static TelemetryRuleResponse From(EntKube.Contracts.Telemetry.TelemetryRuleView r) =>
+        new(r.Id, r.Name, r.Kind, r.IsEnabled, r.ClusterId, r.SiteId, r.Service, r.Namespace, r.MatchText,
+            r.Query, r.Threshold, r.WindowMinutes, r.Severity, r.RunbookUrl, r.ManagedBy, r.CreatedAt, r.UpdatedAt);
+}
+
+/// <summary>The tenant's telemetry alert rules, by name.</summary>
+public sealed record TelemetryRuleListResponse(IReadOnlyList<TelemetryRuleResponse> Rules);

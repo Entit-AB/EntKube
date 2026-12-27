@@ -325,14 +325,16 @@ public static class ApiScopes
     public const string IncidentsWrite = "incidents:write";
 
     /// <summary>
-    /// What keeps alerts quiet: the tenant's maintenance windows, and a cluster's Alertmanager —
-    /// the alerts it holds now and its silences.
+    /// What keeps alerts quiet and where they go: the tenant's maintenance windows, a cluster's
+    /// Alertmanager — the alerts it holds now and its silences — the alert routing rules, and the
+    /// telemetry alert rules. A routing rule's channel is named, never described.
     /// </summary>
     public const string AlertsRead = "alerts:read";
 
     /// <summary>
-    /// Deciding what nobody will be told about, as the Alerting tab's Edit: schedule and end
-    /// maintenance windows, and add silences to a cluster's Alertmanager.
+    /// Deciding who is told about what, and what nobody is, as the Alerting tab's Edit: schedule and
+    /// end maintenance windows, add silences to a cluster's Alertmanager, and add, change and delete
+    /// alert routing rules and telemetry alert rules.
     /// </summary>
     public const string AlertsWrite = "alerts:write";
 
@@ -831,15 +833,25 @@ public static class ApiScopes
         [AlertsRead] = new("Read", [
             new("maintenance windows", ["GET /maintenance-windows"]),
             new("the alerts and silences a cluster's Alertmanager holds", ["GET /clusters/{}/alerts", "GET /clusters/{}/silences"]),
+            // Names each rule's channel, never its configuration, which holds webhook addresses and tokens.
+            new("alert routing rules, and which one would catch a given alert",
+                ["GET /alert-routing-rules", "GET /alert-routing-rules/{}", "GET /alert-routing-rules/match"]),
+            new("telemetry alert rules", ["GET /telemetry-alert-rules", "GET /telemetry-alert-rules/{}"]),
         ]),
 
         // ⚠️ Both decide what nobody will be told about, and deleting a past window counts its
         // downtime against the agreement again.
-        [AlertsWrite] = new("Schedule, delete and add", [
+        [AlertsWrite] = new("Schedule, add, change, switch on or off and delete", [
             new("maintenance windows, which quiet a cluster's alerts and keep its downtime out of availability",
                 ["POST /maintenance-windows", "DELETE /maintenance-windows/{}"]),
             new("silences on a cluster's Alertmanager, which keep alerts from reaching anyone for up to a week",
                 ["POST /clusters/{}/silences"]),
+            // A routing rule can drop alerts before they become incidents, or send them all to one channel.
+            new("alert routing rules, which decide which channel hears of an alert and which alerts are dropped",
+                ["POST /alert-routing-rules", "PUT /alert-routing-rules/{}", "DELETE /alert-routing-rules/{}"]),
+            new("telemetry alert rules, which raise incidents from EntKube's own logs, traces and browser data",
+                ["POST /telemetry-alert-rules", "PUT /telemetry-alert-rules/{}", "PUT /telemetry-alert-rules/{}/enabled",
+                    "DELETE /telemetry-alert-rules/{}"]),
         ]),
 
         [LogsRead] = new("Read", [
