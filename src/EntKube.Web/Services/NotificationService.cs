@@ -370,10 +370,20 @@ public class NotificationService(
            && MeetsAcknowledgeFilter(status, channel.AcknowledgeFilter);
 
     /// <summary>
-    /// Re-dispatches an existing incident to channels, respecting routing rules.
-    /// Returns the number of channels that actually received it — not the number tried.
+    /// Re-dispatches an existing incident to channels, respecting routing rules, and answers
+    /// how many channels actually received it — not the number tried. The escalation sweep
+    /// and the API ask this; the Incidents page asks <see cref="ReNotifyWithOutcomeAsync"/>.
     /// </summary>
-    public async Task<int> ReNotifyAsync(Guid incidentId, Guid tenantId, CancellationToken ct = default)
+    public async Task<int> ReNotifyAsync(Guid incidentId, Guid tenantId, CancellationToken ct = default) =>
+        (await ReNotifyWithOutcomeAsync(incidentId, tenantId, ct)).Told;
+
+    /// <summary>
+    /// Re-dispatches an existing incident to channels, respecting routing rules, and answers
+    /// both how many channels were tried and how many really took it. ⚠️ The Incidents page
+    /// needs both: with only the second it said "✓ No channels to notify" when every delivery
+    /// had failed, which is the day the operator most needs to know.
+    /// </summary>
+    public async Task<ReNotifyOutcome> ReNotifyWithOutcomeAsync(Guid incidentId, Guid tenantId, CancellationToken ct = default)
     {
         using TelemetryDbContext db = dbFactory.CreateDbContext();
 
@@ -384,12 +394,12 @@ public class NotificationService(
             // — the channel and route queries below are already tenant-scoped, which is what
             // made the leak outbound rather than inbound: their alert text, our Teams webhook.
             .FirstOrDefaultAsync(i => i.Id == incidentId && i.Cluster.TenantId == tenantId, ct);
-        if (incident is null) return 0;
+        if (incident is null) return new ReNotifyOutcome(Told: 0, Tried: 0);
 
         List<NotificationChannel> channels = await db.NotificationChannels
             .Where(c => c.TenantId == tenantId && c.CustomerId == null && c.IsEnabled)
             .ToListAsync(ct);
-        if (channels.Count == 0) return 0;
+        if (channels.Count == 0) return new ReNotifyOutcome(Told: 0, Tried: 0);
 
         // Only rules that can deliver are worth matching, as in alert sync: a rule whose channel
         // is switched off, or that names no channel at all, would "win" and then tell nobody.
@@ -433,7 +443,7 @@ public class NotificationService(
             NotificationChannel ruleChannel = deliverable[rule.ChannelId!.Value];
             bool delivered = await SendAsync(incident, ruleChannel, isFiring: true, ct);
 
-            return delivered ? 1 : 0;
+            return new ReNotifyOutcome(Told: delivered ? 1 : 0, Tried: 1);
         }
 
         // No rule claimed the incident, so every enabled channel gets it. A channel whose
@@ -447,7 +457,7 @@ public class NotificationService(
             }
         }
 
-        return sent;
+        return new ReNotifyOutcome(Told: sent, Tried: channels.Count);
     }
 
     public async Task SendTestAsync(NotificationChannel channel, CancellationToken ct = default)
@@ -814,4 +824,43 @@ public sealed record NotificationMessage
     public string Description { get; init; } = "";
     public string StatusLabel { get; init; } = "Active";
     public IncidentStatus Status { get; init; } = IncidentStatus.Active;
+}
+
+/// <summary>
+/// What a re-notify did: how many channels it tried, and how many really took the incident.
+/// A channel whose filters skip the incident is tried but not told.
+/// </summary>
+public sealed record ReNotifyOutcome(int Told, int Tried)
+{
+    /// <summary>
+    /// The line the Incidents page shows. A tick only when every channel tried took it; a
+    /// warning when some did not or there was none to try; a cross when none of them did.
+    /// </summary>
+    public string Describe()
+    {
+        // Nothing to try: no channel is switched on (or the incident is gone).
+
+        if (Tried == 0)
+        {
+            return "⚠ No channel is switched on, so nobody was told.";
+        }
+
+        // Tried, and nobody took it: their filters skipped it, or the deliveries failed —
+        // the failures are listed with the incident's deliveries.
+
+        if (Told == 0)
+        {
+            return $"✗ None of the {Tried} {Channels(Tried)} took it — their filters skipped it "
+                + "or delivery failed. See the deliveries below.";
+        }
+
+        if (Told < Tried)
+        {
+            return $"⚠ Notified {Told} of {Tried} channels — see the deliveries below for the rest.";
+        }
+
+        return $"✓ Notified {Told} {Channels(Told)}";
+    }
+
+    private static string Channels(int count) => count == 1 ? "channel" : "channels";
 }
