@@ -36,42 +36,23 @@ public class AlertSyncService(
         NotificationService notificationService,
         CancellationToken ct)
     {
-        // Extract namespace from LabelsJson for routing rule matching
-        string? ns = null;
-        Dictionary<string, string>? labels = null;
-        try
-        {
-            using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(incident.LabelsJson);
-            labels = doc.RootElement.EnumerateObject()
-                .ToDictionary(p => p.Name, p => p.Value.GetString() ?? "");
-            labels.TryGetValue("namespace", out ns);
-        }
-        catch { /* labels unavailable — routing falls through to default */ }
+        // The rules look at the incident's labels and its namespace, which is one of them.
+        // Labels that cannot be read come back as null and meet no label condition.
 
-        // Try routing rules first (first match wins); skip suppression-only and cross-cluster rules
+        Dictionary<string, string>? labels = AlertLabels.Read(incident.LabelsJson);
+        string? ns = labels?.GetValueOrDefault("namespace");
+
+        // Try routing rules first (first match wins); skip suppression-only rules
         foreach (AlertRoutingRule rule in routingRules)
         {
-            if (rule.SuppressIncident) continue;
-            if (rule.MatchClusterId.HasValue && rule.MatchClusterId != incident.ClusterId) continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchAlertName)
-                && !incident.AlertName.Contains(rule.MatchAlertName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchSeverity)
-                && !string.Equals(incident.Severity, rule.MatchSeverity, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchNamespace)
-                && !string.Equals(ns, rule.MatchNamespace, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchLabelKey) && labels is not null)
+            if (rule.SuppressIncident)
             {
-                if (!labels.TryGetValue(rule.MatchLabelKey, out string? labelVal)) continue;
-                if (!string.IsNullOrEmpty(rule.MatchLabelValue)
-                    && !string.Equals(labelVal, rule.MatchLabelValue, StringComparison.OrdinalIgnoreCase))
-                    continue;
+                continue;
+            }
+
+            if (!rule.Matches(incident.ClusterId, incident.AlertName, incident.Severity, ns, labels))
+            {
+                continue;
             }
 
             // Rule matched — send only to the rule's channel
@@ -94,32 +75,17 @@ public class AlertSyncService(
     {
         string? ns = labels?.GetValueOrDefault("namespace");
 
+        // A suppress rule drops the alert before it becomes an incident, so it must really
+        // match: a label condition the alert's labels cannot be shown to meet does not count.
+
         foreach (AlertRoutingRule rule in rules.Where(r => r.IsEnabled && r.SuppressIncident))
         {
-            if (rule.MatchClusterId.HasValue && rule.MatchClusterId != clusterId) continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchAlertName)
-                && !alertName.Contains(rule.MatchAlertName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchSeverity)
-                && !string.Equals(severity, rule.MatchSeverity, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchNamespace)
-                && !string.Equals(ns, rule.MatchNamespace, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!string.IsNullOrEmpty(rule.MatchLabelKey) && labels is not null)
+            if (rule.Matches(clusterId, alertName, severity, ns, labels))
             {
-                if (!labels.TryGetValue(rule.MatchLabelKey, out string? labelVal)) continue;
-                if (!string.IsNullOrEmpty(rule.MatchLabelValue)
-                    && !string.Equals(labelVal, rule.MatchLabelValue, StringComparison.OrdinalIgnoreCase))
-                    continue;
+                return true;
             }
-
-            return true;
         }
+
         return false;
     }
 
