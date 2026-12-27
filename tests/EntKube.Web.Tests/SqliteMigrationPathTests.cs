@@ -2,6 +2,8 @@ using EntKube.Web.Data;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace EntKube.Web.Tests;
 
@@ -115,6 +117,101 @@ public sealed class SqliteMigrationPathTests : IDisposable
     }
 
     /// <summary>
+    /// A column the model lets be empty but a migrated database insists on. Having the column is
+    /// not enough: EF writes null into it whenever the property is null, and the database refuses
+    /// the whole row. Both schemas have every column, so the comparison above cannot see this.
+    ///
+    /// <para><b>What this found.</b> <c>AlertRoutingRules.ChannelId</c>. A routing rule that drops
+    /// alerts sends them nowhere, so it has no channel — and on SQLite it could not be saved. The
+    /// migration that let the channel be empty, <c>AddAlertRoutingSuppression</c>, is one EF cannot
+    /// see on SQLite (docs/migrations-defect.md); <c>AddClusterServers</c> later added the two
+    /// columns it also made, but not this.</para>
+    /// </summary>
+    [Fact]
+    public void A_column_the_model_lets_be_empty_is_not_one_the_migrations_insist_on()
+    {
+        using (ApplicationDbContext db = Open(migrated)) db.Database.Migrate();
+        using (ApplicationDbContext db = Open(fromModel)) db.Database.EnsureCreated();
+
+        HashSet<string> requiredByMigration = Required(migrated);
+        HashSet<string> requiredByModel = Required(fromModel);
+
+        requiredByMigration.Should().NotBeEmpty("if the migrations stopped running, everything below passes");
+
+        // Only columns both schemas have: one the migrations lack is the test above's to report.
+        HashSet<string> modelColumns = [.. Schema(fromModel).SelectMany(kv => kv.Value.Select(c => $"{kv.Key}.{c}"))];
+
+        List<string> refusedOnMigrated =
+        [
+            .. requiredByMigration.Where(c => modelColumns.Contains(c) && !requiredByModel.Contains(c)).Order()
+        ];
+
+        string.Join(", ", refusedOnMigrated).Should().BeEmpty(
+            "the model lets these be empty, so EF writes null into them, and a migrated SQLite "
+            + "database refuses the row");
+    }
+
+    /// <summary>
+    /// The repair rebuilds <c>AlertRoutingRules</c>, because SQLite cannot change a column in
+    /// place. An install that already routes alerts must come through it with its rules, and a
+    /// rule must still go when its channel is deleted, as it did before.
+    /// </summary>
+    [Fact]
+    public void An_install_with_routing_rules_keeps_them_when_the_channel_becomes_optional()
+    {
+        Guid tenantId = Guid.NewGuid();
+        Guid channelId = Guid.NewGuid();
+        Guid ruleId = Guid.NewGuid();
+
+        // An install as it was the day before: migrated up to the migration that precedes the repair,
+        // with a tenant whose payments alerts go to Slack.
+        using (ApplicationDbContext db = Open(migrated))
+        {
+            db.GetService<IMigrator>().Migrate("20261217150752_CnpgArchiveServerName");
+
+            db.Tenants.Add(new Tenant { Id = tenantId, Name = "acme", Slug = "acme" });
+            db.SaveChanges();
+            db.NotificationChannels.Add(new NotificationChannel
+            {
+                Id = channelId, TenantId = tenantId, Name = "slack", Type = NotificationChannelType.Slack, ConfigurationJson = "{}",
+            });
+            db.SaveChanges();
+            db.AlertRoutingRules.Add(new AlertRoutingRule
+            {
+                Id = ruleId, TenantId = tenantId, Name = "payments to Slack", Priority = 10, ChannelId = channelId,
+                MatchLabelKey = "team", MatchLabelValue = "payments",
+            });
+            db.SaveChanges();
+        }
+
+        // The upgrade runs the rest, the repair among them. Then the tenant adds a rule that drops
+        // the noise, which has no channel.
+        using (ApplicationDbContext db = Open(migrated))
+        {
+            db.Database.Migrate();
+
+            db.AlertRoutingRules.Add(new AlertRoutingRule
+            {
+                TenantId = tenantId, Name = "drop the noise", Priority = 20, SuppressIncident = true, MatchAlertName = "Watchdog",
+            });
+            db.SaveChanges();
+        }
+
+        using (ApplicationDbContext db = Open(migrated))
+        {
+            AlertRoutingRule kept = db.AlertRoutingRules.AsNoTracking().Single(r => r.Id == ruleId);
+            kept.ChannelId.Should().Be(channelId);
+            kept.MatchLabelValue.Should().Be("payments");
+            kept.Priority.Should().Be(10);
+
+            db.NotificationChannels.Where(c => c.Id == channelId).ExecuteDelete();
+
+            db.AlertRoutingRules.AsNoTracking().Select(r => r.Name).Should().Equal(
+                ["drop the noise"], "a rule goes with its channel, as it did before the rebuild");
+        }
+    }
+
+    /// <summary>
     /// Columns a migrated database legitimately lacks because <c>Program.cs</c> adds them at
     /// startup: <c>EnsureDeploymentGitUrlAsync</c> and
     /// <c>EnsureDeploymentRouteClusterAppliedAtAsync</c>. Both are idempotent and both exist
@@ -158,5 +255,32 @@ public sealed class SqliteMigrationPathTests : IDisposable
         }
 
         return schema;
+    }
+
+    /// <summary>Every <c>table.column</c> SQLite will not let be null, straight from <c>PRAGMA table_info</c>.</summary>
+    private static HashSet<string> Required(string file)
+    {
+        HashSet<string> required = new(StringComparer.Ordinal);
+
+        using SqliteConnection connection = new($"DataSource={file}");
+        connection.Open();
+
+        foreach (string table in Schema(file).Keys)
+        {
+            using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"PRAGMA table_info('{table}')";
+            using SqliteDataReader reader = cmd.ExecuteReader();
+
+            // Column 1 is the name, column 3 "notnull"; a primary key is never null whatever it says.
+            while (reader.Read())
+            {
+                if (reader.GetInt64(3) == 1 || reader.GetInt64(5) > 0)
+                {
+                    required.Add($"{table}.{reader.GetString(1)}");
+                }
+            }
+        }
+
+        return required;
     }
 }
