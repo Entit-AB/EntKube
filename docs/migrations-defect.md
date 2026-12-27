@@ -215,3 +215,20 @@ quietly tolerating a shim that has become dead code.
 SQL Server still cannot be migrated at all (the cascade-path failure above), the ten
 Designer partials are still deliberately not regenerated, and both still need the facts
 only you have about live databases.
+
+---
+
+# 2026-12-26: a column that exists but refuses to be empty
+
+`AlertRoutingRules.ChannelId` was required on a migrated SQLite database, while the model lets it
+be empty: a routing rule that drops alerts sends them nowhere, so it has no channel, and on SQLite
+such a rule could not be saved. `AddAlertRoutingSuppression`, which let it be empty, is one of the
+migrations EF cannot see on SQLite; `AddClusterServers` added the two columns it also made, but
+not this change. Postgres and SQL Server see that migration and ran it.
+
+The column comparison above could not find it, because both schemas have the column.
+`SqliteMigrationPathTests` now also compares which columns refuse an empty value; this was the
+only one. Repaired by `MakeRoutingRuleChannelOptionalOnSqlite`, a SQLite-only migration that
+rebuilds the table (SQLite cannot change a column in place) and keeps every rule. A test migrates
+an install with a rule to the day before, upgrades it, and checks the rule is kept and still goes
+when its channel is deleted.
