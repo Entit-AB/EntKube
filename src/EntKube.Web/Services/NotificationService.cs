@@ -395,13 +395,16 @@ public class NotificationService(
         // is switched off, or that names no channel at all, would "win" and then tell nobody.
         // Leaving it out lets the incident fall through to the next rule or to every channel.
         // ⚠️ Without this the Incidents page said "Notified 1 channel" when nothing was sent.
+        // "Can deliver" means its channel is one of the tenant's own enabled channels above — a
+        // channel one of the tenant's customers owns is not, and was told about our incident.
+
+        Dictionary<Guid, NotificationChannel> deliverable = channels.ToDictionary(c => c.Id);
 
         List<AlertRoutingRule> routingRules = (await db.AlertRoutingRules
-            .Include(r => r.Channel)
             .Where(r => r.TenantId == tenantId && r.IsEnabled)
             .OrderBy(r => r.Priority)
             .ToListAsync(ct))
-            .Where(r => r.Channel?.IsEnabled == true)
+            .Where(r => r.CanDeliverThrough(deliverable))
             .ToList();
 
         // The rules look at the incident's labels and its namespace, which is one of them.
@@ -410,7 +413,6 @@ public class NotificationService(
         Dictionary<string, string>? labels = AlertLabels.Read(incident.LabelsJson);
         string? ns = labels?.GetValueOrDefault("namespace");
 
-        Dictionary<Guid, NotificationChannel> channelsById = channels.ToDictionary(c => c.Id);
         int sent = 0;
 
         foreach (AlertRoutingRule rule in routingRules.Where(r => r.IsEnabled))
@@ -428,7 +430,7 @@ public class NotificationService(
             // The first rule that matches decides where the incident goes, and it goes only
             // there. It counts as one channel told only if that channel really took it.
 
-            NotificationChannel ruleChannel = channelsById.GetValueOrDefault(rule.Channel!.Id) ?? rule.Channel;
+            NotificationChannel ruleChannel = deliverable[rule.ChannelId!.Value];
             bool delivered = await SendAsync(incident, ruleChannel, isFiring: true, ct);
 
             return delivered ? 1 : 0;

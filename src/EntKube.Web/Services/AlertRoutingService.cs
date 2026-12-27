@@ -24,11 +24,45 @@ public class AlertRoutingService(IDbContextFactory<TelemetryDbContext> dbFactory
     /// mail recipient. So a rule may only ever name one of ours: pointing a rule at somebody
     /// else's channel sends our incidents to them, and pointing <i>their</i> rule at ours
     /// delivers theirs to us.</para>
+    ///
+    /// <para>⚠️ The tenant's <b>own</b> channel: a channel one of the tenant's customers owns in
+    /// the portal carries the tenant's id too, and a rule naming it delivered the tenant's
+    /// incidents to that customer.</para>
     /// </summary>
     private static async Task<bool> ChannelIsTenantsAsync(
         TelemetryDbContext db, Guid tenantId, Guid? channelId, CancellationToken ct) =>
         channelId is not Guid id
-        || await db.NotificationChannels.AnyAsync(c => c.Id == id && c.TenantId == tenantId, ct);
+        || await db.NotificationChannels.AnyAsync(
+            c => c.Id == id && c.TenantId == tenantId && c.CustomerId == null, ct);
+
+    /// <summary>
+    /// Whether the cluster a rule is pinned to is this tenant's. Leaving it empty means "any of
+    /// our clusters", which is always allowed.
+    /// </summary>
+    private static async Task<bool> ClusterIsTenantsAsync(
+        TelemetryDbContext db, Guid tenantId, Guid? clusterId, CancellationToken ct) =>
+        clusterId is not Guid id
+        || await db.KubernetesClusters.AnyAsync(c => c.Id == id && c.TenantId == tenantId, ct);
+
+    /// <summary>
+    /// Refuses a rule that names a channel or a cluster the tenant does not own, before
+    /// anything is written. The routing page shows the message as it is.
+    /// </summary>
+    private static async Task RefuseForeignTargetsAsync(
+        TelemetryDbContext db, Guid tenantId, Guid? channelId, Guid? clusterId, CancellationToken ct)
+    {
+        if (!await ChannelIsTenantsAsync(db, tenantId, channelId, ct))
+        {
+            throw new InvalidOperationException(
+                "Notification channel not found, or it is not this tenant's own channel.");
+        }
+
+        if (!await ClusterIsTenantsAsync(db, tenantId, clusterId, ct))
+        {
+            throw new InvalidOperationException(
+                "Cluster not found, or it is not this tenant's.");
+        }
+    }
 
     public async Task<Guid> CreateRuleAsync(Guid tenantId, string name, int priority, Guid? channelId,
         string? matchAlertName, string? matchNamespace, string? matchSeverity,
@@ -38,11 +72,7 @@ public class AlertRoutingService(IDbContextFactory<TelemetryDbContext> dbFactory
     {
         using TelemetryDbContext db = dbFactory.CreateDbContext();
 
-        if (!await ChannelIsTenantsAsync(db, tenantId, channelId, ct))
-        {
-            throw new InvalidOperationException(
-                "Notification channel not found, or it is not this tenant's.");
-        }
+        await RefuseForeignTargetsAsync(db, tenantId, channelId, matchClusterId, ct);
 
         AlertRoutingRule rule = new()
         {
@@ -76,11 +106,8 @@ public class AlertRoutingService(IDbContextFactory<TelemetryDbContext> dbFactory
         CancellationToken ct = default)
     {
         using TelemetryDbContext db = dbFactory.CreateDbContext();
-        if (!await ChannelIsTenantsAsync(db, tenantId, channelId, ct))
-        {
-            throw new InvalidOperationException(
-                "Notification channel not found, or it is not this tenant's.");
-        }
+
+        await RefuseForeignTargetsAsync(db, tenantId, channelId, matchClusterId, ct);
 
         // FindAsync takes a key and cannot carry a predicate.
         AlertRoutingRule? rule = await db.AlertRoutingRules
