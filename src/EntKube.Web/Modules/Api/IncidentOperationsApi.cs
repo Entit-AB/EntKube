@@ -65,14 +65,6 @@ public sealed partial class IncidentOperationsApi(
     /// <summary>More than any storm the Incidents page groups; a list longer than this is refused, not cut.</summary>
     private const int MaxIncidentsAtOnce = 1000;
 
-    /// <summary>Shorter values in a channel's configuration ("true", "Slack") are not secrets, and replacing them would garble an error.</summary>
-    private const int MinimumSecretLength = 6;
-
-    /// <summary>A word of a value, or a part of an address's path, shorter than this is not taken for a token.</summary>
-    private const int MinimumPartLength = 8;
-
-    private const string Redacted = "[redacted]";
-
     // ── Reading ──
 
     public async Task<IncidentDetailView?> GetIncidentAsync(Guid tenantId, Guid incidentId, CancellationToken ct = default)
@@ -584,98 +576,7 @@ public sealed partial class IncidentOperationsApi(
     /// </summary>
     private static IncidentDeliveryView DeliveryView(Data.NotificationDelivery d) => new(
         d.Id, d.Channel.Name, d.Channel.Type.ToString(), d.IsFiring, d.Success,
-        WithoutSecrets(d.Error, d.Channel.ConfigurationJson), d.SentAt);
-
-    private static string? WithoutSecrets(string? error, string configurationJson)
-    {
-        if (string.IsNullOrEmpty(error))
-        {
-            return error;
-        }
-
-        // Longest first, so a whole URL goes before the token inside it and leaves no tail behind.
-        foreach (string secret in SecretsIn(configurationJson).Distinct().OrderByDescending(s => s.Length))
-        {
-            error = error.Replace(secret, Redacted, StringComparison.Ordinal);
-        }
-
-        return error;
-    }
-
-    /// <summary>
-    /// Every string in a channel's configuration that could be a secret: each value whole, each
-    /// word of it (a header's "Bearer x" carries its token as the second), and for an address its
-    /// path and each part of the path, where webhook services put their tokens.
-    /// </summary>
-    private static IEnumerable<string> SecretsIn(string configurationJson)
-    {
-        List<string> values = [];
-
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(configurationJson);
-            CollectStrings(document.RootElement, values);
-        }
-        catch (JsonException)
-        {
-            // A configuration that is not JSON is taken out whole.
-            values.Add(configurationJson);
-        }
-
-        foreach (string value in values)
-        {
-            yield return value;
-
-            // A word or a part of a path short enough to be ordinary ("Bearer", "hooks") is left be.
-            foreach (string word in value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (word.Length >= MinimumPartLength)
-                {
-                    yield return word;
-                }
-            }
-
-            if (Uri.TryCreate(value, UriKind.Absolute, out Uri? address) && address.PathAndQuery.Length > 1)
-            {
-                yield return address.PathAndQuery;
-
-                foreach (string part in address.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (part.Length >= MinimumPartLength)
-                    {
-                        yield return part;
-                    }
-                }
-            }
-        }
-    }
-
-    private static void CollectStrings(JsonElement element, List<string> values)
-    {
-        if (element.ValueKind == JsonValueKind.String)
-        {
-            string? value = element.GetString();
-
-            if (value is { Length: >= MinimumSecretLength })
-            {
-                values.Add(value);
-            }
-        }
-        else if (element.ValueKind == JsonValueKind.Object)
-        {
-            foreach (JsonProperty property in element.EnumerateObject())
-            {
-                CollectStrings(property.Value, values);
-            }
-        }
-        else if (element.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement item in element.EnumerateArray())
-            {
-                CollectStrings(item, values);
-            }
-        }
-    }
+        ChannelSecrets.TakenOut(d.Error, d.Channel.ConfigurationJson), d.SentAt);
 
     /// <summary>The alert's labels, or none when Alertmanager sent something that is not a flat object of strings.</summary>
     private static IReadOnlyDictionary<string, string> LabelsOf(string labelsJson)

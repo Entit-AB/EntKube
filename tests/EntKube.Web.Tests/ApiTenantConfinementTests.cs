@@ -188,6 +188,12 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "again; a new rule's cluster and RUM site must be the tenant's, and the service stamps the "
         + "rule with the tenant.";
 
+    private const string NotificationChannelReach =
+        "NotificationChannelOperationsApi reads, switches, tests and deletes a channel only through a "
+        + "query on its Id AND the token's TenantId AND CustomerId null, so a stranger's channel and one "
+        + "of the tenant's customers keeps in the portal are not found; a new channel is stamped with the "
+        + "token's tenant and no customer, and a deleted one takes only the tenant's routing rules with it.";
+
     private const string AutoscalerReach =
         "AutoscalerOperationsApi answers not-found unless the app (through its customer) and the "
         + "environment are both the token's tenant's, before anything is read or written.";
@@ -532,6 +538,12 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["PUT /api/v1/telemetry-alert-rules/{ruleId}"] = (TenantReach.ConfinedToTheTokenTenant, TelemetryRuleReach),
             ["PUT /api/v1/telemetry-alert-rules/{ruleId}/enabled"] = (TenantReach.ConfinedToTheTokenTenant, TelemetryRuleReach),
             ["DELETE /api/v1/telemetry-alert-rules/{ruleId}"] = (TenantReach.ConfinedToTheTokenTenant, TelemetryRuleReach),
+            ["GET /api/v1/notification-channels"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
+            ["GET /api/v1/notification-channels/{channelId}"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
+            ["POST /api/v1/notification-channels"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
+            ["PUT /api/v1/notification-channels/{channelId}/enabled"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
+            ["DELETE /api/v1/notification-channels/{channelId}"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
+            ["POST /api/v1/notification-channels/{channelId}/test"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
             // ⚠️ The reason first written here was wrong, and the verdict was right for a
             // different reason than the one given. AdvisorStateService.MutateAsync looks up
             // (TenantId == tenantId && FindingKey == key) and INSERTS a row stamped with the
@@ -718,8 +730,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>203 → 219 with the sixteen incident, maintenance window and silence routes, one read each.</para>
     ///
     /// <para>219 → 231 with the twelve routing rule and telemetry alert rule routes, one read each.</para>
+    ///
+    /// <para>231 → 237 with the six notification channel routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 231;
+    private const int ApiV1PrincipalReads = 237;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -790,7 +804,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(229, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(235, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

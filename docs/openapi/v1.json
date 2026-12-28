@@ -15226,6 +15226,380 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/notification-channels": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "List the tenant's notification channels by name: what each is, how it sends, which alerts it takes, and its latest deliveries.",
+        "description": "An incident no routing rule catches goes to every switched-on channel whose filters it meets: `severityFilter` (All, WarningAndAbove, CriticalOnly), `firingFilter` (All, FiringOnly, ResolvedOnly) and `acknowledgeFilter` (All, UnacknowledgedOnly, AcknowledgedOnly). `transport` is SlackWebhook, TeamsWebhook, TeamsGraph, Email or Webhook. A channel's address, token, signing secret and e-mail recipient are never answered; `hasBearerToken` and `hasSigningSecret` say whether a webhook has them. `recentDeliveries` are the latest five, newest first, each `error` with the channel's configuration taken out. Channels a customer keeps in the portal are theirs and are not listed.\n\nRequires the `alerts:read` scope.",
+        "operationId": "ListNotificationChannels",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationChannelListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Add a notification channel: somewhere the tenant's alerts go. Its address, token and signing secret are stored and never answered.",
+        "description": "`name` is 1 to 100 characters, and the tenant's channels keep one each (409 for a name already used). `type` is Slack (needs `webhookUrl`), Teams (`webhookUrl` for an incoming webhook, or `teamId` and `teamsChannelId` to post through the tenant's Microsoft Graph registration — 409 when it has none switched on), Email (needs `email`) or Webhook (needs `webhookUrl`; `bearerToken` and `signingSecret` are optional and a Webhook's only). `webhookUrl` is an http or https address with no credentials in it; whether it may be dialled from here is decided each time something is sent, so send a test. The filters are All when not given, `isEnabled` true. A channel that takes alerts no routing rule catches starts getting them at the next sync.\n\nRequires the `alerts:manage` scope.",
+        "operationId": "CreateNotificationChannel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationChannelInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationChannelResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/notification-channels/{channelId}": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Show one notification channel and its latest deliveries.",
+        "description": "Requires the `alerts:read` scope.",
+        "operationId": "GetNotificationChannel",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationChannelResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Delete a notification channel, and the routing rules that send to it. The answer names those rules.",
+        "description": "What the deleted rules caught goes to the next rule that matches, or to every switched-on channel, from the next sync on. The channel's past deliveries go with it. This cannot be undone.\n\nRequires the `alerts:manage` scope.",
+        "operationId": "DeleteNotificationChannel",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationChannelDeletedResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/notification-channels/{channelId}/enabled": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Switch a notification channel on or off.",
+        "description": "Off, the channel is sent nothing, and a routing rule that sends to it is passed over: what that rule would have caught goes to the next rule that matches, or to every switched-on channel.\n\nRequires the `alerts:write` scope.",
+        "operationId": "SetNotificationChannelEnabled",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationChannelEnabledInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/notification-channels/{channelId}/test": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Send a test message through a notification channel, as the page's Test button does, and say whether it got through.",
+        "description": "The message goes to the channel's stored destination, switched on or not, and is a real message: whoever reads that channel sees it. `delivered` false is an answer, not an error: `problem` says why — what the receiver answered, why the destination was refused, or that no mail server is set up — with the channel's configuration taken out. Nothing is recorded under an incident.\n\nRequires the `alerts:write` scope.",
+        "operationId": "TestNotificationChannel",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationChannelTestResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/feedback": {
       "get": {
         "tags": [
@@ -19461,6 +19835,43 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "ChannelDeliveryResponse": {
+        "required": [
+          "id",
+          "incidentId",
+          "isFiring",
+          "success",
+          "error",
+          "sentAt"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "incidentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "isFiring": {
+            "type": "boolean"
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "sentAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -24938,6 +25349,217 @@
             ]
           },
           "memoryLimit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "NotificationChannelDeletedResponse": {
+        "required": [
+          "routingRulesDeleted"
+        ],
+        "type": "object",
+        "properties": {
+          "routingRulesDeleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotificationChannelEnabledInput": {
+        "required": [
+          "enabled"
+        ],
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "NotificationChannelInput": {
+        "required": [
+          "name",
+          "type",
+          "webhookUrl",
+          "email",
+          "teamId",
+          "teamsChannelId",
+          "bearerToken",
+          "signingSecret",
+          "severityFilter",
+          "firingFilter",
+          "acknowledgeFilter",
+          "isEnabled"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "webhookUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "email": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "teamId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "teamsChannelId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bearerToken": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "signingSecret": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "severityFilter": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "firingFilter": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "acknowledgeFilter": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "NotificationChannelListResponse": {
+        "required": [
+          "channels"
+        ],
+        "type": "object",
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotificationChannelResponse"
+            }
+          }
+        }
+      },
+      "NotificationChannelResponse": {
+        "required": [
+          "id",
+          "name",
+          "type",
+          "transport",
+          "isEnabled",
+          "severityFilter",
+          "firingFilter",
+          "acknowledgeFilter",
+          "hasBearerToken",
+          "hasSigningSecret",
+          "createdAt",
+          "recentDeliveries"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "severityFilter": {
+            "type": "string"
+          },
+          "firingFilter": {
+            "type": "string"
+          },
+          "acknowledgeFilter": {
+            "type": "string"
+          },
+          "hasBearerToken": {
+            "type": "boolean"
+          },
+          "hasSigningSecret": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recentDeliveries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelDeliveryResponse"
+            }
+          }
+        }
+      },
+      "NotificationChannelTestResponse": {
+        "required": [
+          "delivered",
+          "problem"
+        ],
+        "type": "object",
+        "properties": {
+          "delivered": {
+            "type": "boolean"
+          },
+          "problem": {
             "type": [
               "null",
               "string"

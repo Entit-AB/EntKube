@@ -3417,6 +3417,93 @@ public static class PublicApiEndpoints
             .WithDescription("A rule a synthetic check or an objective owns is refused (409): delete the check or objective instead.")
             .RequireApiScope("DeleteTelemetryAlertRule", ApiScopes.AlertsWrite, StatusCodes.Status409Conflict);
 
+        // The Notification Channels page, at the page's levels: reading is alerts:read (Alerting:
+        // View); switching a channel on or off and sending a test are alerts:write (Edit); adding and
+        // deleting one are alerts:manage (Manage), because adding stores where the tenant's alerts go
+        // and deleting takes the routing rules that send there with it.
+        //
+        // Only the tenant's OWN channels: one a customer keeps in the portal carries the tenant's id
+        // too, and is not found here, as a stranger's is not. A channel is told by what it is and how
+        // it sends, never by its address, token, signing secret or recipient.
+
+        api.MapGet("/notification-channels",
+            async Task<Ok<NotificationChannelListResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationChannelOperations channels, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Telemetry.NotificationChannelView> listed = await channels.ListAsync(tenantId, ct);
+
+            return TypedResults.Ok(new NotificationChannelListResponse([.. listed.Select(NotificationChannelResponse.From)]));
+        }).WithSummary("List the tenant's notification channels by name: what each is, how it sends, which alerts it takes, and its latest deliveries.")
+            .WithDescription("An incident no routing rule catches goes to every switched-on channel whose filters it meets: `severityFilter` (All, WarningAndAbove, CriticalOnly), `firingFilter` (All, FiringOnly, ResolvedOnly) and `acknowledgeFilter` (All, UnacknowledgedOnly, AcknowledgedOnly). `transport` is SlackWebhook, TeamsWebhook, TeamsGraph, Email or Webhook. A channel's address, token, signing secret and e-mail recipient are never answered; `hasBearerToken` and `hasSigningSecret` say whether a webhook has them. `recentDeliveries` are the latest five, newest first, each `error` with the channel's configuration taken out. Channels a customer keeps in the portal are theirs and are not listed.")
+            .RequireApiScope("ListNotificationChannels", ApiScopes.AlertsRead);
+
+        api.MapGet("/notification-channels/{channelId:guid}",
+            async Task<Results<Ok<NotificationChannelResponse>, NotFound>> (
+            Guid channelId, HttpContext ctx, EntKube.Contracts.Telemetry.INotificationChannelOperations channels, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await channels.GetAsync(tenantId, channelId, ct) is { } channel
+                ? TypedResults.Ok(NotificationChannelResponse.From(channel))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one notification channel and its latest deliveries.")
+            .RequireApiScope("GetNotificationChannel", ApiScopes.AlertsRead);
+
+        api.MapPost("/notification-channels",
+            async Task<Results<Ok<NotificationChannelResponse>, NotFound, ProblemHttpResult>> (
+            NotificationChannelInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationChannelOperations channels, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await channels.CreateAsync(tenantId, input.ToChannel(), ct), NotificationChannelResponse.From);
+        }).WithSummary("Add a notification channel: somewhere the tenant's alerts go. Its address, token and signing secret are stored and never answered.")
+            .WithDescription("`name` is 1 to 100 characters, and the tenant's channels keep one each (409 for a name already used). `type` is Slack (needs `webhookUrl`), Teams (`webhookUrl` for an incoming webhook, or `teamId` and `teamsChannelId` to post through the tenant's Microsoft Graph registration — 409 when it has none switched on), Email (needs `email`) or Webhook (needs `webhookUrl`; `bearerToken` and `signingSecret` are optional and a Webhook's only). `webhookUrl` is an http or https address with no credentials in it; whether it may be dialled from here is decided each time something is sent, so send a test. The filters are All when not given, `isEnabled` true. A channel that takes alerts no routing rule catches starts getting them at the next sync.")
+            .RequireApiScope("CreateNotificationChannel", ApiScopes.AlertsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/notification-channels/{channelId:guid}/enabled",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid channelId, NotificationChannelEnabledInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationChannelOperations channels, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            if (input.Enabled is not bool enabled)
+            {
+                return TypedResults.Problem("`enabled` is true or false.", statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            return IncidentAnswer(await channels.SetEnabledAsync(tenantId, channelId, enabled, ct));
+        }).WithSummary("Switch a notification channel on or off.")
+            .WithDescription("Off, the channel is sent nothing, and a routing rule that sends to it is passed over: what that rule would have caught goes to the next rule that matches, or to every switched-on channel.")
+            .RequireApiScope("SetNotificationChannelEnabled", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/notification-channels/{channelId:guid}",
+            async Task<Results<Ok<NotificationChannelDeletedResponse>, NotFound, ProblemHttpResult>> (
+            Guid channelId, HttpContext ctx, EntKube.Contracts.Telemetry.INotificationChannelOperations channels, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await channels.DeleteAsync(tenantId, channelId, ct),
+                deleted => new NotificationChannelDeletedResponse(deleted.RoutingRulesDeleted));
+        }).WithSummary("Delete a notification channel, and the routing rules that send to it. The answer names those rules.")
+            .WithDescription("What the deleted rules caught goes to the next rule that matches, or to every switched-on channel, from the next sync on. The channel's past deliveries go with it. This cannot be undone.")
+            .RequireApiScope("DeleteNotificationChannel", ApiScopes.AlertsManage);
+
+        api.MapPost("/notification-channels/{channelId:guid}/test",
+            async Task<Results<Ok<NotificationChannelTestResponse>, NotFound, ProblemHttpResult>> (
+            Guid channelId, HttpContext ctx, EntKube.Contracts.Telemetry.INotificationChannelOperations channels, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await channels.TestAsync(tenantId, channelId, ct),
+                test => new NotificationChannelTestResponse(test.Delivered, test.Problem));
+        }).WithSummary("Send a test message through a notification channel, as the page's Test button does, and say whether it got through.")
+            .WithDescription("The message goes to the channel's stored destination, switched on or not, and is a real message: whoever reads that channel sees it. `delivered` false is an answer, not an error: `problem` says why — what the receiver answered, why the destination was refused, or that no mail server is set up — with the channel's configuration taken out. Nothing is recorded under an incident.")
+            .RequireApiScope("TestNotificationChannel", ApiScopes.AlertsWrite);
+
         // A status the enum does not name answers 400 here rather than reaching Enum.Parse in the
         // contract. Numeric spellings are refused too, because TryParse would accept "2".
         api.MapGet("/feedback", async Task<Results<Ok<IEnumerable<FeedbackResponse>>, BadRequest<string>>> (
@@ -4848,6 +4935,20 @@ public static class PublicApiEndpoints
 
     /// <summary>Whether a telemetry alert rule is on.</summary>
     public sealed record TelemetryRuleEnabledInput(bool? Enabled);
+
+    /// <summary>A notification channel as asked for; the secrets in it are stored and never answered.</summary>
+    public sealed record NotificationChannelInput(
+        string? Name, string? Type, string? WebhookUrl, string? Email, string? TeamId, string? TeamsChannelId,
+        string? BearerToken, string? SigningSecret, string? SeverityFilter, string? FiringFilter,
+        string? AcknowledgeFilter, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Telemetry.NewNotificationChannel ToChannel() => new(
+            Name, Type, WebhookUrl, Email, TeamId, TeamsChannelId, BearerToken, SigningSecret,
+            SeverityFilter, FiringFilter, AcknowledgeFilter, IsEnabled);
+    }
+
+    /// <summary>A channel switched on or off.</summary>
+    public sealed record NotificationChannelEnabledInput(bool? Enabled);
 
     /// <summary>
     /// A request about an incident, a maintenance window or a silence as an answer: not the tenant's

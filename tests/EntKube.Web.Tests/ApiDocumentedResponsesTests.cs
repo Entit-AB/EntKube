@@ -92,8 +92,11 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>45 → 48: deleting a routing rule, and switching a telemetry alert rule on or off and
     /// deleting one. Adding and changing either kind are not among them: they answer the rule as it
     /// now is.</para>
+    ///
+    /// <para>48 → 49: switching a notification channel on or off. Deleting one is not among them: it
+    /// answers the routing rules that went with it. Nor is a test: it answers whether it got through.</para>
     /// </summary>
-    private const int BodylessSuccesses = 48;
+    private const int BodylessSuccesses = 49;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
