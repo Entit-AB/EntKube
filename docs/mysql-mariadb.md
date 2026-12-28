@@ -707,7 +707,7 @@ Routes:
 - `POST /databases/mariadb/{id}/restore-drills`
 
 Rules:
-- Mutations run under `gate.DeclareUnattended("api-token:…")`, as `/apps/{appId}/secrets/sync` does.
+- Mutations run under the `api-token:…` declaration the API's token filter makes for every write; the routes do not declare anything themselves.
 - Scopes are `databases:read` and `databases:write` in `ApiScopes`.
 - The tenant comes only from the token.
 - Results are typed; the OpenAPI document and `EntKube.ApiClient` are regenerated.

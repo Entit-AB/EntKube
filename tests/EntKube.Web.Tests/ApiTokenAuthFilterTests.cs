@@ -44,6 +44,12 @@ public class ApiTokenAuthFilterTests : IDisposable
         // Results.Problem(...) resolves ILoggerFactory when it executes, so the fake
         // request services must carry one or rendering the result throws.
         collection.AddLogging();
+        // A write that passes the filter is declared to the change gate for its token, so the
+        // request services carry one, as every request in the application does.
+        collection.AddScoped<EntKube.Web.Services.ClusterChanges.IClusterChangeGate>(_ =>
+            new EntKube.Web.Services.ClusterChanges.ClusterChangeGate(
+                new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+                NullLogger<EntKube.Web.Services.ClusterChanges.ClusterChangeGate>.Instance));
         services = collection.BuildServiceProvider();
     }
 

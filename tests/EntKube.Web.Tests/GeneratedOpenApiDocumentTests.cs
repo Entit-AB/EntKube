@@ -134,6 +134,18 @@ public sealed class GeneratedOpenApiDocumentFixture : IDisposable
     public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request) => _client.SendAsync(request);
 
     /// <summary>
+    /// A second host, the same as this one but for the services <paramref name="replace"/> swaps.
+    ///
+    /// <para>For a question the shared host cannot answer because the real service never gets that
+    /// far: an operation that would reach a cluster stops at the missing kubeconfig long before the
+    /// change gate. The copy keeps this host's settings, so it opens the same database and the
+    /// tokens in <see cref="TokenPerScope"/> are as good there as here. It boots the application
+    /// again, which costs seconds, so it is for the few tests that need it; dispose it after.</para>
+    /// </summary>
+    public WebApplicationFactory<Program> WithServices(Action<IServiceCollection> replace) =>
+        _factory.WithWebHostBuilder(b => b.ConfigureTestServices(replace));
+
+    /// <summary>
     /// Sends one request exactly as given, with no stub body and no parameter filling, as the
     /// holder of <paramref name="scope"/>. For asserting what the server does with a request a
     /// client could not make — see <c>McpEndpointParityTests</c>'s bodyless-PUT check.
