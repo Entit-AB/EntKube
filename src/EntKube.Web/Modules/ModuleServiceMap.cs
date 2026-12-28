@@ -235,6 +235,7 @@ public static partial class ModuleMap
         [typeof(Api.IncidentOperationsApi)] = Module.Telemetry,
         [typeof(Api.AlertRuleOperationsApi)] = Module.Telemetry,
         [typeof(Api.NotificationChannelOperationsApi)] = Module.Telemetry,
+        [typeof(Api.NotificationProviderOperationsApi)] = Module.Telemetry,
         [typeof(TelemetryBackendRouter)] = Module.Telemetry,
         [typeof(CustomerNotificationService)] = Module.Telemetry,
         [typeof(DashboardService)] = Module.Telemetry,
