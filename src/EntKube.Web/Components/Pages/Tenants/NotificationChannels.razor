@@ -276,11 +276,13 @@ else
         [StringLength(100, MinimumLength = 1)]
         public string Name { get; set; } = "";
 
-        [Url(ErrorMessage = "Enter a valid URL (https://…).")]
+        // The two addresses are checked in Validate below, and only the one the chosen type uses.
+        // As attributes they were checked always: [Url] and [EmailAddress] both call an empty
+        // string invalid, every type leaves one of the two empty, and the empty one is not drawn,
+        // so its message never showed and "Save Channel" silently did nothing for any type.
         public string WebhookUrl { get; set; } = "";
         public string SigningSecret { get; set; } = "";
 
-        [EmailAddress(ErrorMessage = "Enter a valid email address.")]
         public string Email { get; set; } = "";
 
         public string BearerToken { get; set; } = "";
@@ -296,27 +298,66 @@ else
             switch (Type)
             {
                 case NotificationChannelType.Slack:
-                    if (string.IsNullOrWhiteSpace(WebhookUrl))
-                        yield return new ValidationResult("Webhook URL is required.", new[] { nameof(WebhookUrl) });
+                    foreach (ValidationResult problem in UrlProblems("Webhook URL is required."))
+                    {
+                        yield return problem;
+                    }
+
                     break;
+
                 case NotificationChannelType.Teams when TeamsGraphConfigured:
                     if (string.IsNullOrWhiteSpace(TeamId))
+                    {
                         yield return new ValidationResult("Team ID is required.", new[] { nameof(TeamId) });
+                    }
+
                     if (string.IsNullOrWhiteSpace(ChannelId))
+                    {
                         yield return new ValidationResult("Channel ID is required.", new[] { nameof(ChannelId) });
+                    }
+
                     break;
+
                 case NotificationChannelType.Teams:
-                    if (string.IsNullOrWhiteSpace(WebhookUrl))
-                        yield return new ValidationResult("Webhook URL is required.", new[] { nameof(WebhookUrl) });
+                    foreach (ValidationResult problem in UrlProblems("Webhook URL is required."))
+                    {
+                        yield return problem;
+                    }
+
                     break;
+
                 case NotificationChannelType.Email:
                     if (string.IsNullOrWhiteSpace(Email))
+                    {
                         yield return new ValidationResult("Email address is required.", new[] { nameof(Email) });
+                    }
+                    else if (!new EmailAddressAttribute().IsValid(Email.Trim()))
+                    {
+                        yield return new ValidationResult("Enter a valid email address.", new[] { nameof(Email) });
+                    }
+
                     break;
+
                 case NotificationChannelType.Webhook:
-                    if (string.IsNullOrWhiteSpace(WebhookUrl))
-                        yield return new ValidationResult("URL is required.", new[] { nameof(WebhookUrl) });
+                    foreach (ValidationResult problem in UrlProblems("URL is required."))
+                    {
+                        yield return problem;
+                    }
+
                     break;
+            }
+        }
+
+        // A type that sends to an address needs one, and it must be an http or https URL.
+        private IEnumerable<ValidationResult> UrlProblems(string whenMissing)
+        {
+            if (string.IsNullOrWhiteSpace(WebhookUrl))
+            {
+                yield return new ValidationResult(whenMissing, new[] { nameof(WebhookUrl) });
+            }
+            else if (!new UrlAttribute().IsValid(WebhookUrl.Trim()))
+            {
+                yield return new ValidationResult("Enter a valid URL (https://…).", new[] { nameof(WebhookUrl) });
             }
         }
     }
@@ -402,10 +443,21 @@ else
         try
         {
             using TelemetryDbContext db = DbFactory.CreateDbContext();
+
+            // A name the tenant already uses is refused before anything is written, the same
+            // question the API asks: rules and the Incidents page tell channels apart by name.
+            string name = addForm.Name.Trim();
+
+            if (await db.NotificationChannels.AnyAsync(NotificationChannel.TenantChannelNamed(TenantId, name)))
+            {
+                modalError = NotificationChannel.NameTaken(name);
+                return;
+            }
+
             db.NotificationChannels.Add(new NotificationChannel
             {
                 TenantId = TenantId,
-                Name = addForm.Name.Trim(),
+                Name = name,
                 Type = newType,
                 ConfigurationJson = configJson,
                 SeverityFilter = addForm.SeverityFilter,
