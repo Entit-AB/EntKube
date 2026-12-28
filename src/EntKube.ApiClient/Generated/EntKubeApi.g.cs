@@ -3746,6 +3746,143 @@ public sealed record OkResponse
     public bool Ok { get; init; }
 }
 
+/// <summary>The <c>OnCallHandoverInput</c> schema, as the document defines it.</summary>
+public sealed record OnCallHandoverInput
+{
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
+}
+
+/// <summary>The <c>OnCallNowResponse</c> schema, as the document defines it.</summary>
+public sealed record OnCallNowResponse
+{
+    [JsonPropertyName("shifts")]
+    public IReadOnlyList<OnCallShiftResponse?>? Shifts { get; init; }
+}
+
+/// <summary>The <c>OnCallScheduleChangeInput</c> schema, as the document defines it.</summary>
+public sealed record OnCallScheduleChangeInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool? IsEnabled { get; init; }
+}
+
+/// <summary>The <c>OnCallScheduleInput</c> schema, as the document defines it.</summary>
+public sealed record OnCallScheduleInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+}
+
+/// <summary>The <c>OnCallScheduleListResponse</c> schema, as the document defines it.</summary>
+public sealed record OnCallScheduleListResponse
+{
+    [JsonPropertyName("schedules")]
+    public IReadOnlyList<OnCallScheduleResponse?>? Schedules { get; init; }
+}
+
+/// <summary>The <c>OnCallScheduleResponse</c> schema, as the document defines it.</summary>
+public sealed record OnCallScheduleResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public string? Description { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool IsEnabled { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("shifts")]
+    public IReadOnlyList<OnCallShiftResponse?>? Shifts { get; init; }
+}
+
+/// <summary>The <c>OnCallShiftInput</c> schema, as the document defines it.</summary>
+public sealed record OnCallShiftInput
+{
+    [JsonPropertyName("assigneeName")]
+    public string? AssigneeName { get; init; }
+
+    [JsonPropertyName("assigneeEmail")]
+    public string? AssigneeEmail { get; init; }
+
+    [JsonPropertyName("assigneePhone")]
+    public string? AssigneePhone { get; init; }
+
+    [JsonPropertyName("assigneeTeamsHandle")]
+    public string? AssigneeTeamsHandle { get; init; }
+
+    [JsonPropertyName("affiliation")]
+    public string? Affiliation { get; init; }
+
+    [JsonPropertyName("subconsultantId")]
+    public Guid? SubconsultantId { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime? StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime? EndsAt { get; init; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
+}
+
+/// <summary>The <c>OnCallShiftResponse</c> schema, as the document defines it.</summary>
+public sealed record OnCallShiftResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("scheduleId")]
+    public Guid ScheduleId { get; init; }
+
+    [JsonPropertyName("assigneeName")]
+    public string? AssigneeName { get; init; }
+
+    [JsonPropertyName("assigneeEmail")]
+    public string? AssigneeEmail { get; init; }
+
+    [JsonPropertyName("assigneePhone")]
+    public string? AssigneePhone { get; init; }
+
+    [JsonPropertyName("assigneeTeamsHandle")]
+    public string? AssigneeTeamsHandle { get; init; }
+
+    [JsonPropertyName("affiliation")]
+    public string? Affiliation { get; init; }
+
+    [JsonPropertyName("subconsultantId")]
+    public Guid? SubconsultantId { get; init; }
+
+    [JsonPropertyName("startsAt")]
+    public DateTime StartsAt { get; init; }
+
+    [JsonPropertyName("endsAt")]
+    public DateTime EndsAt { get; init; }
+
+    [JsonPropertyName("notes")]
+    public string? Notes { get; init; }
+
+    [JsonPropertyName("handoverNotes")]
+    public string? HandoverNotes { get; init; }
+}
+
 /// <summary>The <c>PostgresBackupCleanupResponse</c> schema, as the document defines it.</summary>
 public sealed record PostgresBackupCleanupResponse
 {
@@ -5916,6 +6053,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<MongoBindingAddedResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/on-call/schedules/{scheduleId}/shifts</c></summary>
+    public async Task<ApiResponse<OnCallShiftResponse>> AddOnCallShiftAsync(
+        Guid scheduleId, OnCallShiftInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/schedules/{Uri.EscapeDataString(scheduleId.ToString())}/shifts";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<OnCallShiftResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/deployments/{deploymentId}/postgres-bindings</c></summary>
     public async Task<ApiResponse<PostgresBindingAddedResponse>> AddPostgresBindingAsync(
         Guid deploymentId, PostgresBindingInput body, CancellationToken ct = default)
@@ -6256,6 +6403,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<NotificationChannelResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/on-call/schedules</c></summary>
+    public async Task<ApiResponse<OnCallScheduleResponse>> CreateOnCallScheduleAsync(
+        OnCallScheduleInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/schedules";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<OnCallScheduleResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters</c></summary>
     public async Task<ApiResponse<PostgresClusterResponse>> CreatePostgresClusterAsync(
         PostgresClusterInput body, CancellationToken ct = default)
@@ -6444,6 +6601,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse<NotificationChannelDeletedResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/on-call/schedules/{scheduleId}</c></summary>
+    public async Task<ApiResponse> DeleteOnCallScheduleAsync(
+        Guid scheduleId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/schedules/{Uri.EscapeDataString(scheduleId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/on-call/shifts/{shiftId}</c></summary>
+    public async Task<ApiResponse> DeleteOnCallShiftAsync(
+        Guid shiftId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/shifts/{Uri.EscapeDataString(shiftId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
@@ -6711,6 +6888,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<NotificationChannelResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/on-call/now</c></summary>
+    public async Task<ApiResponse<OnCallNowResponse>> GetOnCallNowAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/now";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<OnCallNowResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/on-call/schedules/{scheduleId}</c></summary>
+    public async Task<ApiResponse<OnCallScheduleResponse>> GetOnCallScheduleAsync(
+        Guid scheduleId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/schedules/{Uri.EscapeDataString(scheduleId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<OnCallScheduleResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
@@ -7181,6 +7378,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<NotificationChannelListResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/on-call/schedules</c></summary>
+    public async Task<ApiResponse<OnCallScheduleListResponse>> ListOnCallSchedulesAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/schedules";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<OnCallScheduleListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}/backups</c></summary>
     public async Task<ApiResponse<PostgresBackupListResponse>> ListPostgresBackupsAsync(
         Guid postgresClusterId, CancellationToken ct = default)
@@ -7492,6 +7699,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<PostgresReapplyResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/on-call/shifts/{shiftId}/handover</c></summary>
+    public async Task<ApiResponse<OnCallShiftResponse>> RecordOnCallHandoverAsync(
+        Guid shiftId, OnCallHandoverInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/shifts/{Uri.EscapeDataString(shiftId.ToString())}/handover";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<OnCallShiftResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/apps/{appId}/secrets/{secretId}/refresh</c></summary>
@@ -8288,6 +8505,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/on-call/schedules/{scheduleId}</c></summary>
+    public async Task<ApiResponse<OnCallScheduleResponse>> UpdateOnCallScheduleAsync(
+        Guid scheduleId, OnCallScheduleChangeInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/on-call/schedules/{Uri.EscapeDataString(scheduleId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<OnCallScheduleResponse>.From(result);
     }
 
     /// <summary><c>PUT /api/v1/telemetry-alert-rules/{ruleId}</c></summary>

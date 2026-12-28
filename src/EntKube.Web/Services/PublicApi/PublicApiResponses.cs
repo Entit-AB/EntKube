@@ -3580,6 +3580,52 @@ public sealed record NotificationChannelDeletedResponse(IReadOnlyList<string> Ro
 public sealed record NotificationChannelTestResponse(bool Delivered, string? Problem);
 
 /// <summary>
+/// An on-call schedule and its shifts, earliest first. <c>isEnabled</c> false is a rota taken out of
+/// service: nobody on it is found when the platform asks who is on call.
+/// </summary>
+public sealed record OnCallScheduleResponse(
+    Guid Id,
+    string Name,
+    string? Description,
+    bool IsEnabled,
+    DateTime CreatedAt,
+    IReadOnlyList<OnCallShiftResponse> Shifts)
+{
+    public static OnCallScheduleResponse From(EntKube.Contracts.Support.OnCallScheduleView s) =>
+        new(s.Id, s.Name, s.Description, s.IsEnabled, s.CreatedAt, [.. s.Shifts.Select(OnCallShiftResponse.From)]);
+}
+
+/// <summary>
+/// One shift: who is on call, from when to when (UTC), and how to reach them. <c>affiliation</c> is
+/// Employee, Subconsultant or Partner; <c>subconsultantId</c> is their §18 register entry when it is
+/// not Employee.
+/// </summary>
+public sealed record OnCallShiftResponse(
+    Guid Id,
+    Guid ScheduleId,
+    string AssigneeName,
+    string? AssigneeEmail,
+    string? AssigneePhone,
+    string? AssigneeTeamsHandle,
+    string Affiliation,
+    Guid? SubconsultantId,
+    DateTime StartsAt,
+    DateTime EndsAt,
+    string? Notes,
+    string? HandoverNotes)
+{
+    public static OnCallShiftResponse From(EntKube.Contracts.Support.OnCallShiftView sh) =>
+        new(sh.Id, sh.ScheduleId, sh.AssigneeName, sh.AssigneeEmail, sh.AssigneePhone, sh.AssigneeTeamsHandle,
+            sh.Affiliation, sh.SubconsultantId, sh.StartsAt, sh.EndsAt, sh.Notes, sh.HandoverNotes);
+}
+
+/// <summary>The tenant's on-call schedules, by name.</summary>
+public sealed record OnCallScheduleListResponse(IReadOnlyList<OnCallScheduleResponse> Schedules);
+
+/// <summary>Whoever is on call right now, on the tenant's schedules in service.</summary>
+public sealed record OnCallNowResponse(IReadOnlyList<OnCallShiftResponse> Shifts);
+
+/// <summary>
 /// A telemetry alert rule. <c>managedBy</c> is SyntheticCheck or SloBudget for a rule a check or an
 /// objective owns, changed on its page; null for the tenant's own. <c>threshold</c> is in the kind's
 /// unit.

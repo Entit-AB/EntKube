@@ -325,6 +325,12 @@ public static class ApiScopes
     public const string IncidentsWrite = "incidents:write";
 
     /// <summary>
+    /// Deciding who is paged, as the On-Call page's Manage: add, rename, take out of service and
+    /// delete on-call schedules, and put people on the rota or take them off it.
+    /// </summary>
+    public const string IncidentsManage = "incidents:manage";
+
+    /// <summary>
     /// What keeps alerts quiet and where they go: the tenant's maintenance windows, a cluster's
     /// Alertmanager — the alerts it holds now and its silences — the alert routing rules, the
     /// telemetry alert rules, and the tenant's notification channels. A channel is told by what it
@@ -448,6 +454,7 @@ public static class ApiScopes
         // silences are the Alerting tab's, at Alerting: Edit, whichever panel they are made from.
         IncidentsRead => [(EntKube.Web.Data.TenantFeature.Incidents, EntKube.Web.Data.AccessLevel.View)],
         IncidentsWrite => [(EntKube.Web.Data.TenantFeature.Incidents, EntKube.Web.Data.AccessLevel.Edit)],
+        IncidentsManage => [(EntKube.Web.Data.TenantFeature.Incidents, EntKube.Web.Data.AccessLevel.Manage)],
         AlertsRead => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.View)],
         AlertsWrite => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.Edit)],
         AlertsManage => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.Manage)],
@@ -468,7 +475,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, IncidentsRead, IncidentsWrite, AlertsRead, AlertsWrite, AlertsManage, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, IncidentsRead, IncidentsWrite, IncidentsManage, AlertsRead, AlertsWrite, AlertsManage, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -825,6 +832,9 @@ public static class ApiScopes
             new("incidents one at a time, with their notes and the notification channels each was sent to, by name",
                 ["GET /incidents/{}"]),
             new("the open incidents grouped by cause", ["GET /incidents/groups"]),
+            // A shift carries a phone number and a Teams handle: the rota is how somebody is reached.
+            new("on-call schedules and their shifts, with how to reach whoever is on each, and who is on call now",
+                ["GET /on-call/schedules", "GET /on-call/schedules/{}", "GET /on-call/now"]),
         ]),
 
         // ⚠️ Re-sending pages people: spelled out, so a token minted to acknowledge from a chat bot
@@ -838,6 +848,16 @@ public static class ApiScopes
                 ]),
             new("an incident to the tenant's notification channels again, which pages people",
                 ["POST /incidents/{}/renotify"]),
+            new("a shift's handover note, which whoever is on next acts on", ["PUT /on-call/shifts/{}/handover"]),
+        ]),
+
+        // ⚠️ All of it decides who is woken: a rota out of service or a shift taken off leaves
+        // hours with nobody paged.
+        [IncidentsManage] = new("Add, change, take out of service and delete", [
+            new("on-call schedules, including taking one out of service so nobody on it is paged",
+                ["POST /on-call/schedules", "PUT /on-call/schedules/{}", "DELETE /on-call/schedules/{}"]),
+            new("shifts on the rota, naming subconsultants from the §18 register",
+                ["POST /on-call/schedules/{}/shifts", "DELETE /on-call/shifts/{}"]),
         ]),
 
         [AlertsRead] = new("Read", [

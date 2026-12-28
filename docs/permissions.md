@@ -86,9 +86,12 @@ Beyond the page:
   Azure bucket, making a Cleura or CubeFS bucket, and deleting a link or a Cleura bucket are Manage, as on the tab;
   a bucket's CORS and policy, rotating a Cleura link's keys, and binding, unbinding and syncing an app are Edit;
   no scope reads a key),
-  `incidents:read`/`incidents:write` Incidents: View/Edit (opening an incident and the open ones grouped by cause
-  are View; acknowledging, resolving, assigning, a note and re-sending one are Edit, as on the Incidents page, the
-  fleet advisor and the Alerts tab; no scope reads a notification channel's configuration),
+  `incidents:read`/`incidents:write`/`incidents:manage` Incidents: View/Edit/Manage (opening an incident, the open
+  ones grouped by cause, the on-call schedules and who is on call now are View; acknowledging, resolving, assigning,
+  a note and re-sending one, and a shift's handover note, are Edit, as on the Incidents page, the fleet advisor, the
+  Alerts tab and the On-Call page; adding, changing, taking out of service and deleting on-call schedules, and
+  putting people on the rota or taking them off, are Manage, as on the On-Call page; no scope reads a notification
+  channel's configuration),
   `alerts:read`/`alerts:write`/`alerts:manage` Alerting: View/Edit/Manage (maintenance windows, a cluster's
   Alertmanager alerts and silences, alert routing rules, telemetry alert rules and notification channels;
   scheduling and deleting a window, adding a silence, adding, changing and deleting a rule, and switching a

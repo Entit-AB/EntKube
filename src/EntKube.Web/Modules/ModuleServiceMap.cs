@@ -307,6 +307,7 @@ public static partial class ModuleMap
         [typeof(EntKube.Web.Services.Mail.MailboxTokenProvider)] = Module.Support,
         [typeof(EntKube.Web.Services.Reporting.MonthlyReportService)] = Module.Support,
         [typeof(OnCallService)] = Module.Support,
+        [typeof(Api.OnCallOperationsApi)] = Module.Support,
         [typeof(ServiceNowAdapter)] = Module.Support,
         [typeof(EntKube.Web.Services.Mail.SmtpSettingsResolver)] = Module.Support,
         [typeof(EntKube.Web.Services.Support.SupportDutyService)] = Module.Support,

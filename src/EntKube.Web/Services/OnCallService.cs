@@ -452,7 +452,8 @@ public class OnCallService(IDbContextFactory<SupportDbContext> dbFactory)
     /// <em>another tenant's</em> register, so a person they had approved could be rostered onto
     /// our rota — or ours onto theirs — on the strength of a consent nobody here ever obtained.
     /// </param>
-    public async Task AddShiftAsync(
+    /// <returns>The new shift's id.</returns>
+    public async Task<Guid> AddShiftAsync(
         Guid tenantId, Guid scheduleId, string assigneeName, string? assigneeEmail,
         DateTime startsAt, DateTime endsAt, string? notes,
         string? assigneePhone = null,
@@ -493,7 +494,7 @@ public class OnCallService(IDbContextFactory<SupportDbContext> dbFactory)
             }
         }
 
-        db.OnCallShifts.Add(new OnCallShift
+        OnCallShift shift = new OnCallShift
         {
             ScheduleId = scheduleId,
             AssigneeName = assigneeName,
@@ -505,9 +506,12 @@ public class OnCallService(IDbContextFactory<SupportDbContext> dbFactory)
             StartsAt = startsAt,
             EndsAt = endsAt,
             Notes = notes
-        });
+        };
 
+        db.OnCallShifts.Add(shift);
         await db.SaveChangesAsync(ct);
+
+        return shift.Id;
     }
 
     /// <summary>

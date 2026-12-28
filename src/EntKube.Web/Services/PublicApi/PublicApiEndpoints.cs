@@ -3504,6 +3504,120 @@ public static class PublicApiEndpoints
             .WithDescription("The message goes to the channel's stored destination, switched on or not, and is a real message: whoever reads that channel sees it. `delivered` false is an answer, not an error: `problem` says why — what the receiver answered, why the destination was refused, or that no mail server is set up — with the channel's configuration taken out. Nothing is recorded under an incident.")
             .RequireApiScope("TestNotificationChannel", ApiScopes.AlertsWrite);
 
+        // ── On-call (the On-Call page) ──
+        //
+        // The tenant's rota: schedules, and shifts saying who is on call when and how to reach them.
+        // A shift has no tenant of its own, so it is the tenant's when its schedule is; a stranger's
+        // schedule or shift is not found. The levels are the page's, on Incidents: reading is View,
+        // a handover note is Edit (the person handing over writes it), and everything that decides
+        // who is paged is Manage.
+
+        api.MapGet("/on-call/schedules",
+            async Task<Ok<OnCallScheduleListResponse>> (
+            HttpContext ctx, EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Support.OnCallScheduleView> listed = await onCall.ListAsync(tenantId, ct);
+
+            return TypedResults.Ok(new OnCallScheduleListResponse([.. listed.Select(OnCallScheduleResponse.From)]));
+        }).WithSummary("List the tenant's on-call schedules by name, each with its shifts, earliest first.")
+            .WithDescription("A shift says who is on call from `startsAt` to `endsAt` (UTC) and how to reach them: `assigneeEmail`, `assigneePhone`, `assigneeTeamsHandle`. `affiliation` is Employee, Subconsultant or Partner; for the last two `subconsultantId` is their §18 register entry. A schedule with `isEnabled` false is out of service: nobody on it is found as on call.")
+            .RequireApiScope("ListOnCallSchedules", ApiScopes.IncidentsRead);
+
+        api.MapGet("/on-call/schedules/{scheduleId:guid}",
+            async Task<Results<Ok<OnCallScheduleResponse>, NotFound>> (
+            Guid scheduleId, HttpContext ctx, EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return await onCall.GetAsync(tenantId, scheduleId, ct) is { } schedule
+                ? TypedResults.Ok(OnCallScheduleResponse.From(schedule))
+                : TypedResults.NotFound();
+        }).WithSummary("Show one on-call schedule and its shifts.")
+            .RequireApiScope("GetOnCallSchedule", ApiScopes.IncidentsRead);
+
+        api.MapGet("/on-call/now",
+            async Task<Ok<OnCallNowResponse>> (
+            HttpContext ctx, EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+            IReadOnlyList<EntKube.Contracts.Support.OnCallShiftView> shifts = await onCall.NowAsync(tenantId, ct);
+
+            return TypedResults.Ok(new OnCallNowResponse([.. shifts.Select(OnCallShiftResponse.From)]));
+        }).WithSummary("Who is on call right now, and how to reach them.")
+            .WithDescription("The shifts running now on the tenant's schedules in service, by schedule name. More than one is normal: a rota per support window, or an overlap at handover. Empty means nobody is on call.")
+            .RequireApiScope("GetOnCallNow", ApiScopes.IncidentsRead);
+
+        api.MapPost("/on-call/schedules",
+            async Task<Results<Ok<OnCallScheduleResponse>, NotFound, ProblemHttpResult>> (
+            OnCallScheduleInput input, HttpContext ctx, EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await onCall.CreateScheduleAsync(tenantId, input.ToSchedule(), ct), OnCallScheduleResponse.From);
+        }).WithSummary("Add an on-call schedule. It starts in service, with no shifts.")
+            .WithDescription("`name` is 1 to 100 characters and the tenant's schedules keep one each, whatever the case (409 for a name already used). `description` is at most 500.")
+            .RequireApiScope("CreateOnCallSchedule", ApiScopes.IncidentsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapPut("/on-call/schedules/{scheduleId:guid}",
+            async Task<Results<Ok<OnCallScheduleResponse>, NotFound, ProblemHttpResult>> (
+            Guid scheduleId, OnCallScheduleChangeInput input, HttpContext ctx,
+            EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await onCall.UpdateScheduleAsync(tenantId, scheduleId, input.ToChange(), ct), OnCallScheduleResponse.From);
+        }).WithSummary("Rename an on-call schedule, change its description, or take it out of service and back.")
+            .WithDescription("A field not given is left as it is; an empty `description` clears it. `isEnabled` false takes the rota out of service: from then on nobody on it is found as on call, so nobody on it is paged. Renaming onto another of the tenant's schedules is 409.")
+            .RequireApiScope("UpdateOnCallSchedule", ApiScopes.IncidentsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/on-call/schedules/{scheduleId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid scheduleId, HttpContext ctx, EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await onCall.DeleteScheduleAsync(tenantId, scheduleId, ct));
+        }).WithSummary("Delete an on-call schedule and every shift on it. This cannot be undone.")
+            .RequireApiScope("DeleteOnCallSchedule", ApiScopes.IncidentsManage);
+
+        api.MapPost("/on-call/schedules/{scheduleId:guid}/shifts",
+            async Task<Results<Ok<OnCallShiftResponse>, NotFound, ProblemHttpResult>> (
+            Guid scheduleId, OnCallShiftInput input, HttpContext ctx,
+            EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await onCall.AddShiftAsync(tenantId, scheduleId, input.ToShift(), ct), OnCallShiftResponse.From);
+        }).WithSummary("Put somebody on the rota: a shift on a schedule, with how to reach them.")
+            .WithDescription("`assigneeName` is 1 to 200 characters; `assigneeEmail` an e-mail address; `assigneePhone` at most 64, `assigneeTeamsHandle` 256, `notes` 1000. `startsAt` and `endsAt` are UTC (a time with no offset is taken as UTC) and the shift must end after it starts. `affiliation` is Employee when not given. Subconsultant or Partner names who from the tenant's §18 register in `subconsultantId` (400 without one, or with one not in the register); 409 when §18 does not yet allow that person into the customer's environments — they must be bound by confidentiality and data-processing terms and approved first.")
+            .RequireApiScope("AddOnCallShift", ApiScopes.IncidentsManage,
+                StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict);
+
+        api.MapDelete("/on-call/shifts/{shiftId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid shiftId, HttpContext ctx, EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await onCall.DeleteShiftAsync(tenantId, shiftId, ct));
+        }).WithSummary("Take a shift off the rota. Its hours are left with nobody on them unless another shift covers them.")
+            .RequireApiScope("DeleteOnCallShift", ApiScopes.IncidentsManage);
+
+        api.MapPut("/on-call/shifts/{shiftId:guid}/handover",
+            async Task<Results<Ok<OnCallShiftResponse>, NotFound, ProblemHttpResult>> (
+            Guid shiftId, OnCallHandoverInput input, HttpContext ctx,
+            EntKube.Contracts.Support.IOnCallOperations onCall, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await onCall.RecordHandoverAsync(tenantId, shiftId, input.Notes, ct), OnCallShiftResponse.From);
+        }).WithSummary("Write a shift's handover note: what is still running hot for whoever is on next.")
+            .WithDescription("At most 2000 characters. Null or empty clears it. The note replaces the one before.")
+            .RequireApiScope("RecordOnCallHandover", ApiScopes.IncidentsWrite, StatusCodes.Status400BadRequest);
+
         // A status the enum does not name answers 400 here rather than reaching Enum.Parse in the
         // contract. Numeric spellings are refused too, because TryParse would accept "2".
         api.MapGet("/feedback", async Task<Results<Ok<IEnumerable<FeedbackResponse>>, BadRequest<string>>> (
@@ -4949,6 +5063,31 @@ public static class PublicApiEndpoints
 
     /// <summary>A channel switched on or off.</summary>
     public sealed record NotificationChannelEnabledInput(bool? Enabled);
+
+    /// <summary>An on-call schedule as asked for.</summary>
+    public sealed record OnCallScheduleInput(string? Name, string? Description)
+    {
+        public EntKube.Contracts.Support.NewOnCallSchedule ToSchedule() => new(Name, Description);
+    }
+
+    /// <summary>A schedule's name, description and whether it is in service; each left as it is when not given.</summary>
+    public sealed record OnCallScheduleChangeInput(string? Name, string? Description, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Support.OnCallScheduleChange ToChange() => new(Name, Description, IsEnabled);
+    }
+
+    /// <summary>A shift as asked for.</summary>
+    public sealed record OnCallShiftInput(
+        string? AssigneeName, string? AssigneeEmail, string? AssigneePhone, string? AssigneeTeamsHandle,
+        string? Affiliation, Guid? SubconsultantId, DateTime? StartsAt, DateTime? EndsAt, string? Notes)
+    {
+        public EntKube.Contracts.Support.NewOnCallShift ToShift() => new(
+            AssigneeName, AssigneeEmail, AssigneePhone, AssigneeTeamsHandle, Affiliation, SubconsultantId,
+            StartsAt, EndsAt, Notes);
+    }
+
+    /// <summary>A shift's handover note; null or empty clears it.</summary>
+    public sealed record OnCallHandoverInput(string? Notes);
 
     /// <summary>
     /// A request about an incident, a maintenance window or a silence as an answer: not the tenant's
