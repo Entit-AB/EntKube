@@ -27,20 +27,22 @@ public class NotificationService(
     /// receiver; it is instance-wide on purpose, because the tenant is not the party who
     /// gets to make that call.
     /// </summary>
-    private async Task<bool> IsDestinationAllowedAsync(string? url, string channelType, CancellationToken ct)
+    private async Task<ChannelDelivery?> RefusedDestinationAsync(string? url, string channelType, CancellationToken ct)
     {
         bool allowPrivate = configuration.GetValue("Notifications:AllowPrivateWebhookTargets", false);
 
         OutboundUrlVerdict verdict = await OutboundUrlGuard.ValidateAsync(url, allowPrivate, ct);
         if (verdict.IsAllowed)
         {
-            return true;
+            return null;
         }
 
         logger.LogWarning(
             "Refused to deliver a {ChannelType} notification: {Reason}", channelType, verdict.Reason);
 
-        return false;
+        // The reason names the host at most, never the path: for Slack and Teams the path is
+        // the secret, and this text is shown to the operator and stored on the delivery.
+        return ChannelDelivery.Failed($"The destination was refused: {verdict.Reason}");
     }
 
     /// <summary>
@@ -72,7 +74,11 @@ public class NotificationService(
 
         try
         {
-            success = await DispatchToChannelAsync(message, channel, isFiring, ct);
+            // A channel that did not take the message says why, and the why is kept on the
+            // delivery: it is what the Incidents page and the API show about this attempt.
+            ChannelDelivery delivery = await DispatchToChannelAsync(message, channel, isFiring, ct);
+            success = delivery.Delivered;
+            error = delivery.Problem;
         }
         catch (Exception ex)
         {
@@ -147,10 +153,16 @@ public class NotificationService(
 
             try
             {
-                if (await DispatchToChannelAsync(message, channel, isFiring: true, ct))
+                ChannelDelivery delivery = await DispatchToChannelAsync(message, channel, isFiring: true, ct);
+
+                if (delivery.Delivered)
+                {
                     notified++;
+                }
                 else
-                    errors.Add($"{channel.Name}: delivery rejected");
+                {
+                    errors.Add($"{channel.Name}: {delivery.Problem}");
+                }
             }
             catch (Exception ex)
             {
@@ -200,8 +212,16 @@ public class NotificationService(
                 continue;
             try
             {
-                if (await DispatchToChannelAsync(message, channel, isFiring: true, ct))
+                ChannelDelivery delivery = await DispatchToChannelAsync(message, channel, isFiring: true, ct);
+
+                if (delivery.Delivered)
+                {
                     notified++;
+                }
+                else
+                {
+                    errors.Add($"{channel.Name}: {delivery.Problem}");
+                }
             }
             catch (Exception ex)
             {
@@ -213,8 +233,11 @@ public class NotificationService(
         return (notified, notified > 0, Truncate(errors.Count == 0 ? null : string.Join("; ", errors)));
     }
 
-    /// <summary>Dispatches a prepared message to a single channel's transport. May throw; returns transport success.</summary>
-    private async Task<bool> DispatchToChannelAsync(
+    /// <summary>
+    /// Hands a prepared message to a single channel's transport. May throw; answers whether the
+    /// channel took it and, when it did not, why.
+    /// </summary>
+    private async Task<ChannelDelivery> DispatchToChannelAsync(
         NotificationMessage message, NotificationChannel channel, bool isFiring, CancellationToken ct)
         => channel.Type switch
         {
@@ -222,7 +245,7 @@ public class NotificationService(
             NotificationChannelType.Teams   => await SendTeamsAsync(message, channel, isFiring, ct),
             NotificationChannelType.Email   => await SendEmailAsync(message, channel, isFiring),
             NotificationChannelType.Webhook => await SendWebhookAsync(message, channel, isFiring, ct),
-            _ => false
+            _ => ChannelDelivery.Failed($"A {channel.Type} channel has no way to send.")
         };
 
     /// <summary>
@@ -259,9 +282,17 @@ public class NotificationService(
 
             try
             {
-                if (await SendEmailAsync(message, direct, isFiring: true))
+                ChannelDelivery delivery = await SendEmailAsync(message, direct, isFiring: true);
+
+                if (delivery.Delivered)
                 {
                     reached.Add(contact.Name);
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "Could not page {OnCall} about critical alert {Alert}: {Problem}",
+                        contact.Name, incident.AlertName, delivery.Problem);
                 }
             }
             catch (Exception ex)
@@ -474,11 +505,17 @@ public class NotificationService(
             Status = IncidentStatus.Active
         };
 
+        // The operator pressed "Test" to find out whether this channel works, so a channel that
+        // did not take the message says why: what the receiver answered, why the destination
+        // was refused, or that no mail server is set up.
+
         bool success = false;
         string? error = null;
         try
         {
-            success = await DispatchToChannelAsync(message, channel, isFiring: true, ct);
+            ChannelDelivery delivery = await DispatchToChannelAsync(message, channel, isFiring: true, ct);
+            success = delivery.Delivered;
+            error = delivery.Problem;
         }
         catch (Exception ex)
         {
@@ -486,10 +523,12 @@ public class NotificationService(
         }
 
         if (!success)
+        {
             throw new InvalidOperationException(error ?? "Test notification failed");
+        }
     }
 
-    private async Task<bool> SendSlackAsync(
+    private async Task<ChannelDelivery> SendSlackAsync(
         NotificationMessage message, NotificationChannel channel, bool isFiring, CancellationToken ct)
     {
         using JsonDocument config = JsonDocument.Parse(channel.ConfigurationJson);
@@ -508,19 +547,19 @@ public class NotificationService(
                       $"Time: {message.Timestamp:u}\n" +
                       $"{(string.IsNullOrEmpty(message.Summary) ? "" : message.Summary)}";
 
-        if (!await IsDestinationAllowedAsync(webhookUrl, "Slack", ct))
+        if (await RefusedDestinationAsync(webhookUrl, "Slack", ct) is ChannelDelivery refused)
         {
-            return false;
+            return refused;
         }
 
         string body = JsonSerializer.Serialize(new { text });
         using HttpClient http = httpClientFactory.CreateClient("Notifications");
         using StringContent content = new(body, Encoding.UTF8, "application/json");
-        HttpResponseMessage response = await http.PostAsync(webhookUrl, content, ct);
-        return response.IsSuccessStatusCode;
+        using HttpResponseMessage response = await http.PostAsync(webhookUrl, content, ct);
+        return ChannelDelivery.From(response);
     }
 
-    private async Task<bool> SendTeamsAsync(
+    private async Task<ChannelDelivery> SendTeamsAsync(
         NotificationMessage message, NotificationChannel channel, bool isFiring, CancellationToken ct)
     {
         using JsonDocument config = JsonDocument.Parse(channel.ConfigurationJson);
@@ -544,7 +583,7 @@ public class NotificationService(
     /// this method also reads and calls <c>tenantId</c>; they are different tenancies and
     /// swapping them posts into the wrong directory.
     /// </param>
-    private async Task<bool> SendTeamsViaGraphAsync(
+    private async Task<ChannelDelivery> SendTeamsViaGraphAsync(
         NotificationMessage message, Guid ownerTenantId, string teamId, string channelId,
         bool isFiring, CancellationToken ct)
     {
@@ -599,11 +638,11 @@ public class NotificationService(
 
         string url = $"https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages";
         using StringContent content = new(JsonSerializer.Serialize(messageBody), Encoding.UTF8, "application/json");
-        HttpResponseMessage response = await http.PostAsync(url, content, ct);
-        return response.IsSuccessStatusCode;
+        using HttpResponseMessage response = await http.PostAsync(url, content, ct);
+        return ChannelDelivery.From(response);
     }
 
-    private async Task<bool> SendTeamsViaWebhookAsync(
+    private async Task<ChannelDelivery> SendTeamsViaWebhookAsync(
         NotificationMessage message, string webhookUrl, bool isFiring, CancellationToken ct)
     {
         string color = message.Severity switch
@@ -642,19 +681,19 @@ public class NotificationService(
             }
         };
 
-        if (!await IsDestinationAllowedAsync(webhookUrl, "Teams", ct))
+        if (await RefusedDestinationAsync(webhookUrl, "Teams", ct) is ChannelDelivery refused)
         {
-            return false;
+            return refused;
         }
 
         string body = JsonSerializer.Serialize(card);
         using HttpClient http = httpClientFactory.CreateClient("Notifications");
         using StringContent content = new(body, Encoding.UTF8, "application/json");
-        HttpResponseMessage response = await http.PostAsync(webhookUrl, content, ct);
-        return response.IsSuccessStatusCode;
+        using HttpResponseMessage response = await http.PostAsync(webhookUrl, content, ct);
+        return ChannelDelivery.From(response);
     }
 
-    private async Task<bool> SendEmailAsync(NotificationMessage message, NotificationChannel channel, bool isFiring)
+    private async Task<ChannelDelivery> SendEmailAsync(NotificationMessage message, NotificationChannel channel, bool isFiring)
     {
         using JsonDocument config = JsonDocument.Parse(channel.ConfigurationJson);
         string to = config.RootElement.GetProperty("to").GetString()
@@ -699,7 +738,8 @@ public class NotificationService(
         if (string.IsNullOrEmpty(smtpHost))
         {
             logger.LogWarning("SMTP not configured — skipping email notification for channel {Channel}", channel.Name);
-            return false;
+            return ChannelDelivery.Failed(
+                "No SMTP server is set up to send e-mail: add one under the tenant's notification providers.");
         }
 
         string state = isFiring ? "FIRING" : "RESOLVED";
@@ -725,10 +765,10 @@ public class NotificationService(
             await smtp.AuthenticateAsync(smtpUser, smtpPass ?? "");
         await smtp.SendAsync(mail);
         await smtp.DisconnectAsync(true);
-        return true;
+        return ChannelDelivery.Taken;
     }
 
-    private async Task<bool> SendWebhookAsync(
+    private async Task<ChannelDelivery> SendWebhookAsync(
         NotificationMessage message, NotificationChannel channel, bool isFiring, CancellationToken ct)
     {
         using JsonDocument config = JsonDocument.Parse(channel.ConfigurationJson);
@@ -752,9 +792,9 @@ public class NotificationService(
             status = message.StatusLabel
         };
 
-        if (!await IsDestinationAllowedAsync(url, "Webhook", ct))
+        if (await RefusedDestinationAsync(url, "Webhook", ct) is ChannelDelivery refused)
         {
-            return false;
+            return refused;
         }
 
         using HttpClient http = httpClientFactory.CreateClient("Notifications");
@@ -780,8 +820,8 @@ public class NotificationService(
             content.Headers.Add(WebhookSigner.EventHeader, isFiring ? "alert.firing" : "alert.resolved");
         }
 
-        HttpResponseMessage response = await http.PostAsync(url, content, ct);
-        return response.IsSuccessStatusCode;
+        using HttpResponseMessage response = await http.PostAsync(url, content, ct);
+        return ChannelDelivery.From(response);
     }
 
     private static bool MeetsSeverityFilter(string severity, AlertSeverityFilter filter) => filter switch
@@ -830,6 +870,31 @@ public sealed record NotificationMessage
 /// What a re-notify did: how many channels it tried, and how many really took the incident.
 /// A channel whose filters skip the incident is tried but not told.
 /// </summary>
+/// <summary>
+/// What came of handing one message to one channel: whether the channel took it, and when it
+/// did not, why — in words an operator can act on, and never with the channel's address in them.
+/// </summary>
+public sealed record ChannelDelivery(bool Delivered, string? Problem)
+{
+    public static readonly ChannelDelivery Taken = new ChannelDelivery(true, null);
+
+    public static ChannelDelivery Failed(string problem) => new ChannelDelivery(false, problem);
+
+    /// <summary>
+    /// A receiver that answered with anything but success did not take the message; what it
+    /// answered is the most useful thing to tell the operator.
+    /// </summary>
+    public static ChannelDelivery From(HttpResponseMessage response)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return Taken;
+        }
+
+        return Failed($"The receiver answered {(int)response.StatusCode} ({response.ReasonPhrase ?? response.StatusCode.ToString()}).");
+    }
+}
+
 public sealed record ReNotifyOutcome(int Told, int Tried)
 {
     /// <summary>
