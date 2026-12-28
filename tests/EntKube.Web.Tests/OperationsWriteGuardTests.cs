@@ -128,6 +128,7 @@ public class OperationsWriteGuardTests
         // a test message is day-to-day.
         new("Tenants/NotificationChannels.razor", "SaveChannel", TenantFeature.Alerting, AccessLevel.Manage),
         new("Tenants/NotificationChannels.razor", "DeleteChannel", TenantFeature.Alerting, AccessLevel.Manage),
+        new("Tenants/NotificationChannels.razor", "AskToDeleteAsync", TenantFeature.Alerting, AccessLevel.Manage),
         new("Tenants/NotificationChannels.razor", "ToggleEnabled", TenantFeature.Alerting, AccessLevel.Edit),
         new("Tenants/NotificationChannels.razor", "TestChannel", TenantFeature.Alerting, AccessLevel.Edit),
 
