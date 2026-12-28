@@ -89,9 +89,10 @@ Beyond the page:
   `incidents:read`/`incidents:write` Incidents: View/Edit (opening an incident and the open ones grouped by cause
   are View; acknowledging, resolving, assigning, a note and re-sending one are Edit, as on the Incidents page, the
   fleet advisor and the Alerts tab; no scope reads a notification channel's configuration),
-  `alerts:read`/`alerts:write` Alerting: View/Edit (maintenance windows and a cluster's Alertmanager alerts and
-  silences; scheduling and deleting a window and adding a silence are Edit, as on the tab; the incident figures are
-  `ops:read`),
+  `alerts:read`/`alerts:write` Alerting: View/Edit (maintenance windows, a cluster's Alertmanager alerts and
+  silences, alert routing rules and telemetry alert rules; scheduling and deleting a window, adding a silence, and
+  adding, changing and deleting a rule are Edit, as on the tab; asking which routing rule would catch an alert is
+  View; the incident figures are `ops:read`),
   `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.

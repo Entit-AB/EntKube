@@ -463,8 +463,35 @@ is read as UTC); `kind` is `Planned` (the default, which owes the agreement's no
 counts its downtime against the agreement again, so it is a destructive tool to an agent. A silence
 takes 1 to 10 exact `label=value` matchers (no regular expressions or not-equals, as on the page),
 1 to 168 hours (2 when not given) and a comment saying why. A cluster with no
-kube-prometheus-stack has no Alertmanager to ask (409). Expiring a silence, escalation policies,
-on-call rotas, alert rules and routing, and notification channels are not in the API yet.
+kube-prometheus-stack has no Alertmanager to ask (409).
+
+Alert routing rules and telemetry alert rules take the Alerting scopes too: `alerts:read` lists
+and shows them and asks which routing rule would catch an alert (`MatchAlertRoutingRule`, which
+sends and changes nothing); `alerts:write` adds, replaces and deletes them and switches a
+telemetry rule on or off.
+
+```bash
+entkube api ListAlertRoutingRules --json
+entkube api CreateAlertRoutingRule \
+    --body '{"name":"payments to their pager","channelId":"c41...","matchLabelKey":"team","matchLabelValue":"payments"}'
+entkube api MatchAlertRoutingRule --alert-name ApiDown --severity critical --labels team=payments,pod=api-0
+entkube api CreateTelemetryAlertRule \
+    --body '{"name":"billing errors","kind":"LogErrorRate","namespace":"billing","threshold":5,"windowMinutes":5}'
+entkube api SetTelemetryAlertRuleEnabled --rule-id 2a7... --body '{"enabled":false}'
+```
+
+A routing rule's first match decides: the alert goes to that rule's channel only, or a
+`suppressIncident` rule drops it before it becomes an incident; an alert no rule catches goes to
+every switched-on channel. A rule's channel must be one of the tenant's own — a channel a customer
+keeps in the portal is not found, like a stranger's. A label condition is never met by an alert
+whose labels cannot be read. Replacing a rule replaces all of it. A telemetry rule raises an
+incident when what it watches crosses `threshold` over `windowMinutes`; a RUM rule needs a RUM site
+with a cluster linked, and its incident is filed on that cluster. Rules a synthetic check or an
+objective owns are listed with `managedBy` and refused (409) here: they are changed on that check's
+or objective's page. Switching a rule off, or deleting it, resolves the incidents it has open.
+
+Expiring a silence, escalation policies, on-call rotas, notification channels and notification
+providers are not in the API yet.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.

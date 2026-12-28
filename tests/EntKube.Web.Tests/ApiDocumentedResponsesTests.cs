@@ -88,8 +88,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// deleting a maintenance window, and adding a silence. The bulk acknowledge and resolve, re-sending
     /// and scheduling a window are not among them: they answer what changed, how many channels, or the
     /// window as it now is.</para>
+    ///
+    /// <para>45 → 48: deleting a routing rule, and switching a telemetry alert rule on or off and
+    /// deleting one. Adding and changing either kind are not among them: they answer the rule as it
+    /// now is.</para>
     /// </summary>
-    private const int BodylessSuccesses = 45;
+    private const int BodylessSuccesses = 48;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has

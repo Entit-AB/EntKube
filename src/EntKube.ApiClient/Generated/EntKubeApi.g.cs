@@ -4566,6 +4566,100 @@ public sealed record RolloutResponse
     public string? TriggeredBy { get; init; }
 }
 
+/// <summary>The <c>RoutingMatchResponse</c> schema, as the document defines it.</summary>
+public sealed record RoutingMatchResponse
+{
+    [JsonPropertyName("rule")]
+    public object? Rule { get; init; }
+}
+
+/// <summary>The <c>RoutingRuleInput</c> schema, as the document defines it.</summary>
+public sealed record RoutingRuleInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("priority")]
+    public int? Priority { get; init; }
+
+    [JsonPropertyName("channelId")]
+    public Guid? ChannelId { get; init; }
+
+    [JsonPropertyName("suppressIncident")]
+    public bool? SuppressIncident { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool? IsEnabled { get; init; }
+
+    [JsonPropertyName("matchAlertName")]
+    public string? MatchAlertName { get; init; }
+
+    [JsonPropertyName("matchSeverity")]
+    public string? MatchSeverity { get; init; }
+
+    [JsonPropertyName("matchNamespace")]
+    public string? MatchNamespace { get; init; }
+
+    [JsonPropertyName("matchLabelKey")]
+    public string? MatchLabelKey { get; init; }
+
+    [JsonPropertyName("matchLabelValue")]
+    public string? MatchLabelValue { get; init; }
+
+    [JsonPropertyName("matchClusterId")]
+    public Guid? MatchClusterId { get; init; }
+}
+
+/// <summary>The <c>RoutingRuleListResponse</c> schema, as the document defines it.</summary>
+public sealed record RoutingRuleListResponse
+{
+    [JsonPropertyName("rules")]
+    public IReadOnlyList<RoutingRuleResponse?>? Rules { get; init; }
+}
+
+/// <summary>The <c>RoutingRuleResponse</c> schema, as the document defines it.</summary>
+public sealed record RoutingRuleResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("priority")]
+    public int Priority { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool IsEnabled { get; init; }
+
+    [JsonPropertyName("suppressIncident")]
+    public bool SuppressIncident { get; init; }
+
+    [JsonPropertyName("channelId")]
+    public Guid? ChannelId { get; init; }
+
+    [JsonPropertyName("channelName")]
+    public string? ChannelName { get; init; }
+
+    [JsonPropertyName("matchAlertName")]
+    public string? MatchAlertName { get; init; }
+
+    [JsonPropertyName("matchSeverity")]
+    public string? MatchSeverity { get; init; }
+
+    [JsonPropertyName("matchNamespace")]
+    public string? MatchNamespace { get; init; }
+
+    [JsonPropertyName("matchLabelKey")]
+    public string? MatchLabelKey { get; init; }
+
+    [JsonPropertyName("matchLabelValue")]
+    public string? MatchLabelValue { get; init; }
+
+    [JsonPropertyName("matchClusterId")]
+    public Guid? MatchClusterId { get; init; }
+}
+
 /// <summary>The <c>ScimAuthenticationSchemeResponse</c> schema, as the document defines it.</summary>
 public sealed record ScimAuthenticationSchemeResponse
 {
@@ -5167,6 +5261,118 @@ public sealed record SyntheticCheckResponse
 
     [JsonPropertyName("lastRunAt")]
     public DateTime? LastRunAt { get; init; }
+}
+
+/// <summary>The <c>TelemetryRuleEnabledInput</c> schema, as the document defines it.</summary>
+public sealed record TelemetryRuleEnabledInput
+{
+    [JsonPropertyName("enabled")]
+    public bool? Enabled { get; init; }
+}
+
+/// <summary>The <c>TelemetryRuleInput</c> schema, as the document defines it.</summary>
+public sealed record TelemetryRuleInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("siteId")]
+    public Guid? SiteId { get; init; }
+
+    [JsonPropertyName("service")]
+    public string? Service { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("matchText")]
+    public string? MatchText { get; init; }
+
+    [JsonPropertyName("query")]
+    public string? Query { get; init; }
+
+    [JsonPropertyName("threshold")]
+    public decimal? Threshold { get; init; }
+
+    [JsonPropertyName("windowMinutes")]
+    public int? WindowMinutes { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("runbookUrl")]
+    public string? RunbookUrl { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool? IsEnabled { get; init; }
+}
+
+/// <summary>The <c>TelemetryRuleListResponse</c> schema, as the document defines it.</summary>
+public sealed record TelemetryRuleListResponse
+{
+    [JsonPropertyName("rules")]
+    public IReadOnlyList<TelemetryRuleResponse?>? Rules { get; init; }
+}
+
+/// <summary>The <c>TelemetryRuleResponse</c> schema, as the document defines it.</summary>
+public sealed record TelemetryRuleResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool IsEnabled { get; init; }
+
+    [JsonPropertyName("clusterId")]
+    public Guid? ClusterId { get; init; }
+
+    [JsonPropertyName("siteId")]
+    public Guid? SiteId { get; init; }
+
+    [JsonPropertyName("service")]
+    public string? Service { get; init; }
+
+    [JsonPropertyName("namespace")]
+    public string? Namespace { get; init; }
+
+    [JsonPropertyName("matchText")]
+    public string? MatchText { get; init; }
+
+    [JsonPropertyName("query")]
+    public string? Query { get; init; }
+
+    [JsonPropertyName("threshold")]
+    public decimal Threshold { get; init; }
+
+    [JsonPropertyName("windowMinutes")]
+    public int WindowMinutes { get; init; }
+
+    [JsonPropertyName("severity")]
+    public string? Severity { get; init; }
+
+    [JsonPropertyName("runbookUrl")]
+    public string? RunbookUrl { get; init; }
+
+    [JsonPropertyName("managedBy")]
+    public string? ManagedBy { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
 }
 
 /// <summary>The <c>TicketClockResponse</c> schema, as the document defines it.</summary>
@@ -5797,6 +6003,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<AppSecretResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/alert-routing-rules</c></summary>
+    public async Task<ApiResponse<RoutingRuleResponse>> CreateAlertRoutingRuleAsync(
+        RoutingRuleInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/alert-routing-rules";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<RoutingRuleResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/apps/{appId}/environments/{environmentId}/autoscalers</c></summary>
     public async Task<ApiResponse<AutoscalerResponse>> CreateAutoscalerAsync(
         Guid appId, Guid environmentId, AutoscalerInput body, CancellationToken ct = default)
@@ -5957,6 +6173,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<StorageLinkResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/telemetry-alert-rules</c></summary>
+    public async Task<ApiResponse<TelemetryRuleResponse>> CreateTelemetryAlertRuleAsync(
+        TelemetryRuleInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/telemetry-alert-rules";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<TelemetryRuleResponse>.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/alert-routing-rules/{ruleId}</c></summary>
+    public async Task<ApiResponse> DeleteAlertRoutingRuleAsync(
+        Guid ruleId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/alert-routing-rules/{Uri.EscapeDataString(ruleId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/apps/{appId}/secrets/{secretId}</c></summary>
     public async Task<ApiResponse> DeleteAppSecretAsync(
         Guid appId, Guid secretId, CancellationToken ct = default)
@@ -6107,6 +6343,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/telemetry-alert-rules/{ruleId}</c></summary>
+    public async Task<ApiResponse> DeleteTelemetryAlertRuleAsync(
+        Guid ruleId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/telemetry-alert-rules/{Uri.EscapeDataString(ruleId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>POST /api/v1/environments/{environmentId}/kyverno-policies/detect</c></summary>
     public async Task<ApiResponse<KyvernoDetectionResponse>> DetectKyvernoPoliciesAsync(
         Guid environmentId, CancellationToken ct = default)
@@ -6135,6 +6381,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<PostgresStorageResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/alert-routing-rules/{ruleId}</c></summary>
+    public async Task<ApiResponse<RoutingRuleResponse>> GetAlertRoutingRuleAsync(
+        Guid ruleId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/alert-routing-rules/{Uri.EscapeDataString(ruleId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RoutingRuleResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/blueprints/{blueprintId}</c></summary>
@@ -6354,6 +6610,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<StoragePolicyResponse>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/telemetry-alert-rules/{ruleId}</c></summary>
+    public async Task<ApiResponse<TelemetryRuleResponse>> GetTelemetryAlertRuleAsync(
+        Guid ruleId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/telemetry-alert-rules/{Uri.EscapeDataString(ruleId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<TelemetryRuleResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/tickets/{number}</c></summary>
     public async Task<ApiResponse<TicketResponse>> GetTicketAsync(
         int number, CancellationToken ct = default)
@@ -6432,6 +6698,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<IReadOnlyList<AdvisorFindingResponse?>>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/alert-routing-rules</c></summary>
+    public async Task<ApiResponse<RoutingRuleListResponse>> ListAlertRoutingRulesAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/alert-routing-rules";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RoutingRuleListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/apps/{appId}/secrets/{secretId}/versions</c></summary>
@@ -6886,6 +7162,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<IReadOnlyList<SyntheticCheckResponse?>>.From(result);
     }
 
+    /// <summary><c>GET /api/v1/telemetry-alert-rules</c></summary>
+    public async Task<ApiResponse<TelemetryRuleListResponse>> ListTelemetryAlertRulesAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/telemetry-alert-rules";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<TelemetryRuleListResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/tickets</c></summary>
     public async Task<ApiResponse<IReadOnlyList<TicketSummaryResponse?>>> ListTicketsAsync(
         string? view = null, CancellationToken ct = default)
@@ -6925,6 +7211,21 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
         return ApiResponse<PostgresClusterResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/alert-routing-rules/match</c></summary>
+    public async Task<ApiResponse<RoutingMatchResponse>> MatchAlertRoutingRuleAsync(
+        string? alertName = null, Guid? clusterId = null, string? labels = null, string? @namespace = null, string? severity = null, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/alert-routing-rules/match" + EntKubeApiClient.QueryString(
+            ("alertName", alertName),
+            ("clusterId", clusterId?.ToString()),
+            ("labels", labels),
+            ("namespace", @namespace),
+            ("severity", severity));
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<RoutingMatchResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/tickets/{number}/merge</c></summary>
@@ -7545,6 +7846,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/telemetry-alert-rules/{ruleId}/enabled</c></summary>
+    public async Task<ApiResponse> SetTelemetryAlertRuleEnabledAsync(
+        Guid ruleId, TelemetryRuleEnabledInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/telemetry-alert-rules/{Uri.EscapeDataString(ruleId.ToString())}/enabled";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/tickets/{number}/reminder</c></summary>
     public async Task<ApiResponse<OkResponse>> SetTicketReminderAsync(
         int number, TicketReminderInput body, CancellationToken ct = default)
@@ -7736,6 +8047,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/alert-routing-rules/{ruleId}</c></summary>
+    public async Task<ApiResponse<RoutingRuleResponse>> UpdateAlertRoutingRuleAsync(
+        Guid ruleId, RoutingRuleInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/alert-routing-rules/{Uri.EscapeDataString(ruleId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<RoutingRuleResponse>.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/{autoscalerId}</c></summary>
     public async Task<ApiResponse<AutoscalerChangeResponse>> UpdateAutoscalerAsync(
         Guid appId, Guid environmentId, Guid autoscalerId, AutoscalerInput body, CancellationToken ct = default)
@@ -7774,6 +8095,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
         return ApiResponse<BlueprintResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/telemetry-alert-rules/{ruleId}</c></summary>
+    public async Task<ApiResponse<TelemetryRuleResponse>> UpdateTelemetryAlertRuleAsync(
+        Guid ruleId, TelemetryRuleInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/telemetry-alert-rules/{Uri.EscapeDataString(ruleId.ToString())}";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<TelemetryRuleResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/postgres-clusters/{postgresClusterId}/upgrade</c></summary>
