@@ -81,6 +81,7 @@ internal static class SupportServices
         services.AddScoped<EntKube.Web.Services.Reporting.MonthlyReportService>();
         services.AddScoped<EntKube.Contracts.Support.ISupportApi, EntKube.Web.Modules.Api.SupportApi>();
         services.AddScoped<EntKube.Contracts.Support.ITicketApi, EntKube.Web.Modules.Api.TicketApi>();
+        services.AddScoped<EntKube.Contracts.Support.IOnCallOperations, EntKube.Web.Modules.Api.OnCallOperationsApi>();
 
         return services;
     }

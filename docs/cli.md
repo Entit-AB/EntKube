@@ -516,8 +516,28 @@ deletes the routing rules that send to it, and the answer names them; what they 
 next rule that matches, or to every switched-on channel. Channels a customer keeps in the portal are
 theirs and are not found here.
 
-Expiring a silence, escalation policies, on-call rotas and notification providers are not in the
-API yet.
+The on-call rota takes the Incidents scopes at the On-Call page's levels: `incidents:read` lists
+the schedules with their shifts and says who is on call now (`GetOnCallNow`), `incidents:write`
+writes a shift's handover note, and `incidents:manage` adds, renames, takes out of service and
+deletes schedules, and puts people on the rota or takes them off.
+
+```bash
+entkube api GetOnCallNow --json
+entkube api AddOnCallShift --schedule-id 3fa... \
+    --body '{"assigneeName":"Alice Smith","assigneePhone":"+46 70 123 45 67","startsAt":"2027-01-04T07:00:00Z","endsAt":"2027-01-04T16:00:00Z"}'
+entkube api UpdateOnCallSchedule --schedule-id 3fa... --body '{"isEnabled":false}'
+```
+
+A shift carries how to reach whoever is on it — `assigneeEmail`, `assigneePhone`,
+`assigneeTeamsHandle` — and its times are UTC. A schedule out of service (`isEnabled` false) is
+passed over when the platform asks who is on call, so nobody on it is paged. Somebody covering who
+is not our own staff (`affiliation` Subconsultant or Partner) is named from the tenant's §18
+register in `subconsultantId`; without one, or with one not in the register, the shift is 400, and
+when §18 does not yet allow that person into the customer's environments it is 409. The tenant's
+schedules keep a name each, whatever the case (409).
+
+Expiring a silence, escalation policies and notification providers are not in the API yet.
+Escalation is not a per-tenant setting: it is the installation's `Escalation:` configuration.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.

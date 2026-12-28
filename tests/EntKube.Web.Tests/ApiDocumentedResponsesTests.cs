@@ -95,8 +95,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     ///
     /// <para>48 → 49: switching a notification channel on or off. Deleting one is not among them: it
     /// answers the routing rules that went with it. Nor is a test: it answers whether it got through.</para>
+    ///
+    /// <para>49 → 51: deleting an on-call schedule, and taking a shift off the rota. Adding or changing
+    /// a schedule, adding a shift and writing a handover note are not among them: they answer the
+    /// schedule or the shift as it now is.</para>
     /// </summary>
-    private const int BodylessSuccesses = 49;
+    private const int BodylessSuccesses = 51;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
