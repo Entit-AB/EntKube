@@ -371,6 +371,13 @@ public class OnCallService(IDbContextFactory<SupportDbContext> dbFactory)
     public async Task<Guid> CreateScheduleAsync(Guid tenantId, string name, string? description, CancellationToken ct = default)
     {
         using SupportDbContext db = dbFactory.CreateDbContext();
+
+        // Two rotas under one name cannot be told apart on the page or in a page-out.
+        if (await db.OnCallSchedules.AnyAsync(OnCallSchedule.TenantScheduleNamed(tenantId, name), ct))
+        {
+            throw new InvalidOperationException(OnCallSchedule.NameTaken(name));
+        }
+
         OnCallSchedule schedule = new()
         {
             TenantId = tenantId,
@@ -395,6 +402,16 @@ public class OnCallService(IDbContextFactory<SupportDbContext> dbFactory)
         OnCallSchedule? schedule = await db.OnCallSchedules
             .FirstOrDefaultAsync(s => s.Id == id && s.TenantId == tenantId, ct);
         if (schedule is null) return;
+
+        // Renaming onto another of the tenant's schedules is refused as creating one would be.
+        bool nameTaken = await db.OnCallSchedules
+            .Where(s => s.Id != id)
+            .AnyAsync(OnCallSchedule.TenantScheduleNamed(tenantId, name), ct);
+
+        if (nameTaken)
+        {
+            throw new InvalidOperationException(OnCallSchedule.NameTaken(name));
+        }
 
         schedule.Name = name;
         schedule.Description = description;
@@ -449,6 +466,16 @@ public class OnCallService(IDbContextFactory<SupportDbContext> dbFactory)
         if (!await db.OnCallSchedules.AnyAsync(s => s.Id == scheduleId && s.TenantId == tenantId, ct))
         {
             throw new InvalidOperationException("That schedule does not belong to this tenant.");
+        }
+
+        // Cover from outside our own staff names who, from the register. Without a name the
+        // §18 gate below has nobody to ask about, and a shift marked "subconsultant" naming
+        // nobody went straight past it.
+        if (affiliation != OnCallAffiliation.Employee && subconsultantId is null)
+        {
+            throw new InvalidOperationException(
+                "Somebody covering who is not our own staff must be picked from the subconsultant "
+                + "register, so §18 can be checked before they take the shift.");
         }
 
         if (subconsultantId is Guid id)

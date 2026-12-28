@@ -420,6 +420,45 @@ public class OnCallCoverageTests : IDisposable
         await roster.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    /// <summary>
+    /// ⚠️ The gate above only ran when a register entry was named. A shift marked as covered
+    /// by a subconsultant or a partner, naming nobody, went straight past it, so §18 was never
+    /// asked about the one person it exists for.
+    /// </summary>
+    [Theory]
+    [InlineData(OnCallAffiliation.Subconsultant)]
+    [InlineData(OnCallAffiliation.Partner)]
+    public async Task Cover_from_outside_must_name_who_in_the_register(OnCallAffiliation affiliation)
+    {
+        Guid scheduleId = await AddSchedule();
+
+        Func<Task> roster = () => onCall.AddShiftAsync(tenantId,
+            scheduleId, "Somebody", null, Tue(8), Tue(20), notes: null,
+            affiliation: affiliation);
+
+        await roster.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*register*");
+
+        db.OnCallShifts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_schedule_cannot_be_renamed_onto_another_of_the_tenants_schedules()
+    {
+        Guid primary = await onCall.CreateScheduleAsync(tenantId, "Primary", null);
+        Guid weekend = await onCall.CreateScheduleAsync(tenantId, "Weekend", null);
+
+        Func<Task> rename = () => onCall.UpdateScheduleAsync(tenantId, weekend, "PRIMARY", null, isEnabled: true);
+
+        await rename.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*already has an on-call schedule called \"PRIMARY\"*");
+        db.OnCallSchedules.AsNoTracking().Single(s => s.Id == weekend).Name.Should().Be("Weekend");
+
+        // Its own name, in another case, is not "another schedule's".
+        await onCall.UpdateScheduleAsync(tenantId, primary, "PRIMARY", null, isEnabled: true);
+        db.OnCallSchedules.AsNoTracking().Single(s => s.Id == primary).Name.Should().Be("PRIMARY");
+    }
+
     /// <summary>Our own staff need no §18 clearance, and the gate must not ask for one.</summary>
     [Fact]
     public async Task Our_own_staff_are_rostered_without_a_register_entry()
