@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 namespace EntKube.Web.Data;
 
 public class OnCallSchedule
@@ -19,4 +21,20 @@ public class OnCallSchedule
 
     public Tenant Tenant { get; set; } = null!;
     public List<OnCallShift> Shifts { get; set; } = [];
+
+    /// <summary>
+    /// The tenant's schedule called <paramref name="name"/>, whatever its case. Asked before the
+    /// unique index on (TenantId, Name) is, which refused with the database's own words on SQL
+    /// Server and, being case-sensitive on Postgres, let "primary" in beside "Primary".
+    /// </summary>
+    public static Expression<Func<OnCallSchedule, bool>> TenantScheduleNamed(Guid tenantId, string name)
+    {
+        string lowered = name.ToLowerInvariant();
+
+        return s => s.TenantId == tenantId && s.Name.ToLower() == lowered;
+    }
+
+    /// <summary>What to tell someone who picked a name <see cref="TenantScheduleNamed"/> finds.</summary>
+    public static string NameTaken(string name) =>
+        $"The tenant already has an on-call schedule called \"{name}\".";
 }

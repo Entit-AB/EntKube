@@ -137,6 +137,16 @@ else
             @if (isExpanded)
             {
                 <div class="card-body">
+                    @* ── In service or not ── *@
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <span class="text-muted small me-auto">
+                            @(schedule.IsEnabled
+                                ? "In service: whoever is on a shift here is the one paged."
+                                : "Switched off: nobody on this schedule is paged until it is switched on.")
+                        </span>
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => SwitchScheduleAsync(schedule)">@(schedule.IsEnabled ? "Switch off" : "Switch on")</button>
+                    </div>
+
                     @* ── Shifts list ── *@
                     @if (schedule.Shifts.Count == 0)
                     {
@@ -286,6 +296,49 @@ else
                                         <ValidationMessage For="() => shiftForm.EndsAt" class="text-danger small" />
                                     </div>
                                 </div>
+                                <div class="row g-2 mb-2">
+                                    <div class="col-md-4">
+                                        <label class="form-label small" for="shiftPhone">Phone</label>
+                                        <InputText id="shiftPhone" class="form-control form-control-sm" @bind-Value="shiftForm.Phone" placeholder="+46 70 123 45 67" />
+                                        <ValidationMessage For="() => shiftForm.Phone" class="text-danger small" />
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small" for="shiftTeams" title="§14.3 requires Teams contact for P1 and P2">Teams handle</label>
+                                        <InputText id="shiftTeams" class="form-control form-control-sm" @bind-Value="shiftForm.TeamsHandle" placeholder="alice@example.com" />
+                                        <ValidationMessage For="() => shiftForm.TeamsHandle" class="text-danger small" />
+                                    </div>
+                                </div>
+                                <div class="row g-2 mb-2">
+                                    <div class="col-md-4">
+                                        <label class="form-label small" for="shiftAffiliation">Covered by</label>
+                                        <InputSelect id="shiftAffiliation" class="form-select form-select-sm" @bind-Value="shiftForm.Affiliation">
+                                            <option value="@OnCallAffiliation.Employee">Our own staff</option>
+                                            <option value="@OnCallAffiliation.Subconsultant">A subconsultant</option>
+                                            <option value="@OnCallAffiliation.Partner">A partner company</option>
+                                        </InputSelect>
+                                    </div>
+                                    @if (shiftForm.Affiliation != OnCallAffiliation.Employee)
+                                    {
+                                        <div class="col-md-8">
+                                            <label class="form-label small" for="shiftSubconsultant">Who, from the register (§18)</label>
+                                            <InputSelect id="shiftSubconsultant" TValue="Guid?" class="form-select form-select-sm" @bind-Value="shiftForm.SubconsultantId">
+                                                <option value="">— nobody picked —</option>
+                                                @foreach (Subconsultant person in EligibleSubconsultants)
+                                                {
+                                                    <option value="@person.Id">@person.Name</option>
+                                                }
+                                            </InputSelect>
+                                            @if (BlockedSubconsultants > 0)
+                                            {
+                                                <div class="form-text">
+                                                    @BlockedSubconsultants more in the register @(BlockedSubconsultants == 1 ? "is" : "are") not yet
+                                                    cleared under §18 for the customer's environments, and not offered.
+                                                </div>
+                                            }
+                                            <ValidationMessage For="() => shiftForm.SubconsultantId" class="text-danger small" />
+                                        </div>
+                                    }
+                                </div>
                                 <div class="d-flex gap-2">
                                     <button type="submit" class="btn btn-sm btn-primary" disabled="@savingShift">
                                         @if (savingShift) { <span class="spinner-border spinner-border-sm me-1"></span> }
@@ -400,6 +453,17 @@ else
         [StringLength(1000, ErrorMessage = "Notes must be 1000 characters or fewer.")]
         public string? Notes { get; set; }
 
+        // How the jour is actually reached at three in the morning: an address is not.
+        [StringLength(64, ErrorMessage = "Phone must be 64 characters or fewer.")]
+        public string? Phone { get; set; }
+
+        [StringLength(256, ErrorMessage = "Teams handle must be 256 characters or fewer.")]
+        public string? TeamsHandle { get; set; }
+
+        public OnCallAffiliation Affiliation { get; set; } = OnCallAffiliation.Employee;
+
+        public Guid? SubconsultantId { get; set; }
+
         [Required]
         public DateTime StartsAt { get; set; } = DateTime.Now.Date.AddHours(DateTime.Now.Hour + 1);
 
@@ -409,7 +473,16 @@ else
         public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
         {
             if (EndsAt <= StartsAt)
+            {
                 yield return new ValidationResult("End time must be after start time.", new[] { nameof(EndsAt) });
+            }
+
+            // Cover from outside our own staff names who, so §18 can be asked about them.
+            if (Affiliation != OnCallAffiliation.Employee && SubconsultantId is null)
+            {
+                yield return new ValidationResult(
+                    "Pick who is covering from the subconsultant register.", new[] { nameof(SubconsultantId) });
+            }
         }
     }
 
@@ -496,6 +569,33 @@ else
         }
     }
 
+    private async Task SwitchScheduleAsync(OnCallSchedule schedule)
+    {
+        // A switched-off schedule is skipped by "who is on call", so nobody on it is paged:
+        // the same level as deleting it.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Incidents, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        bool switchingOn = !schedule.IsEnabled;
+
+        try
+        {
+            await OnCallService.UpdateScheduleAsync(
+                TenantId, schedule.Id, schedule.Name, schedule.Description, switchingOn);
+            await Load();
+            expandedScheduleId = schedule.Id;
+            Toasts.Success(switchingOn
+                ? $"Switched \"{schedule.Name}\" on."
+                : $"Switched \"{schedule.Name}\" off: nobody on it is paged until it is switched on again.");
+        }
+        catch (Exception ex)
+        {
+            Toasts.Error($"Could not switch \"{schedule.Name}\": {ex.Message}");
+        }
+    }
+
     private void StartAddShift(Guid scheduleId)
     {
         addShiftScheduleId = scheduleId;
@@ -528,7 +628,13 @@ else
                 string.IsNullOrWhiteSpace(shiftForm.Email) ? null : shiftForm.Email.Trim(),
                 shiftForm.StartsAt.ToUniversalTime(),
                 shiftForm.EndsAt.ToUniversalTime(),
-                string.IsNullOrWhiteSpace(shiftForm.Notes) ? null : shiftForm.Notes.Trim());
+                string.IsNullOrWhiteSpace(shiftForm.Notes) ? null : shiftForm.Notes.Trim(),
+                assigneePhone: string.IsNullOrWhiteSpace(shiftForm.Phone) ? null : shiftForm.Phone.Trim(),
+                assigneeTeamsHandle: string.IsNullOrWhiteSpace(shiftForm.TeamsHandle) ? null : shiftForm.TeamsHandle.Trim(),
+                affiliation: shiftForm.Affiliation,
+                // Our own staff are not in the §18 register; a pick left over from switching
+                // back to "our own staff" is not theirs.
+                subconsultantId: shiftForm.Affiliation == OnCallAffiliation.Employee ? null : shiftForm.SubconsultantId);
 
             addShiftScheduleId = null;
             await Load();
