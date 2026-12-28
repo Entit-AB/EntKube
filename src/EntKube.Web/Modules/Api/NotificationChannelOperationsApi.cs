@@ -139,13 +139,12 @@ public sealed class NotificationChannelOperationsApi(
         // Routing rules and the Incidents page tell channels apart by name, so the tenant's own
         // channels keep one each. A customer's portal channel and a stranger's are not counted.
 
-        string lowered = name.ToLowerInvariant();
         bool nameTaken = await db.NotificationChannels.AnyAsync(
-            c => c.TenantId == tenantId && c.CustomerId == null && c.Name.ToLower() == lowered, ct);
+            NotificationChannel.TenantChannelNamed(tenantId, name), ct);
 
         if (nameTaken)
         {
-            return Refused($"The tenant already has a notification channel called \"{name}\".");
+            return Refused(NotificationChannel.NameTaken(name));
         }
 
         NotificationChannel made = new NotificationChannel

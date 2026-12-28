@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 namespace EntKube.Web.Data;
 
 public enum NotificationChannelType { Slack, Teams, Email, Webhook }
@@ -30,6 +32,28 @@ public class NotificationChannel
 
     public Tenant Tenant { get; set; } = null!;
     public List<NotificationDelivery> Deliveries { get; set; } = [];
+
+    /// <summary>
+    /// The tenant's own channel called <paramref name="name"/>, whatever its case. Routing
+    /// rules and the Incidents page tell channels apart by name, so the tenant keeps one of
+    /// each. A customer's portal channel is not counted: it is the customer's, managed in the
+    /// portal, and never offered to a rule.
+    ///
+    /// <para>Asked in the application, not left to the unique index on (TenantId, CustomerId,
+    /// Name): that index treats the empty CustomerId of two tenant channels as equal on SQL
+    /// Server and as different on Postgres and SQLite, so it refused there and let the
+    /// duplicate through here.</para>
+    /// </summary>
+    public static Expression<Func<NotificationChannel, bool>> TenantChannelNamed(Guid tenantId, string name)
+    {
+        string lowered = name.ToLowerInvariant();
+
+        return c => c.TenantId == tenantId && c.CustomerId == null && c.Name.ToLower() == lowered;
+    }
+
+    /// <summary>What to tell someone who picked a name <see cref="TenantChannelNamed"/> finds.</summary>
+    public static string NameTaken(string name) =>
+        $"The tenant already has a notification channel called \"{name}\".";
 
     /// <summary>
     /// What to ask before this channel is deleted. Deleting it deletes the routing rules that
