@@ -101,6 +101,8 @@ internal static class TelemetryServices
             EntKube.Web.Modules.Api.IncidentOperationsApi>();
         services.AddScoped<EntKube.Contracts.Telemetry.IAlertRuleOperations,
             EntKube.Web.Modules.Api.AlertRuleOperationsApi>();
+        services.AddScoped<EntKube.Contracts.Telemetry.INotificationChannelOperations,
+            EntKube.Web.Modules.Api.NotificationChannelOperationsApi>();
 
         return services;
     }

@@ -948,6 +948,28 @@ public sealed record CatalogFieldResponse
     public string? HelpText { get; init; }
 }
 
+/// <summary>The <c>ChannelDeliveryResponse</c> schema, as the document defines it.</summary>
+public sealed record ChannelDeliveryResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("incidentId")]
+    public Guid IncidentId { get; init; }
+
+    [JsonPropertyName("isFiring")]
+    public bool IsFiring { get; init; }
+
+    [JsonPropertyName("success")]
+    public bool Success { get; init; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; init; }
+
+    [JsonPropertyName("sentAt")]
+    public DateTime SentAt { get; init; }
+}
+
 /// <summary>The <c>ChartInput</c> schema, as the document defines it.</summary>
 public sealed record ChartInput
 {
@@ -3606,6 +3628,117 @@ public sealed record MongoResizeInput
     public string? MemoryLimit { get; init; }
 }
 
+/// <summary>The <c>NotificationChannelDeletedResponse</c> schema, as the document defines it.</summary>
+public sealed record NotificationChannelDeletedResponse
+{
+    [JsonPropertyName("routingRulesDeleted")]
+    public IReadOnlyList<string?>? RoutingRulesDeleted { get; init; }
+}
+
+/// <summary>The <c>NotificationChannelEnabledInput</c> schema, as the document defines it.</summary>
+public sealed record NotificationChannelEnabledInput
+{
+    [JsonPropertyName("enabled")]
+    public bool? Enabled { get; init; }
+}
+
+/// <summary>The <c>NotificationChannelInput</c> schema, as the document defines it.</summary>
+public sealed record NotificationChannelInput
+{
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("webhookUrl")]
+    public string? WebhookUrl { get; init; }
+
+    [JsonPropertyName("email")]
+    public string? Email { get; init; }
+
+    [JsonPropertyName("teamId")]
+    public string? TeamId { get; init; }
+
+    [JsonPropertyName("teamsChannelId")]
+    public string? TeamsChannelId { get; init; }
+
+    [JsonPropertyName("bearerToken")]
+    public string? BearerToken { get; init; }
+
+    [JsonPropertyName("signingSecret")]
+    public string? SigningSecret { get; init; }
+
+    [JsonPropertyName("severityFilter")]
+    public string? SeverityFilter { get; init; }
+
+    [JsonPropertyName("firingFilter")]
+    public string? FiringFilter { get; init; }
+
+    [JsonPropertyName("acknowledgeFilter")]
+    public string? AcknowledgeFilter { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool? IsEnabled { get; init; }
+}
+
+/// <summary>The <c>NotificationChannelListResponse</c> schema, as the document defines it.</summary>
+public sealed record NotificationChannelListResponse
+{
+    [JsonPropertyName("channels")]
+    public IReadOnlyList<NotificationChannelResponse?>? Channels { get; init; }
+}
+
+/// <summary>The <c>NotificationChannelResponse</c> schema, as the document defines it.</summary>
+public sealed record NotificationChannelResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("transport")]
+    public string? Transport { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool IsEnabled { get; init; }
+
+    [JsonPropertyName("severityFilter")]
+    public string? SeverityFilter { get; init; }
+
+    [JsonPropertyName("firingFilter")]
+    public string? FiringFilter { get; init; }
+
+    [JsonPropertyName("acknowledgeFilter")]
+    public string? AcknowledgeFilter { get; init; }
+
+    [JsonPropertyName("hasBearerToken")]
+    public bool HasBearerToken { get; init; }
+
+    [JsonPropertyName("hasSigningSecret")]
+    public bool HasSigningSecret { get; init; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; init; }
+
+    [JsonPropertyName("recentDeliveries")]
+    public IReadOnlyList<ChannelDeliveryResponse?>? RecentDeliveries { get; init; }
+}
+
+/// <summary>The <c>NotificationChannelTestResponse</c> schema, as the document defines it.</summary>
+public sealed record NotificationChannelTestResponse
+{
+    [JsonPropertyName("delivered")]
+    public bool Delivered { get; init; }
+
+    [JsonPropertyName("problem")]
+    public string? Problem { get; init; }
+}
+
 /// <summary>The <c>OkResponse</c> schema, as the document defines it.</summary>
 public sealed record OkResponse
 {
@@ -6113,6 +6246,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<MongoDatabaseResponse>.From(result);
     }
 
+    /// <summary><c>POST /api/v1/notification-channels</c></summary>
+    public async Task<ApiResponse<NotificationChannelResponse>> CreateNotificationChannelAsync(
+        NotificationChannelInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-channels";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<NotificationChannelResponse>.From(result);
+    }
+
     /// <summary><c>POST /api/v1/postgres-clusters</c></summary>
     public async Task<ApiResponse<PostgresClusterResponse>> CreatePostgresClusterAsync(
         PostgresClusterInput body, CancellationToken ct = default)
@@ -6291,6 +6434,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/notification-channels/{channelId}</c></summary>
+    public async Task<ApiResponse<NotificationChannelDeletedResponse>> DeleteNotificationChannelAsync(
+        Guid channelId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-channels/{Uri.EscapeDataString(channelId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<NotificationChannelDeletedResponse>.From(result);
     }
 
     /// <summary><c>DELETE /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
@@ -6548,6 +6701,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<MongoClusterDetailResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/notification-channels/{channelId}</c></summary>
+    public async Task<ApiResponse<NotificationChannelResponse>> GetNotificationChannelAsync(
+        Guid channelId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-channels/{Uri.EscapeDataString(channelId.ToString())}";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<NotificationChannelResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}</c></summary>
@@ -7006,6 +7169,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<MongoClusterListResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/notification-channels</c></summary>
+    public async Task<ApiResponse<NotificationChannelListResponse>> ListNotificationChannelsAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-channels";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<NotificationChannelListResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/postgres-clusters/{postgresClusterId}/backups</c></summary>
@@ -7806,6 +7979,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<MongoClusterResponse>.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/notification-channels/{channelId}/enabled</c></summary>
+    public async Task<ApiResponse> SetNotificationChannelEnabledAsync(
+        Guid channelId, NotificationChannelEnabledInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-channels/{Uri.EscapeDataString(channelId.ToString())}/enabled";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>PUT /api/v1/postgres-clusters/{postgresClusterId}/backup-settings</c></summary>
     public async Task<ApiResponse<PostgresClusterResponse>> SetPostgresBackupSettingsAsync(
         Guid postgresClusterId, PostgresBackupSettingsInput body, CancellationToken ct = default)
@@ -7985,6 +8168,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/notification-channels/{channelId}/test</c></summary>
+    public async Task<ApiResponse<NotificationChannelTestResponse>> TestNotificationChannelAsync(
+        Guid channelId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-channels/{Uri.EscapeDataString(channelId.ToString())}/test";
+
+        ApiResult result = await transport.PostAsync(path, ct);
+        return ApiResponse<NotificationChannelTestResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall</c></summary>

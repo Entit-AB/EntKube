@@ -326,17 +326,26 @@ public static class ApiScopes
 
     /// <summary>
     /// What keeps alerts quiet and where they go: the tenant's maintenance windows, a cluster's
-    /// Alertmanager — the alerts it holds now and its silences — the alert routing rules, and the
-    /// telemetry alert rules. A routing rule's channel is named, never described.
+    /// Alertmanager — the alerts it holds now and its silences — the alert routing rules, the
+    /// telemetry alert rules, and the tenant's notification channels. A channel is told by what it
+    /// is and how it sends, never by its address, token or signing secret.
     /// </summary>
     public const string AlertsRead = "alerts:read";
 
     /// <summary>
     /// Deciding who is told about what, and what nobody is, as the Alerting tab's Edit: schedule and
-    /// end maintenance windows, add silences to a cluster's Alertmanager, and add, change and delete
-    /// alert routing rules and telemetry alert rules.
+    /// end maintenance windows, add silences to a cluster's Alertmanager, add, change and delete
+    /// alert routing rules and telemetry alert rules, and switch a notification channel on or off
+    /// or send a test message through it.
     /// </summary>
     public const string AlertsWrite = "alerts:write";
+
+    /// <summary>
+    /// Add and delete notification channels — what the Notification Channels page keeps at
+    /// Alerting: Manage, because adding one sends the tenant's alerts somewhere new and stores that
+    /// place's webhook address or token, and deleting one deletes the routing rules that send to it.
+    /// </summary>
+    public const string AlertsManage = "alerts:manage";
 
     /// <summary>The operational reports, cost among them.</summary>
     public const string OpsRead = "ops:read";
@@ -441,6 +450,7 @@ public static class ApiScopes
         IncidentsWrite => [(EntKube.Web.Data.TenantFeature.Incidents, EntKube.Web.Data.AccessLevel.Edit)],
         AlertsRead => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.View)],
         AlertsWrite => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.Edit)],
+        AlertsManage => [(EntKube.Web.Data.TenantFeature.Alerting, EntKube.Web.Data.AccessLevel.Manage)],
         OpsRead or LogsRead => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.View)],
         OpsWrite => [(EntKube.Web.Data.TenantFeature.Monitoring, EntKube.Web.Data.AccessLevel.Edit)],
         ConfigRead => [(EntKube.Web.Data.TenantFeature.Cost, EntKube.Web.Data.AccessLevel.View)],
@@ -458,7 +468,7 @@ public static class ApiScopes
     // Declared before All: static field initializers run in declaration order, so
     // assigning All from a field declared below it would leave All null at runtime.
     private static readonly string[] AllScopes =
-        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, IncidentsRead, IncidentsWrite, AlertsRead, AlertsWrite, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
+        [FleetRead, ComponentsWrite, ComponentsManage, BlueprintsRead, BlueprintsWrite, BlueprintsManage, BlueprintsBootstrap, BlueprintsRuns, BlueprintsRollout, AppsRead, AppsWrite, SecretsRead, SecretsWrite, SecretsManage, KyvernoRead, KyvernoWrite, KyvernoManage, AutoscalingRead, AutoscalingWrite, DatabasesRead, DatabasesWrite, DatabasesManage, CachesRead, CachesWrite, CachesManage, MessagingRead, MessagingWrite, MessagingManage, StorageRead, StorageWrite, StorageManage, VmsWrite, IncidentsRead, IncidentsWrite, AlertsRead, AlertsWrite, AlertsManage, OpsRead, LogsRead, OpsWrite, ConfigRead, ConfigWrite, TicketsRead, TicketsWrite, ScimProvision];
 
     public static readonly IReadOnlyList<string> All = AllScopes;
 
@@ -837,6 +847,9 @@ public static class ApiScopes
             new("alert routing rules, and which one would catch a given alert",
                 ["GET /alert-routing-rules", "GET /alert-routing-rules/{}", "GET /alert-routing-rules/match"]),
             new("telemetry alert rules", ["GET /telemetry-alert-rules", "GET /telemetry-alert-rules/{}"]),
+            // What each channel is and how it sends, never its address, token or signing secret.
+            new("notification channels and their latest deliveries",
+                ["GET /notification-channels", "GET /notification-channels/{}"]),
         ]),
 
         // ⚠️ Both decide what nobody will be told about, and deleting a past window counts its
@@ -852,6 +865,16 @@ public static class ApiScopes
             new("telemetry alert rules, which raise incidents from EntKube's own logs, traces and browser data",
                 ["POST /telemetry-alert-rules", "PUT /telemetry-alert-rules/{}", "PUT /telemetry-alert-rules/{}/enabled",
                     "DELETE /telemetry-alert-rules/{}"]),
+            // Off, the routing rules that send to it are passed over and what they catch goes to every channel.
+            new("notification channels, switched on or off", ["PUT /notification-channels/{}/enabled"]),
+            new("a test message through a notification channel, which reaches whoever reads it",
+                ["POST /notification-channels/{}/test"]),
+        ]),
+
+        [AlertsManage] = new("Add and delete", [
+            new("notification channels, storing where each sends — its webhook address, token or signing secret",
+                ["POST /notification-channels"]),
+            new("notification channels, and the routing rules that send to each", ["DELETE /notification-channels/{}"]),
         ]),
 
         [LogsRead] = new("Read", [

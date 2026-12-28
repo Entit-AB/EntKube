@@ -490,8 +490,34 @@ with a cluster linked, and its incident is filed on that cluster. Rules a synthe
 objective owns are listed with `managedBy` and refused (409) here: they are changed on that check's
 or objective's page. Switching a rule off, or deleting it, resolves the incidents it has open.
 
-Expiring a silence, escalation policies, on-call rotas, notification channels and notification
-providers are not in the API yet.
+Notification channels take the Alerting scopes at the Notification Channels page's levels:
+`alerts:read` lists and shows them with their latest deliveries, `alerts:write` switches one on or
+off and sends a test through it (`TestNotificationChannel`), and `alerts:manage` adds and deletes
+them.
+
+```bash
+entkube api ListNotificationChannels --json
+entkube api CreateNotificationChannel \
+    --body '{"name":"payments pager","type":"Webhook","webhookUrl":"https://pager.example.com/hook","bearerToken":"...","severityFilter":"CriticalOnly"}'
+entkube api TestNotificationChannel --channel-id 5be...
+entkube api DeleteNotificationChannel --channel-id 5be...
+```
+
+A channel is answered by what it is and how it sends (`transport`: SlackWebhook, TeamsWebhook,
+TeamsGraph, Email or Webhook), never by where: its webhook address, bearer token, signing secret and
+e-mail recipient are given when it is added and never read back — `hasBearerToken` and
+`hasSigningSecret` say only whether a webhook has them, and a delivery's error has the configuration
+taken out of it. A Teams channel is an incoming webhook (`webhookUrl`) or is posted through the
+tenant's Microsoft Graph registration (`teamId` and `teamsChannelId`, refused with 409 when none is
+switched on). The tenant's channels keep a name each (409). A test is a real message to whoever
+reads the channel; `delivered` false is an answer, and `problem` says why — what the receiver
+answered, why the destination was refused, or that no mail server is set up. Deleting a channel
+deletes the routing rules that send to it, and the answer names them; what they caught goes to the
+next rule that matches, or to every switched-on channel. Channels a customer keeps in the portal are
+theirs and are not found here.
+
+Expiring a silence, escalation policies, on-call rotas and notification providers are not in the
+API yet.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process
 list; read it from a file with `--body @secret.json` instead.

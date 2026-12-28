@@ -3540,6 +3540,46 @@ public sealed record RoutingRuleListResponse(IReadOnlyList<RoutingRuleResponse> 
 public sealed record RoutingMatchResponse(RoutingRuleResponse? Rule);
 
 /// <summary>
+/// One of the tenant's own notification channels: what it is and how it sends — never where. Its
+/// webhook address, token, signing secret and e-mail recipient are given when it is added and never
+/// answered; <c>hasBearerToken</c> and <c>hasSigningSecret</c> say only whether a webhook has them.
+/// </summary>
+public sealed record NotificationChannelResponse(
+    Guid Id,
+    string Name,
+    string Type,
+    string Transport,
+    bool IsEnabled,
+    string SeverityFilter,
+    string FiringFilter,
+    string AcknowledgeFilter,
+    bool HasBearerToken,
+    bool HasSigningSecret,
+    DateTime CreatedAt,
+    IReadOnlyList<ChannelDeliveryResponse> RecentDeliveries)
+{
+    public static NotificationChannelResponse From(EntKube.Contracts.Telemetry.NotificationChannelView c) =>
+        new(c.Id, c.Name, c.Type, c.Transport, c.IsEnabled, c.SeverityFilter, c.FiringFilter, c.AcknowledgeFilter,
+            c.HasBearerToken, c.HasSigningSecret, c.CreatedAt, [.. c.RecentDeliveries.Select(ChannelDeliveryResponse.From)]);
+}
+
+/// <summary>One time an incident was sent to the channel; <c>error</c> has the channel's configuration taken out of it.</summary>
+public sealed record ChannelDeliveryResponse(Guid Id, Guid IncidentId, bool IsFiring, bool Success, string? Error, DateTime SentAt)
+{
+    public static ChannelDeliveryResponse From(EntKube.Contracts.Telemetry.ChannelDeliveryView d) =>
+        new(d.Id, d.IncidentId, d.IsFiring, d.Success, d.Error, d.SentAt);
+}
+
+/// <summary>The tenant's own notification channels, by name.</summary>
+public sealed record NotificationChannelListResponse(IReadOnlyList<NotificationChannelResponse> Channels);
+
+/// <summary>The routing rules that were deleted with the channel, by name.</summary>
+public sealed record NotificationChannelDeletedResponse(IReadOnlyList<string> RoutingRulesDeleted);
+
+/// <summary>Whether the channel took the test message, and when it did not, why.</summary>
+public sealed record NotificationChannelTestResponse(bool Delivered, string? Problem);
+
+/// <summary>
 /// A telemetry alert rule. <c>managedBy</c> is SyntheticCheck or SloBudget for a rule a check or an
 /// objective owns, changed on its page; null for the tenant's own. <c>threshold</c> is in the kind's
 /// unit.
