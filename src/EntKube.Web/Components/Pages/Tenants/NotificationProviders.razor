@@ -6,6 +6,7 @@
 @inject NotificationProviderConfigService ProviderConfigService
 @inject AuthenticationStateProvider AuthState
 @inject ToastService Toasts
+@inject IConfiguration Configuration
 
 <ConfirmDialog Visible="@(pendingConfirm is not null)"
                Message="@(pendingConfirm?.Message ?? "")"
@@ -82,6 +83,10 @@ else
                     <div class="mb-3 form-check form-switch">
                         <input class="form-check-input" type="checkbox" role="switch" id="smtpEnabled" @bind="smtpEnabled" />
                         <label class="form-check-label" for="smtpEnabled">Enabled</label>
+                        @if (!smtpEnabled && NotificationProviderConfig.SmtpSwitchedOffNote(InstallationHasMailServer) is string offNote)
+                        {
+                            <div class="form-text">@offNote</div>
+                        }
                     </div>
 
                     @if (!string.IsNullOrEmpty(smtpError))
@@ -106,7 +111,7 @@ else
                         </div>
                         @if (smtpConfig is not null)
                         {
-                            <button class="btn btn-outline-danger ms-auto" @onclick='() => pendingConfirm = new PendingConfirm("Remove the SMTP / Email provider configuration? Email notification channels will stop delivering until it is reconfigured.", "Remove", DeleteSmtp)' disabled="@smtpBusy">Remove</button>
+                            <button class="btn btn-outline-danger ms-auto" @onclick='() => pendingConfirm = new PendingConfirm(NotificationProviderConfig.SmtpRemovalQuestion(InstallationHasMailServer), "Remove", DeleteSmtp)' disabled="@smtpBusy">Remove</button>
                         }
                     </div>
                 </div>
@@ -254,6 +259,11 @@ else
     private string smtpPassword = "";
     private bool smtpEnableSsl = true;
     private bool smtpEnabled = true;
+
+    // Whether the installation has a mail server of its own that the tenant's alert mail falls
+    // back to when the tenant's provider is absent or switched off. The page has to know,
+    // because the two cases mean opposite things for someone about to remove or disable theirs.
+    private bool InstallationHasMailServer => !string.IsNullOrWhiteSpace(Configuration["Smtp:Host"]);
     private string smtpTestRecipient = "";
     private bool smtpBusy;
     private string? smtpError;
@@ -426,7 +436,8 @@ else
 
     private async Task DeleteSmtp()
     {
-        // Removing the mail server silences every e-mail channel of the tenant: the top level.
+        // Removing the mail server silences every e-mail channel of the tenant, or sends their
+        // mail through the installation's relay instead: either way, the top level.
         if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Manage, Toasts))
         {
             return;

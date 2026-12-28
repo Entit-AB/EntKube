@@ -29,4 +29,43 @@ public class NotificationProviderConfig
     public string? UpdatedByUserId { get; set; }
 
     public Tenant Tenant { get; set; } = null!;
+
+    /// <summary>
+    /// What happens to the tenant's e-mail alerts without its own mail server, said before
+    /// anyone removes it.
+    ///
+    /// <para>There are two answers, and which is true is the installation's to decide, not the
+    /// tenant's. An installation with a mail server of its own (the <c>Smtp:</c> settings) sends
+    /// the tenant's alert mail through that instead. Its name is deliberately left out: it
+    /// belongs to the operator. An installation without one has nowhere to send, and the
+    /// tenant's e-mail channels go quiet.</para>
+    /// </summary>
+    /// <param name="installationHasMailServer">Whether the installation's own mail server is set up.</param>
+    public static string SmtpRemovalQuestion(bool installationHasMailServer)
+    {
+        if (installationHasMailServer)
+        {
+            return "Remove the SMTP / Email provider configuration? Email notification channels will "
+                + "then send through the installation's own mail server, from its address, not this tenant's.";
+        }
+
+        return "Remove the SMTP / Email provider configuration? Email notification channels will stop "
+            + "delivering until it is reconfigured.";
+    }
+
+    /// <summary>
+    /// What a switched-off mail server means for the tenant's e-mail alerts, or null when it
+    /// means what it says. Same two answers as <see cref="SmtpRemovalQuestion"/>: off is
+    /// treated exactly like absent when mail is sent.
+    /// </summary>
+    /// <param name="installationHasMailServer">Whether the installation's own mail server is set up.</param>
+    public static string? SmtpSwitchedOffNote(bool installationHasMailServer)
+    {
+        if (installationHasMailServer)
+        {
+            return "While this is off, e-mail goes out through the installation's own mail server, not this one.";
+        }
+
+        return null;
+    }
 }
