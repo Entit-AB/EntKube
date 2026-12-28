@@ -80,6 +80,11 @@ public class OperationsSectionGuardTests : BunitContext, IDisposable
         config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Telemetry:IngestSigningKey"] = Convert.ToBase64String(new byte[32]),
+            // These tests are about which secret goes where, not about where the platform may
+            // connect: mail.entit.test is a name that never resolves, and the mail-server rule
+            // would refuse it before the page got to the question. With private targets allowed
+            // the rule asks no DNS, and every test here still meets the page's own checks first.
+            ["Notifications:AllowPrivateWebhookTargets"] = "true",
         }).Build();
 
         factory = new TestDbContextFactory(connection);
@@ -91,7 +96,7 @@ public class OperationsSectionGuardTests : BunitContext, IDisposable
         Services.AddSingleton<IDbContextFactory<TelemetryDbContext>>(factory);
         Services.AddSingleton(toasts);
         Services.AddSingleton<AuthenticationStateProvider>(new SignedInAs());
-        Services.AddSingleton(new NotificationProviderConfigService(factory));
+        Services.AddSingleton(new NotificationProviderConfigService(factory, config));
         Services.AddSingleton(new NotificationService(Mock.Of<IHttpClientFactory>(), factory, config, NullLogger<NotificationService>.Instance));
         Services.AddSingleton(new IngestTokenService(config));
         Services.AddSingleton(ingest.Object);
@@ -134,7 +139,7 @@ public class OperationsSectionGuardTests : BunitContext, IDisposable
 
     private void StoreProviders()
     {
-        NotificationProviderConfigService providers = new(factory);
+        NotificationProviderConfigService providers = new(factory, config);
 
         providers.SaveAsync(tenantId, NotificationProviderType.Smtp, JsonSerializer.Serialize(new
         {

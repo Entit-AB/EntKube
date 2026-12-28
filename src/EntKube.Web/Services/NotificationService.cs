@@ -742,6 +742,18 @@ public class NotificationService(
                 "No SMTP server is set up to send e-mail: add one under the tenant's notification providers.");
         }
 
+        // The tenant's own mail server is a destination the tenant named, so it is held to the
+        // rule a webhook address is. A setting saved before the rule existed is still in the
+        // database, which is why delivery checks too and not only the page that saves it. The
+        // installation's relay is excepted inside the rule.
+        string? refusal = await SmtpDestination.RefusalAsync(smtpHost, configuration);
+
+        if (refusal is not null)
+        {
+            logger.LogWarning("Refused to deliver an e-mail notification for channel {Channel}: {Reason}", channel.Name, refusal);
+            return ChannelDelivery.Failed(refusal);
+        }
+
         string state = isFiring ? "FIRING" : "RESOLVED";
         string subject = $"[EntKube] [{state}] {message.Title} ({message.Severity})";
         string bodyText = $"Alert: {message.Title}\n" +

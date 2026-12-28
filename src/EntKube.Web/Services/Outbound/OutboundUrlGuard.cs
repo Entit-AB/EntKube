@@ -177,6 +177,36 @@ public static class OutboundUrlGuard
     }
 
     /// <summary>
+    /// Validates a bare host name or address, for a destination that is not a URL: a mail server
+    /// the platform connects to on a tenant's say-so is the same exposure as a webhook address,
+    /// and gets the same answer.
+    /// </summary>
+    public static async Task<OutboundUrlVerdict> ValidateHostAsync(
+        string? host, bool allowPrivateTargets, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return OutboundUrlVerdict.Refuse("No mail server was given.");
+        }
+
+        // Only a host: a name or an address, nothing a parser could read a second host out of.
+        // "user@10.0.0.5" or "mail.example.com/../internal" are not something to hand a socket.
+        string trimmed = host.Trim();
+        UriHostNameType kind = Uri.CheckHostName(trimmed);
+
+        if (kind == UriHostNameType.Unknown)
+        {
+            return OutboundUrlVerdict.Refuse($"'{trimmed}' is not a host name or address.");
+        }
+
+        // From here it is the same question as for a URL to that host, so it is asked the same
+        // way: the address rules, the DNS resolution and the switch live in one place.
+        string authority = kind == UriHostNameType.IPv6 ? $"[{trimmed.Trim('[', ']')}]" : trimmed;
+
+        return await ValidateAsync($"http://{authority}/", allowPrivateTargets, ct);
+    }
+
+    /// <summary>
     /// True only for addresses that are routable on the public internet. Everything
     /// else — loopback, link-local, private, multicast, reserved — is refused.
     /// </summary>

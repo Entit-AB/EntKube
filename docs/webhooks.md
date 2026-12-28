@@ -33,6 +33,23 @@ Notifications__AllowPrivateWebhookTargets=true
 That is deliberately **not** a per-tenant setting. The reason the check exists is
 that the tenant is not the party who gets to decide it.
 
+### A tenant's mail server
+
+A tenant's own SMTP server (the notification providers page, or the API) is held to
+the same rule: saving it, pressing Test and every alert e-mail through it are refused
+when the host is one of the addresses above, or is not a plain host name or address.
+The refusal says why, and nothing is dialled to find out what is listening there.
+
+Two exceptions, both the installation's call:
+
+- the installation's own relay, `Smtp__Host`, is always allowed, because alert mail
+  goes there anyway and it usually sits on a private address in the cluster;
+- `Notifications__AllowPrivateWebhookTargets=true` lets private mail servers through
+  as well as private webhook receivers.
+
+A tenant server saved before this rule, on a private address, has its deliveries
+refused with that reason until the switch is on or the setting is changed.
+
 **Residual risk**: a hostname that resolves to a public address at validation time
 and a private one when the request is made (DNS rebinding) still gets through.
 Closing that requires pinning the connection to the validated address via a custom
