@@ -488,7 +488,8 @@ whose labels cannot be read. Replacing a rule replaces all of it. A telemetry ru
 incident when what it watches crosses `threshold` over `windowMinutes`; a RUM rule needs a RUM site
 with a cluster linked, and its incident is filed on that cluster. Rules a synthetic check or an
 objective owns are listed with `managedBy` and refused (409) here: they are changed on that check's
-or objective's page. Switching a rule off, or deleting it, resolves the incidents it has open.
+or objective's page. Switching a rule off, saving it switched off or deleting it resolves the incidents it has open, and
+moving it to one cluster resolves those it has open on any other: nothing would look at them again.
 
 Notification channels take the Alerting scopes at the Notification Channels page's levels:
 `alerts:read` lists and shows them with their latest deliveries, `alerts:write` switches one on or
