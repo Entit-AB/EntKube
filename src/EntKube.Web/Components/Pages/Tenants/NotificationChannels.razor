@@ -77,7 +77,7 @@ else
                                 Test
                             </button>
                             <button class="btn btn-sm btn-outline-danger ms-auto"
-                                    @onclick='() => pendingConfirm = new PendingConfirm($"Delete the notification channel \"{channel.Name}\"? It will stop receiving alerts. This cannot be undone.", "Delete", () => DeleteChannel(channel))'>
+                                    @onclick="() => AskToDeleteAsync(channel)">
                                 Delete
                             </button>
                         </div>
@@ -467,6 +467,31 @@ else
         ch.IsEnabled = !ch.IsEnabled;
         await db.SaveChangesAsync();
         channel.IsEnabled = ch.IsEnabled;
+    }
+
+    private async Task AskToDeleteAsync(NotificationChannel channel)
+    {
+        // Deleting a channel deletes the routing rules that send to it as well, and what they
+        // caught goes elsewhere from then on. The question names them, so the person answering
+        // it knows what they are agreeing to. Only this tenant's rules: a rule elsewhere cannot
+        // route through our channel, and its name is not ours to show.
+        //
+        // Someone who may not delete is told so now, rather than asked a question whose answer
+        // would be refused. The delete itself still asks again.
+
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Manage, Toasts))
+        {
+            return;
+        }
+
+        using TelemetryDbContext db = DbFactory.CreateDbContext();
+        List<string> rulesSendingHere = await db.AlertRoutingRules
+            .Where(r => r.TenantId == TenantId && r.ChannelId == channel.Id)
+            .OrderBy(r => r.Priority)
+            .Select(r => r.Name)
+            .ToListAsync();
+
+        pendingConfirm = new PendingConfirm(channel.DeletionQuestion(rulesSendingHere), "Delete", () => DeleteChannel(channel));
     }
 
     private async Task DeleteChannel(NotificationChannel channel)

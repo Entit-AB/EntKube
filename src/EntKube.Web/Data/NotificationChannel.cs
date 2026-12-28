@@ -30,4 +30,24 @@ public class NotificationChannel
 
     public Tenant Tenant { get; set; } = null!;
     public List<NotificationDelivery> Deliveries { get; set; } = [];
+
+    /// <summary>
+    /// What to ask before this channel is deleted. Deleting it deletes the routing rules that
+    /// send to it too, and the alerts those rules caught go to the next rule that matches, or to
+    /// every channel the tenant has. When rules send here, the question names them and says so.
+    /// </summary>
+    public string DeletionQuestion(IReadOnlyList<string> rulesSendingHere)
+    {
+        if (rulesSendingHere.Count == 0)
+        {
+            return $"Delete the notification channel \"{Name}\"? It will stop receiving alerts. This cannot be undone.";
+        }
+
+        string rules = rulesSendingHere.Count == 1 ? "routing rule" : "routing rules";
+        string names = string.Join(", ", rulesSendingHere.Select(n => $"\"{n}\""));
+
+        return $"Delete the notification channel \"{Name}\"? The {rulesSendingHere.Count} {rules} that send to it "
+            + $"({names}) will be deleted with it, and the alerts they catch will go to the next rule that "
+            + "matches, or to every channel. This cannot be undone.";
+    }
 }
