@@ -7,6 +7,7 @@ using EntKube.Web.Services;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Xunit;
@@ -301,6 +302,45 @@ public sealed class SloServiceTests : IDisposable
         slo.Service = "payments";
         (await service.SaveAsync(tenantId, slo, mayForgetMeasuredDays: true)).Should().BeNull();
         (await service.ComputedDaysAsync(slo.Id)).Should().BeEmpty("those days measured another service");
+    }
+
+    /// <summary>
+    /// Forgetting the measured days and storing what is measured now are one change. They used to be
+    /// two: the days were deleted straight away, and the objective's new measure was saved after. A
+    /// save that failed in between — the database refusing a value, the connection dropping — left
+    /// the objective measuring what it always had, with every day it had measured gone for good.
+    /// </summary>
+    [Fact]
+    public async Task A_save_that_fails_forgets_no_measured_days()
+    {
+        ServiceLevelObjective slo = await CreatedAsync();
+        await service.SetTallyAsync(tenantId, slo.Id, Today, 10, 10);
+
+        // The same database, but the save itself fails.
+        SloService failing = new(new FailingSaveFactory(connection), rules);
+        slo.Service = "payments";
+
+        Func<Task> save = () => failing.SaveAsync(tenantId, slo, mayForgetMeasuredDays: true);
+        await save.Should().ThrowAsync<DbUpdateException>();
+
+        (await service.ComputedDaysAsync(slo.Id)).Should().ContainSingle("nothing was saved, so nothing may be forgotten");
+    }
+
+    /// <summary>A telemetry context on the test database whose every save is refused.</summary>
+    private sealed class FailingSaveFactory(SqliteConnection connection) : IDbContextFactory<TelemetryDbContext>
+    {
+        public TelemetryDbContext CreateDbContext() => new(
+            new DbContextOptionsBuilder<TelemetryDbContext>().UseSqlite(connection).AddInterceptors(new FailingSave()).Options);
+    }
+
+    private sealed class FailingSave : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+            => throw new DbUpdateException("The database refused the save.");
+
+        public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
+            => throw new DbUpdateException("The database refused the save.");
     }
 
     /// <summary>
