@@ -2629,7 +2629,7 @@
                                 <h6 class="small fw-semibold mb-3"><i class="bi bi-arrow-right-circle me-2"></i>Migrate to Managed Cluster</h6>
                                 <p class="small text-muted mb-3">
                                     Copies all data from <strong>@mc.Name</strong> (via connection URI) to a managed Community Operator cluster using a direct dump-restore Job.
-                                    The migration runs on the target cluster's Kubernetes environment. Existing data in the target is overwritten (mongorestore --drop).
+                                    The migration runs beside the source, and the target must be on the same Kubernetes cluster. Existing data in the target is overwritten (mongorestore --drop).
                                 </p>
                                 @{
                                     var managedMongoTargets = managedMongoClusters?.Where(c => !c.IsExternal && InScope(c.KubernetesClusterId)).ToList() ?? [];
