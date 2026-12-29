@@ -27,49 +27,6 @@ public class AlertSyncService(
         }
     }
 
-    private static async Task DispatchAsync(
-        AlertIncident incident,
-        bool isFiring,
-        List<NotificationChannel> allChannels,
-        Dictionary<Guid, NotificationChannel> channelsById,
-        List<AlertRoutingRule> routingRules,
-        NotificationService notificationService,
-        CancellationToken ct)
-    {
-        // The rules look at the incident's labels and its namespace, which is one of them.
-        // Labels that cannot be read come back as null and meet no label condition.
-
-        Dictionary<string, string>? labels = AlertLabels.Read(incident.LabelsJson);
-        string? ns = labels?.GetValueOrDefault("namespace");
-
-        // Try routing rules first (first match wins); skip suppression-only rules
-        foreach (AlertRoutingRule rule in routingRules)
-        {
-            if (rule.SuppressIncident)
-            {
-                continue;
-            }
-
-            if (!rule.Matches(incident.ClusterId, incident.AlertName, incident.Severity, ns, labels))
-            {
-                continue;
-            }
-
-            // Rule matched — send only to the rule's channel
-            // The rules handed in can all deliver (see where they are filtered), so the channel
-            // is always among the tenant's own enabled channels — never taken from the rule.
-            if (rule.ChannelId is Guid channelId && channelsById.TryGetValue(channelId, out NotificationChannel? ruleChannel))
-            {
-                await notificationService.SendAsync(incident, ruleChannel, isFiring, ct);
-            }
-            return;
-        }
-
-        // No routing rule matched — fall back to all channels (each filtered by SeverityFilter)
-        foreach (NotificationChannel channel in allChannels)
-            await notificationService.SendAsync(incident, channel, isFiring, ct);
-    }
-
     private static bool IsAlertSuppressed(
         string alertName, string severity, Dictionary<string, string>? labels,
         Guid clusterId, List<AlertRoutingRule> rules)
@@ -303,17 +260,8 @@ public class AlertSyncService(
             return;
         }
 
-        // Use the routing rules already loaded above; filter to those with an enabled channel
-        // A rule that cannot deliver is left out, so the alert falls through to the next rule or
-        // to every channel: its channel must be one of the tenant's own enabled channels. ⚠️ A
-        // channel one of the tenant's customers owns is not, and was sent our alerts.
-
-        Dictionary<Guid, NotificationChannel> channelsById =
-            channels.ToDictionary(c => c.Id);
-
-        List<AlertRoutingRule> routingRules = allRoutingRules
-            .Where(r => r.SuppressIncident || r.CanDeliverThrough(channelsById))
-            .ToList();
+        // The routing rules already loaded above decide where each incident goes; RouteAsync
+        // leaves out a rule that cannot deliver through the tenant's own enabled channels.
 
         // Collapse a storm to one notification per root cause (throttled across cycles).
         foreach (AlertIncident incident in newIncidents)
@@ -331,7 +279,7 @@ public class AlertSyncService(
         foreach (AlertIncident incident in newIncidents)
         {
             if (!notifiable.Contains(incident.Id)) continue;
-            await DispatchAsync(incident, isFiring: true, channels, channelsById, routingRules, notificationService, ct);
+            await notificationService.RouteAsync(incident, channels, allRoutingRules, isFiring: true, ct);
 
             // A critical alert also goes to the person on call, whatever the channels and
             // routing rules above did with it. On 2026-11-30 nothing reached anyone for six
@@ -364,7 +312,7 @@ public class AlertSyncService(
         foreach (AlertIncident incident in resolvedIncidents)
         {
             incident.Cluster = cluster;
-            await DispatchAsync(incident, isFiring: false, channels, channelsById, routingRules, notificationService, ct);
+            await notificationService.RouteAsync(incident, channels, allRoutingRules, isFiring: false, ct);
         }
     }
 
