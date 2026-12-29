@@ -126,15 +126,25 @@ public class SmtpRemovalWarningTests : BunitContext, IDisposable
 
         Services.AddSingleton(config);
 
-        new NotificationProviderConfigService(factory).SaveAsync(tenantId, NotificationProviderType.Smtp, JsonSerializer.Serialize(new
+        // Seeded straight into the database: saving through the service checks the mail server
+        // can be reached, and mail.entit.test is a name that never resolves.
+        db.Set<NotificationProviderConfig>().Add(new NotificationProviderConfig
         {
-            host = "mail.entit.test",
-            port = 587,
-            from = "alerts@entit.test",
-            username = "alerts",
-            password = "s3cret-smtp",
-            enableSsl = true,
-        }), isEnabled: true, userId: "admin").GetAwaiter().GetResult();
+            TenantId = tenantId,
+            ProviderType = NotificationProviderType.Smtp,
+            ConfigurationJson = JsonSerializer.Serialize(new
+            {
+                host = "mail.entit.test",
+                port = 587,
+                from = "alerts@entit.test",
+                username = "alerts",
+                password = "s3cret-smtp",
+                enableSsl = true,
+            }),
+            IsEnabled = true,
+            UpdatedByUserId = "admin",
+        });
+        db.SaveChanges();
 
         IRenderedComponent<NotificationProviders> page = Render<NotificationProviders>(p => p.Add(c => c.TenantId, tenantId));
         page.WaitForAssertion(() => page.FindAll("button").Any(b => b.TextContent.Trim() == "Remove").Should().BeTrue());
