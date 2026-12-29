@@ -118,18 +118,15 @@ public sealed class SyntheticCheckService(
 
         rule ??= new TelemetryAlertRule { Name = "", Kind = TelemetryAlertKind.SyntheticCheck, CheckId = check.Id };
 
-        bool wasEnabled = rule.IsEnabled;
-
         rule.Name = $"Synthetic: {check.Name}";
         rule.ClusterId = check.ClusterId;
         rule.Threshold = check.FailuresBeforeAlert;
         rule.Severity = check.Severity;
         rule.IsEnabled = check.IsEnabled;
 
+        // Saving the rule switched off, or on another cluster, also resolves what it can no
+        // longer see: UpsertAsync does that for every way a rule is changed.
         await rules.UpsertAsync(check.TenantId, rule, ct);
-
-        // SetEnabledAsync is what resolves a firing incident, which UpsertAsync does not.
-        if (wasEnabled && !check.IsEnabled) await rules.SetEnabledAsync(check.TenantId, rule.Id, false, ct);
     }
 
     /// <summary>Deletes a check, its history and its rule, resolving any open incident.</summary>
