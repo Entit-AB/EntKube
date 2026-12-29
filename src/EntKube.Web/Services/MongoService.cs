@@ -1550,9 +1550,9 @@ public class MongoService(
     /// The init container dumps the source database via mongodump --db, the main container
     /// restores it to the target cluster with mongorestore --db.
     ///
-    /// Both clusters must be reachable via their internal service endpoints from the K8s
-    /// cluster where the Job runs (i.e. both clusters should be on the same K8s cluster,
-    /// or the source cluster's K8s must have network access to the target's service).
+    /// The Job reaches both clusters by their in-cluster service names, so both must be on the
+    /// same Kubernetes cluster; a target on another one is refused. They may be in different
+    /// namespaces: the Job is handed the target's admin password in a Secret of its own.
     /// </summary>
     public async Task MigrateDatabaseAsync(
         Guid tenantId,
@@ -1586,12 +1586,112 @@ public class MongoService(
         targetDatabaseName = targetDatabaseName.Trim();
         MongoNames.RequireSafeInScript(sourceDb.Name, targetDatabaseName);
 
+        // The Job will load into the target as the target's admin, so before anything runs we
+        // make sure the target can be reached from the Job at all, and fetch its admin password.
+
+        string targetPassword = await RequireMigrationTargetPasswordAsync(source, target, ct);
+
         string jobName = $"{sourceDb.Name}-to-{target.Name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
         string manifest = BuildMigrateDatabaseManifest(jobName, source, sourceDb.Name, target, targetDatabaseName);
 
         // Run the Job on the source cluster's K8s so the source service is always reachable.
-        await (await ClusterFor(source.TenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(manifest, ct);
+        await StartMigrationJobAsync(source, jobName, manifest, targetPassword, ct);
     }
+
+    /// <summary>
+    /// A migration Job runs beside the source and loads into the target as the target's admin.
+    /// It finds the target by its in-cluster service name, which resolves only inside the target's
+    /// own Kubernetes cluster, so a target on another one cannot be reached and is refused. The
+    /// target's admin password is read where it lives, in the target's namespace: the Job, in the
+    /// source's namespace, cannot read a Secret from there.
+    /// </summary>
+    private async Task<string> RequireMigrationTargetPasswordAsync(MongoCluster source, MongoCluster target, CancellationToken ct)
+    {
+        if (target.KubernetesClusterId != source.KubernetesClusterId)
+        {
+            throw new InvalidOperationException(
+                $"{target.Name} runs on another Kubernetes cluster than {source.Name}. The migration reaches the target " +
+                "by its in-cluster address, which only works on one Kubernetes cluster. Back up the data and restore " +
+                $"the backup into {target.Name} instead.");
+        }
+
+        string secretName = $"{target.Name}-admin-password";
+        string? password = await (await ClusterFor(target.TenantId, target.KubernetesClusterId, ct))
+            .GetSecretValueAsync(secretName, "password", target.Namespace, ct);
+
+        if (string.IsNullOrEmpty(password))
+        {
+            throw new InvalidOperationException(
+                $"The admin password of {target.Name} was not found: the Secret '{secretName}' in the namespace " +
+                $"'{target.Namespace}' is missing or empty.");
+        }
+
+        return password;
+    }
+
+    /// <summary>
+    /// Starts a migration Job in the source's namespace and hands it the target's admin password in
+    /// a Secret named after the Job, beside it. The Secret is owned by the Job, so Kubernetes removes
+    /// it when the Job is removed (a day after it finishes); that is why the Job comes first, and the
+    /// Secret moments later, before the Job's last container (the only one that reads it) starts.
+    /// </summary>
+    private async Task StartMigrationJobAsync(
+        MongoCluster source, string jobName, string jobManifest, string targetPassword, CancellationToken ct)
+    {
+        Clusters.IClusterClient cluster = await ClusterFor(source.TenantId, source.KubernetesClusterId, ct);
+        await cluster.ApplyManifestAsync(jobManifest, ct);
+
+        try
+        {
+            using System.Text.Json.JsonDocument job = System.Text.Json.JsonDocument.Parse(
+                await cluster.GetJsonAsync($"job.batch/{jobName}", source.Namespace, "", ct));
+            string uid = job.RootElement.GetProperty("metadata").GetProperty("uid").GetString()
+                ?? throw new InvalidOperationException($"The Job {jobName} has no uid.");
+
+            await cluster.ApplyManifestAsync(BuildMigrationTargetPasswordSecret(jobName, source.Namespace, uid, targetPassword), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Without its Secret the Job would wait forever for it, so we take it back, and the
+            // person sees why the migration did not start. If even that fails, they are told
+            // which Job is left waiting, so they can delete it themselves.
+
+            try
+            {
+                await cluster.DeleteManifestAsync("job", jobName, source.Namespace, ct);
+            }
+            catch (Exception cleanup) when (cleanup is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"The migration could not be started ({ex.Message}), and its Job {jobName} in the namespace " +
+                    $"'{source.Namespace}' could not be removed ({cleanup.Message}). Delete that Job before trying again.", ex);
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>The migration Job's own copy of the target's admin password, owned by the Job.</summary>
+    private static string BuildMigrationTargetPasswordSecret(string jobName, string ns, string jobUid, string password)
+    {
+        StringBuilder sb = new();
+        sb.AppendLine("apiVersion: v1");
+        sb.AppendLine("kind: Secret");
+        sb.AppendLine("metadata:");
+        sb.AppendLine($"  name: {MigrationTargetSecretName(jobName)}");
+        sb.AppendLine($"  namespace: {ns}");
+        sb.AppendLine("  ownerReferences:");
+        sb.AppendLine("    - apiVersion: batch/v1");
+        sb.AppendLine("      kind: Job");
+        sb.AppendLine($"      name: {jobName}");
+        sb.AppendLine($"      uid: {jobUid}");
+        sb.AppendLine("type: Opaque");
+        sb.AppendLine("data:");
+        sb.AppendLine($"  password: {Convert.ToBase64String(Encoding.UTF8.GetBytes(password))}");
+        return sb.ToString();
+    }
+
+    private static string MigrationTargetSecretName(string jobName) => $"{jobName}-target";
 
     private static string BuildMigrateDatabaseManifest(
         string jobName, MongoCluster source, string sourceDbName,
@@ -1661,7 +1761,7 @@ public class MongoService(
         sb.AppendLine("            - name: TARGET_ADMIN_PASSWORD");
         sb.AppendLine("              valueFrom:");
         sb.AppendLine("                secretKeyRef:");
-        sb.AppendLine($"                  name: {target.Name}-admin-password");
+        sb.AppendLine($"                  name: {MigrationTargetSecretName(jobName)}");
         sb.AppendLine("                  key: password");
         sb.AppendLine("          volumeMounts:");
         sb.AppendLine("            - name: backup-data");
@@ -2131,12 +2231,13 @@ public class MongoService(
     /// <summary>
     /// Migrates data from an external MongoDB cluster to a managed (Community Operator) cluster.
     /// The Job runs on the source cluster's K8s environment so both the source and target
-    /// are reachable via their internal service endpoints. Both clusters must be on the same
-    /// Kubernetes cluster, or the source K8s cluster must have network access to the target.
+    /// are reachable via their internal service endpoints; both must be on the same Kubernetes
+    /// cluster, and a target on another one is refused.
     ///
-    /// Authentication uses {source.Name}-admin-password and {target.Name}-admin-password K8s
-    /// Secrets — the same convention as managed clusters. Store the source admin credentials
-    /// via UpdateExternalClusterSettingsAsync before migrating.
+    /// The dump authenticates with the {source.Name}-admin-password K8s Secret beside the source
+    /// (store the source admin credentials via UpdateExternalClusterSettingsAsync before
+    /// migrating); the restore with the target's admin password, handed to the Job in a Secret
+    /// of its own.
     /// </summary>
     public async Task MigrateFromExternalToManagedAsync(
         Guid tenantId, Guid sourceMongoClusterId, Guid targetMongoClusterId,
@@ -2164,12 +2265,16 @@ public class MongoService(
             .FirstOrDefaultAsync(c => c.Id == targetMongoClusterId && c.TenantId == tenantId && !c.IsExternal, ct)
             ?? throw new InvalidOperationException("Target managed MongoDB cluster not found.");
 
+        // As for one database: the target must be reachable from the Job, and the Job is handed
+        // the target's admin password beside it.
+
+        string targetPassword = await RequireMigrationTargetPasswordAsync(source, target, ct);
+
         string jobName = $"{source.Name}-to-{target.Name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
 
         // The Job runs on the source cluster's K8s environment.
-        // Both clusters must share network access for cross-cluster migrations.
         string manifest = BuildMigrateFromExternalManifest(jobName, source, target);
-        await (await ClusterFor(source.TenantId, source.KubernetesClusterId, ct)).ApplyManifestAsync(manifest, ct);
+        await StartMigrationJobAsync(source, jobName, manifest, targetPassword, ct);
     }
 
     /// <summary>
@@ -3623,9 +3728,9 @@ public class MongoService(
 
     /// <summary>
     /// Builds a migration Job that uses the same credential convention as managed clusters:
-    /// source dump authenticates via {source.Name}-admin-password, restore authenticates
-    /// via {target.Name}-admin-password. Both secrets must exist on the source K8s cluster
-    /// (the Job runs there). The target host is reached via its service FQDN.
+    /// source dump authenticates via {source.Name}-admin-password, beside the source; restore
+    /// authenticates via the target's password in the Job's own Secret,
+    /// {jobName}-target. The target host is reached via its service FQDN.
     /// </summary>
     private static string BuildMigrateFromExternalManifest(
         string jobName, MongoCluster source, MongoCluster target)
@@ -3692,7 +3797,7 @@ public class MongoService(
         sb.AppendLine("            - name: TARGET_ADMIN_PASSWORD");
         sb.AppendLine("              valueFrom:");
         sb.AppendLine("                secretKeyRef:");
-        sb.AppendLine($"                  name: {target.Name}-admin-password");
+        sb.AppendLine($"                  name: {MigrationTargetSecretName(jobName)}");
         sb.AppendLine("                  key: password");
         sb.AppendLine("          volumeMounts:");
         sb.AppendLine("            - name: backup-data");
