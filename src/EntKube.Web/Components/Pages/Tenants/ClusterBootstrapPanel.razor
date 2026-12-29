@@ -3,6 +3,7 @@
 @implements IDisposable
 @inject ClusterBlueprintService BlueprintService
 @inject ToastService Toasts
+@inject ILogger<ClusterBootstrapPanel> Logger
 
 @* Bootstrap a registered cluster from a tenant blueprint: pick a blueprint,
    review/override per-step parameters, launch, and watch live progress. The
@@ -246,7 +247,9 @@
         await RefreshRuns();
 
         // Poll every 3s so live run/step status updates without user action.
-        pollTimer = new Timer(async _ => await InvokeAsync(async () =>
+        // RefreshTick: a failed refresh is logged and the next tick tries again; it never
+        // reaches the thread pool, where it would end the process.
+        pollTimer = new Timer(RefreshTick.Guarded(() => InvokeAsync(async () =>
         {
             await RefreshRuns();
             if (expandedRunId is Guid id)
@@ -254,7 +257,7 @@
                 runDetail = await BlueprintService.GetRunAsync(TenantId, id);
             }
             StateHasChanged();
-        }), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+        }), Logger, "the cluster's bootstrap runs"), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
     }
 
     private async Task RefreshRuns()

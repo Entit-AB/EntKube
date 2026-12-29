@@ -3,6 +3,7 @@
 @implements IDisposable
 @inject ClusterBlueprintService BlueprintService
 @inject ToastService Toasts
+@inject ILogger<BlueprintRolloutPanel> Logger
 
 @* Staged rollout of a blueprint's current state to the clusters that were
    bootstrapped from it — one cluster at a time, with a promotion gate between
@@ -141,11 +142,13 @@
 
     protected override void OnInitialized()
     {
-        pollTimer = new Timer(async _ => await InvokeAsync(async () =>
+        // RefreshTick: a failed refresh is logged and the next tick tries again; it never
+        // reaches the thread pool, where it would end the process.
+        pollTimer = new Timer(RefreshTick.Guarded(() => InvokeAsync(async () =>
         {
             await Reload();
             StateHasChanged();
-        }), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+        }), Logger, "the blueprint's rollouts"), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
     }
 
     private async Task Reload()
