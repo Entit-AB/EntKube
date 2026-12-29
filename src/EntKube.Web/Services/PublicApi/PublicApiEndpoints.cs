@@ -206,12 +206,9 @@ public static class PublicApiEndpoints
         api.MapPost("/environments/{environmentId:guid}/kyverno-policies/apply",
             async Task<Results<Ok<GovernanceApplyResponse>, NotFound>> (
             Guid environmentId, HttpContext ctx, EntKube.Contracts.Delivery.IKyvernoPolicyOperations kyverno,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            // No circuit, so nobody for the gate to ask; the token is who is answerable.
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return await kyverno.ApplyAsync(principal.TenantId, environmentId, ct) is { } applied
                 ? TypedResults.Ok(GovernanceApplyResponse.From(applied))
@@ -297,12 +294,9 @@ public static class PublicApiEndpoints
         api.MapPost("/postgres-clusters",
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             PostgresClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            // No circuit, so nobody for the gate to ask; the token is who is answerable.
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewPostgresCluster(
                 input.KubernetesClusterId, input.Name, input.Namespace, input.Instances, input.PostgresVersion,
@@ -316,10 +310,9 @@ public static class PublicApiEndpoints
         api.MapPost("/postgres-clusters/import",
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             PostgresClusterImportInput input, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.ImportClusterAsync(
                 principal.TenantId, input.KubernetesClusterId, input.Name ?? "", input.Namespace ?? "", ct),
@@ -332,10 +325,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/postgres-clusters/{postgresClusterId:guid}",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.DeleteClusterAsync(principal.TenantId, postgresClusterId, ct));
         }).WithSummary("Delete a Postgres cluster: its Kubernetes resources, every database in it, and their credentials in the vault.")
@@ -360,10 +352,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresStorageResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresStorageInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.ExpandStorageAsync(principal.TenantId, postgresClusterId, input.Size ?? "", ct),
                 PostgresStorageResponse.From);
@@ -375,10 +366,9 @@ public static class PublicApiEndpoints
         api.MapPost("/postgres-clusters/{postgresClusterId:guid}/restart",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.RestartClusterAsync(principal.TenantId, postgresClusterId, ct));
         }).WithSummary("Restart a Postgres cluster's pods, replicas first, then the primary after a switchover.")
@@ -388,10 +378,9 @@ public static class PublicApiEndpoints
         api.MapPost("/postgres-clusters/{postgresClusterId:guid}/reapply",
             async Task<Results<Ok<PostgresReapplyResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.ReapplyClusterAsync(principal.TenantId, postgresClusterId, ct),
                 output => new PostgresReapplyResponse(output));
@@ -417,10 +406,9 @@ public static class PublicApiEndpoints
         api.MapPost("/postgres-clusters/{postgresClusterId:guid}/backups",
             async Task<Results<Ok<PostgresBackupResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.BackUpAsync(principal.TenantId, postgresClusterId, ct),
                 PostgresBackupResponse.From);
@@ -433,10 +421,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresBackupSettingsInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.SetBackupSettingsAsync(
                     principal.TenantId, postgresClusterId, input.Schedule, input.RetentionDays, input.MaxBackups, ct),
@@ -449,10 +436,9 @@ public static class PublicApiEndpoints
         api.MapPost("/postgres-clusters/{postgresClusterId:guid}/backups/cleanup",
             async Task<Results<Ok<PostgresBackupCleanupResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.CleanUpBackupsAsync(principal.TenantId, postgresClusterId, ct),
                 cleanup => new PostgresBackupCleanupResponse(cleanup.Removed, cleanup.Limit));
@@ -466,10 +452,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresRestoreInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.RestoreAsync(principal.TenantId, postgresClusterId,
                     new EntKube.Contracts.DataServices.PostgresRestore(input.Name, input.TargetTime, input.BackupId), ct),
@@ -483,10 +468,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresUpgradeInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.UpgradeAsync(principal.TenantId, postgresClusterId, input.Version ?? "", ct),
                 PostgresClusterResponse.From);
@@ -503,10 +487,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresMajorUpgradeInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.MajorUpgradeAsync(principal.TenantId, postgresClusterId,
                     input.Version ?? "", input.WithoutRecentBackup ?? false, ct),
@@ -522,10 +505,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresRestoreInPlaceInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.RestoreInPlaceAsync(principal.TenantId, postgresClusterId,
                     new EntKube.Contracts.DataServices.PostgresRestoreInPlace(input.TargetTime, input.BackupId), ct),
@@ -541,10 +523,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresDatabaseResponse>, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, PostgresDatabaseInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.CreateDatabaseAsync(principal.TenantId, postgresClusterId, input.Name ?? "", ct),
                 PostgresDatabaseResponse.From);
@@ -572,10 +553,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, Guid databaseId, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.DeleteDatabaseAsync(principal.TenantId, postgresClusterId, databaseId, ct));
         }).WithSummary("Delete a database from a Postgres cluster: drop it and its owner on the server, and remove its credentials everywhere they were delivered.")
@@ -586,10 +566,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, Guid databaseId, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.RotatePasswordAsync(principal.TenantId, postgresClusterId, databaseId, ct));
         }).WithSummary("Give a database's owner a new password, store it in the vault, and deliver it to the cluster's namespace and every bound deployment.")
@@ -600,10 +579,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid postgresClusterId, Guid databaseId, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.SyncCredentialsAsync(principal.TenantId, postgresClusterId, databaseId, ct));
         }).WithSummary("Write a database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.")
@@ -626,10 +604,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<PostgresBindingAddedResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, PostgresBindingInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IPostgresOperations postgres,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return PostgresAnswer(await postgres.AddBindingAsync(
                 principal.TenantId, deploymentId, input.DatabaseId, input.SecretName ?? "", ct),
@@ -694,12 +671,9 @@ public static class PublicApiEndpoints
         api.MapPost("/mongo-clusters",
             async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
             MongoClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            // No circuit, so nobody for the gate to ask; the token is who is answerable.
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewMongoCluster(
                 input.KubernetesClusterId, input.Name, input.Namespace, input.Members, input.MongoVersion,
@@ -728,10 +702,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/mongo-clusters/{mongoClusterId:guid}",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.DeleteClusterAsync(principal.TenantId, mongoClusterId, ct));
         }).WithSummary("Delete a MongoDB cluster EntKube created: its Kubernetes resources, every database in it, and their credentials in the vault.")
@@ -755,10 +728,9 @@ public static class PublicApiEndpoints
         api.MapPost("/mongo-clusters/{mongoClusterId:guid}/restart",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.RestartClusterAsync(principal.TenantId, mongoClusterId, ct));
         }).WithSummary("Restart a MongoDB cluster's members one at a time, so the replica set stays available.")
@@ -768,10 +740,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, MongoResizeInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.ResizeClusterAsync(principal.TenantId, mongoClusterId,
                     new EntKube.Contracts.DataServices.MongoResize(
@@ -786,10 +757,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<MongoDatabaseResponse>, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, MongoDatabaseInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.CreateDatabaseAsync(principal.TenantId, mongoClusterId, input.Name ?? "", ct),
                 MongoDatabaseResponse.From);
@@ -816,10 +786,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, Guid databaseId, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.DeleteDatabaseAsync(principal.TenantId, mongoClusterId, databaseId, ct));
         }).WithSummary("Delete a database from a MongoDB cluster EntKube created: drop its owner on the server, and remove its credentials from the vault.")
@@ -845,10 +814,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, Guid databaseId, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.SyncCredentialsAsync(principal.TenantId, mongoClusterId, databaseId, ct));
         }).WithSummary("Write a MongoDB database's credentials from the vault into its Secret in the cluster's namespace, and into every bound deployment's.")
@@ -858,10 +826,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, Guid databaseId, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.RotatePasswordAsync(principal.TenantId, mongoClusterId, databaseId, ct));
         }).WithSummary("Give a MongoDB database's owner a new password in place, store it in the vault, and deliver it to the cluster's namespace and every bound deployment.")
@@ -904,10 +871,9 @@ public static class PublicApiEndpoints
         api.MapPost("/mongo-clusters/{mongoClusterId:guid}/backups",
             async Task<Results<Ok<MongoBackupResponse>, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.BackUpAsync(principal.TenantId, mongoClusterId, ct), MongoBackupResponse.From);
         }).WithSummary("Back up a MongoDB cluster now: a Job dumps it and uploads the archive to its backup storage. The backup runs on; `ListMongoBackups` shows when it completes.")
@@ -919,10 +885,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<MongoClusterResponse>, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, MongoBackupSettingsInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.SetBackupSettingsAsync(
                     principal.TenantId, mongoClusterId, input.Schedule, input.RetentionDays, input.MaxBackups, ct),
@@ -937,10 +902,9 @@ public static class PublicApiEndpoints
         api.MapPost("/mongo-clusters/{mongoClusterId:guid}/backups/cleanup",
             async Task<Results<Ok<MongoBackupCleanupResponse>, NotFound, ProblemHttpResult>> (
             Guid mongoClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.CleanUpBackupsAsync(principal.TenantId, mongoClusterId, ct),
                 cleanup => new MongoBackupCleanupResponse(cleanup.Removed, cleanup.Limit));
@@ -967,10 +931,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<MongoBindingAddedResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, MongoBindingInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IMongoOperations mongo,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return MongoAnswer(await mongo.AddBindingAsync(
                 principal.TenantId, deploymentId, input.DatabaseId, input.SecretName ?? "", ct),
@@ -1036,10 +999,9 @@ public static class PublicApiEndpoints
         api.MapPost("/redis-clusters",
             async Task<Results<Ok<RedisClusterResponse>, NotFound, ProblemHttpResult>> (
             RedisClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewRedisCluster(
                 input.KubernetesClusterId, input.Name, input.Namespace, input.ClusterSize, input.RedisVersion,
@@ -1053,10 +1015,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/redis-clusters/{redisClusterId:guid}",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid redisClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.DeleteClusterAsync(principal.TenantId, redisClusterId, ct));
         }).WithSummary("Delete a Redis cluster: the RedisCluster, the Secret with its admin password and its users file, its bindings and its passwords in the vault.")
@@ -1067,10 +1028,9 @@ public static class PublicApiEndpoints
         api.MapPost("/redis-clusters/{redisClusterId:guid}/per-app-users",
             async Task<Results<Ok<RedisPerAppUsersSwitchResponse>, NotFound, ProblemHttpResult>> (
             Guid redisClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.SwitchToPerAppUsersAsync(principal.TenantId, redisClusterId, ct),
                 RedisPerAppUsersSwitchResponse.From);
@@ -1096,10 +1056,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<RedisBindingResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, RedisBindingInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.AddBindingAsync(principal.TenantId, deploymentId,
                 new EntKube.Contracts.DataServices.NewRedisBinding(
@@ -1114,10 +1073,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<RedisBindingRemovedResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct),
                 RedisBindingRemovedResponse.From);
@@ -1129,10 +1087,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Deliver a binding's credentials into the deployment's Secret again, after making sure the Redis accepts its user.")
@@ -1142,10 +1099,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<RedisBindingResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, RedisKeyPrefixInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IRedisOperations redis,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RedisAnswer(await redis.SetKeyPrefixAsync(
                 principal.TenantId, deploymentId, bindingId, input.KeyPrefix, input.AllKeys ?? false, ct),
@@ -1200,10 +1156,9 @@ public static class PublicApiEndpoints
         api.MapPost("/rabbitmq-clusters",
             async Task<Results<Ok<RabbitMQClusterResponse>, NotFound, ProblemHttpResult>> (
             RabbitMQClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RabbitMQAnswer(await rabbit.CreateClusterAsync(principal.TenantId, new EntKube.Contracts.DataServices.NewRabbitMQCluster(
                 input.KubernetesClusterId, input.Name, input.Namespace, input.RabbitMQVersion, input.Replicas,
@@ -1217,10 +1172,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/rabbitmq-clusters/{rabbitmqClusterId:guid}",
             async Task<Results<Ok<RabbitMQClusterRemovedResponse>, NotFound, ProblemHttpResult>> (
             Guid rabbitmqClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RabbitMQAnswer(await rabbit.DeleteClusterAsync(principal.TenantId, rabbitmqClusterId, ct),
                 RabbitMQClusterRemovedResponse.From);
@@ -1246,10 +1200,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<RabbitMQBindingResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, RabbitMQBindingInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RabbitMQAnswer(await rabbit.AddBindingAsync(principal.TenantId, deploymentId,
                 new EntKube.Contracts.DataServices.NewRabbitMQBinding(
@@ -1264,10 +1217,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RabbitMQAnswer(await rabbit.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Unbind a RabbitMQ broker from a deployment: the app's user comes off the broker and its RABBITMQ_* keys are removed from its Secret.")
@@ -1278,10 +1230,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IRabbitMQOperations rabbit,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RabbitMQAnswer(await rabbit.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Deliver a binding's credentials into the deployment's Secret again.")
@@ -1333,10 +1284,9 @@ public static class PublicApiEndpoints
         api.MapPost("/elasticsearch-clusters",
             async Task<Results<Ok<ElasticsearchClusterResponse>, NotFound, ProblemHttpResult>> (
             ElasticsearchClusterInput input, HttpContext ctx, EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.CreateClusterAsync(principal.TenantId,
                 new EntKube.Contracts.DataServices.NewElasticsearchCluster(
@@ -1356,10 +1306,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/elasticsearch-clusters/{elasticsearchClusterId:guid}",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid elasticsearchClusterId, HttpContext ctx, EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.DeleteClusterAsync(principal.TenantId, elasticsearchClusterId, ct));
         }).WithSummary("Delete an Elasticsearch cluster, with its Kibana, its users and its apps' bindings.")
@@ -1384,10 +1333,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ElasticsearchUserResponse>, NotFound, ProblemHttpResult>> (
             Guid elasticsearchClusterId, ElasticsearchUserInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.CreateUserAsync(principal.TenantId, elasticsearchClusterId,
                 new EntKube.Contracts.DataServices.NewElasticsearchUser(
@@ -1402,10 +1350,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ElasticsearchUserResponse>, NotFound, ProblemHttpResult>> (
             Guid elasticsearchClusterId, Guid userId, ElasticsearchUserAccessInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.SetUserAccessAsync(principal.TenantId, elasticsearchClusterId, userId,
                 new EntKube.Contracts.DataServices.ElasticsearchUserAccess(
@@ -1420,10 +1367,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid elasticsearchClusterId, Guid userId, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.ApplyUserAsync(principal.TenantId, elasticsearchClusterId, userId, ct));
         }).WithSummary("Put a user and its role on Elasticsearch again, as EntKube records them: after a failed apply, or a cluster that was rebuilt.")
@@ -1433,10 +1379,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid elasticsearchClusterId, Guid userId, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.DeleteUserAsync(principal.TenantId, elasticsearchClusterId, userId, ct));
         }).WithSummary("Take a user and its role off Elasticsearch, with the Secret its password is in.")
@@ -1461,10 +1406,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ElasticsearchBindingResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, ElasticsearchBindingInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.AddBindingAsync(principal.TenantId, deploymentId,
                 new EntKube.Contracts.DataServices.NewElasticsearchBinding(input.ElasticsearchClusterId, input.UserId, input.SecretName), ct),
@@ -1478,10 +1422,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Unbind an Elasticsearch cluster from a deployment: its ELASTICSEARCH_* keys are taken out of its Secret.")
@@ -1492,10 +1435,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IElasticsearchOperations elastic,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return ElasticsearchAnswer(await elastic.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Deliver a binding's credentials into the deployment's Secret again.")
@@ -1629,10 +1571,9 @@ public static class PublicApiEndpoints
         api.MapPost("/storage-links/{storageLinkId:guid}/rotate-credentials",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid storageLinkId, HttpContext ctx, EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.RotateCredentialsAsync(principal.TenantId, storageLinkId, ct));
         }).WithSummary("Give a Cleura link new keys, made through its OpenStack connection, and deliver them to every app bound to it.")
@@ -1644,10 +1585,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<StorageBindingResponse>, NotFound, ProblemHttpResult>> (
             Guid deploymentId, StorageBindingInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.AddBindingAsync(principal.TenantId, deploymentId,
                 new EntKube.Contracts.DataServices.NewStorageBinding(input.StorageLinkId, input.SecretName), ct),
@@ -1661,10 +1601,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.RemoveBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Unbind a storage link from a deployment.")
@@ -1675,10 +1614,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid deploymentId, Guid bindingId, HttpContext ctx,
             EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.SyncBindingAsync(principal.TenantId, deploymentId, bindingId, ct));
         }).WithSummary("Write a binding's STORAGE_* keys into the deployment's Secret now, as the vault holds them.")
@@ -1721,10 +1659,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<StorageLinkResponse>, NotFound, ProblemHttpResult>> (
             CubeFsBucketInput input, HttpContext ctx,
             EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.CreateCubeFsBucketAsync(principal.TenantId,
                 new EntKube.Contracts.DataServices.NewCubeFsBucket(input.EnvironmentId, input.ComponentId, input.BucketName,
@@ -1738,10 +1675,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/storage-links/{storageLinkId:guid}",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid storageLinkId, HttpContext ctx, EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.DeleteLinkAsync(principal.TenantId, storageLinkId, ct));
         }).WithSummary("Delete a storage link and its keys in the vault. The bucket itself stays.")
@@ -1752,10 +1688,9 @@ public static class PublicApiEndpoints
         api.MapDelete("/storage-links/{storageLinkId:guid}/bucket",
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid storageLinkId, HttpContext ctx, EntKube.Contracts.DataServices.IStorageOperations storage,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return StorageAnswer(await storage.DeleteCleuraBucketAsync(principal.TenantId, storageLinkId, ct));
         }).WithSummary("Delete a Cleura S3 bucket with every object in it, then the link and its keys.")
@@ -1858,11 +1793,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<GovernanceApplyResponse>, NotFound>> (
             Guid appId, Guid environmentId, HttpContext ctx,
             EntKube.Contracts.Delivery.IAutoscalerOperations autoscalers,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return await autoscalers.ApplyAsync(principal.TenantId, appId, environmentId, ct) is { } applied
                 ? TypedResults.Ok(GovernanceApplyResponse.From(applied))
@@ -2276,12 +2209,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
             Guid clusterId, Guid componentId, ComponentApplyInput? input, HttpContext ctx,
             EntKube.Contracts.Catalog.IComponentOperations components,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            // Nobody is there to acknowledge the change; the token that asked for it is named instead.
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             EntKube.Contracts.Catalog.ComponentRun run = await components.ApplyAsync(
                 principal.TenantId, clusterId, componentId, input?.ChartVersion,
@@ -2297,10 +2227,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
             Guid clusterId, Guid componentId, ComponentBreakingApplyInput? input, HttpContext ctx,
             EntKube.Contracts.Catalog.IComponentOperations components,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             // Across a major version is what this route is for, so it is always allowed; downtime only
             // when the caller says so, because it takes a running workload offline.
@@ -2319,10 +2248,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
             Guid clusterId, ComponentInstallInput input, HttpContext ctx,
             EntKube.Contracts.Catalog.IComponentOperations components,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             EntKube.Contracts.Catalog.ComponentRun run = await components.InstallAsync(
                 principal.TenantId, clusterId,
@@ -2339,10 +2267,9 @@ public static class PublicApiEndpoints
             async Task<Results<Ok<ComponentRunResponse>, NotFound, ProblemHttpResult>> (
             Guid clusterId, Guid componentId, HttpContext ctx,
             EntKube.Contracts.Catalog.IComponentOperations components,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return RunAnswer(await components.UninstallAsync(principal.TenantId, clusterId, componentId, ct));
         }).WithSummary("Uninstall a component from its cluster, keeping its configuration so it can be installed again.")
@@ -2560,54 +2487,54 @@ public static class PublicApiEndpoints
         // The principal is read in each route and handed to the shared handler.
         api.MapPost("/clusters/{clusterId:guid}/virtual-machines/{ns}/{name}/start",
             (Guid clusterId, string ns, string name, HttpContext ctx, EntKube.Contracts.Fleet.IFleetApi fleet,
-             EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+             CancellationToken ct) =>
             ActOnVirtualMachineAsync(ctx.GetApiPrincipal()!, clusterId, ns, name,
-                EntKube.Contracts.Fleet.VirtualMachineAction.Start, fleet, gate, ct))
+                EntKube.Contracts.Fleet.VirtualMachineAction.Start, fleet, ct))
             .WithSummary("Start a stopped virtual machine.")
             .WithDescription("THIS CHANGES A LIVE CLUSTER. Find the VM with `ListVirtualMachines` first.")
             .RequireApiScope("StartVirtualMachine", ApiScopes.VmsWrite, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/clusters/{clusterId:guid}/virtual-machines/{ns}/{name}/stop",
             (Guid clusterId, string ns, string name, HttpContext ctx, EntKube.Contracts.Fleet.IFleetApi fleet,
-             EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+             CancellationToken ct) =>
             ActOnVirtualMachineAsync(ctx.GetApiPrincipal()!, clusterId, ns, name,
-                EntKube.Contracts.Fleet.VirtualMachineAction.Stop, fleet, gate, ct))
+                EntKube.Contracts.Fleet.VirtualMachineAction.Stop, fleet, ct))
             .WithSummary("Stop a virtual machine: the guest is shut down and stays down.")
             .WithDescription("It interrupts whatever the guest is running. THIS CHANGES A LIVE CLUSTER. Find the VM with `ListVirtualMachines` first.")
             .RequireApiScope("StopVirtualMachine", ApiScopes.VmsWrite, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/clusters/{clusterId:guid}/virtual-machines/{ns}/{name}/restart",
             (Guid clusterId, string ns, string name, HttpContext ctx, EntKube.Contracts.Fleet.IFleetApi fleet,
-             EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+             CancellationToken ct) =>
             ActOnVirtualMachineAsync(ctx.GetApiPrincipal()!, clusterId, ns, name,
-                EntKube.Contracts.Fleet.VirtualMachineAction.Restart, fleet, gate, ct))
+                EntKube.Contracts.Fleet.VirtualMachineAction.Restart, fleet, ct))
             .WithSummary("Restart a running virtual machine.")
             .WithDescription("Refused when its run strategy would not bring it back. THIS CHANGES A LIVE CLUSTER. Find the VM with `ListVirtualMachines` first.")
             .RequireApiScope("RestartVirtualMachine", ApiScopes.VmsWrite, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/clusters/{clusterId:guid}/virtual-machines/{ns}/{name}/pause",
             (Guid clusterId, string ns, string name, HttpContext ctx, EntKube.Contracts.Fleet.IFleetApi fleet,
-             EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+             CancellationToken ct) =>
             ActOnVirtualMachineAsync(ctx.GetApiPrincipal()!, clusterId, ns, name,
-                EntKube.Contracts.Fleet.VirtualMachineAction.Pause, fleet, gate, ct))
+                EntKube.Contracts.Fleet.VirtualMachineAction.Pause, fleet, ct))
             .WithSummary("Freeze a running virtual machine in memory; nothing runs until it is unpaused.")
             .WithDescription("THIS CHANGES A LIVE CLUSTER. Find the VM with `ListVirtualMachines` first.")
             .RequireApiScope("PauseVirtualMachine", ApiScopes.VmsWrite, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/clusters/{clusterId:guid}/virtual-machines/{ns}/{name}/unpause",
             (Guid clusterId, string ns, string name, HttpContext ctx, EntKube.Contracts.Fleet.IFleetApi fleet,
-             EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+             CancellationToken ct) =>
             ActOnVirtualMachineAsync(ctx.GetApiPrincipal()!, clusterId, ns, name,
-                EntKube.Contracts.Fleet.VirtualMachineAction.Unpause, fleet, gate, ct))
+                EntKube.Contracts.Fleet.VirtualMachineAction.Unpause, fleet, ct))
             .WithSummary("Resume a paused virtual machine exactly where it was.")
             .WithDescription("THIS CHANGES A LIVE CLUSTER. Find the VM with `ListVirtualMachines` first.")
             .RequireApiScope("UnpauseVirtualMachine", ApiScopes.VmsWrite, StatusCodes.Status422UnprocessableEntity);
 
         api.MapPost("/clusters/{clusterId:guid}/virtual-machines/{ns}/{name}/migrate",
             (Guid clusterId, string ns, string name, HttpContext ctx, EntKube.Contracts.Fleet.IFleetApi fleet,
-             EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+             CancellationToken ct) =>
             ActOnVirtualMachineAsync(ctx.GetApiPrincipal()!, clusterId, ns, name,
-                EntKube.Contracts.Fleet.VirtualMachineAction.Migrate, fleet, gate, ct))
+                EntKube.Contracts.Fleet.VirtualMachineAction.Migrate, fleet, ct))
             .WithSummary("Live-migrate a running virtual machine to another node without stopping it.")
             .WithDescription("THIS CHANGES A LIVE CLUSTER. Find the VM with `ListVirtualMachines` first.")
             .RequireApiScope("MigrateVirtualMachine", ApiScopes.VmsWrite, StatusCodes.Status422UnprocessableEntity);
@@ -2688,17 +2615,10 @@ public static class PublicApiEndpoints
             Guid deploymentId, HttpContext ctx,
             EntKube.Contracts.Delivery.IDeliveryApi delivery,
             KubernetesOperationsService operations,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate,
             CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
 
-            // An API request has no Blazor circuit, so there is nobody for the gate to ask — but
-            // there IS someone answerable: the token the request authenticated with, which is
-            // already what this attributes the change to. The declaration names it, so the audit
-            // trail says which token applied the change rather than only that nobody was asked.
-            using IDisposable unattended = gate.DeclareUnattended(
-                $"api-token:{principal.TokenName}");
             // Asked of Delivery: GetDeploymentAsync is tenant-first and reaches tenancy through the
             // app's customer, which is the same long way round this wrote by hand — and the place a
             // hand-written version goes wrong.
@@ -2739,13 +2659,9 @@ public static class PublicApiEndpoints
             Guid deploymentId, string workload, HttpContext ctx,
             EntKube.Contracts.Delivery.IDeliveryApi delivery,
             KubernetesOperationsService operations,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate,
             CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            using IDisposable unattended = gate.DeclareUnattended(
-                $"api-token:{principal.TokenName}");
 
             if (string.IsNullOrWhiteSpace(workload))
             {
@@ -2924,16 +2840,9 @@ public static class PublicApiEndpoints
             Guid appId, Guid? environmentId, HttpContext ctx,
             EntKube.Contracts.Delivery.IDeliveryApi delivery,
             EntKube.Contracts.Secrets.ISecretsApi secrets,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate,
             CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-
-            // An API request has no Blazor circuit, so there is nobody for the gate to ask — but
-            // the token is answerable, and naming it is what puts a name in the audit trail
-            // instead of "nobody was asked". Same declaration as the sync and restart routes.
-            using IDisposable unattended = gate.DeclareUnattended(
-                $"api-token:{principal.TokenName}");
 
             // ⚠️ Asked of Delivery before anything is written. The sync below takes the tenant and
             // passes it down, and every service it reaches is tenant-scoped — but a tenant that is
@@ -3230,10 +3139,9 @@ public static class PublicApiEndpoints
             async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
             Guid clusterId, SilenceInput input, HttpContext ctx,
             EntKube.Contracts.Telemetry.IIncidentOperations incidents,
-            EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate, CancellationToken ct) =>
+            CancellationToken ct) =>
         {
             ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
-            using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
 
             return IncidentAnswer(await incidents.CreateSilenceAsync(principal.TenantId, clusterId,
                 new EntKube.Contracts.Telemetry.NewSilence(
@@ -3503,6 +3411,102 @@ public static class PublicApiEndpoints
         }).WithSummary("Send a test message through a notification channel, as the page's Test button does, and say whether it got through.")
             .WithDescription("The message goes to the channel's stored destination, switched on or not, and is a real message: whoever reads that channel sees it. `delivered` false is an answer, not an error: `problem` says why — what the receiver answered, why the destination was refused, or that no mail server is set up — with the channel's configuration taken out. Nothing is recorded under an incident.")
             .RequireApiScope("TestNotificationChannel", ApiScopes.AlertsWrite);
+
+        // ── Notification providers (the Notification Providers page) ──
+        //
+        // How the tenant's alerts leave by e-mail and by Teams: its own mail server, and the Microsoft
+        // Graph registration Teams channels post through. At the page's levels, on Alerting: reading is
+        // alerts:read (View); saving and testing is alerts:write (Edit), as is switching either off;
+        // removing one is alerts:manage (Manage). A password or client secret is given on a save or a
+        // test and never answered; left out, the saved one is used only for the server or registration
+        // it was saved for. A mail server the platform may not connect to is refused before anything is
+        // stored or dialled.
+
+        api.MapGet("/notification-providers",
+            async Task<Ok<NotificationProvidersResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return TypedResults.Ok(NotificationProvidersResponse.From(await providers.GetAsync(tenantId, ct)));
+        }).WithSummary("The tenant's mail server and Microsoft Graph registration, without their password or client secret.")
+            .WithDescription("Either is null when the tenant has none. `installationHasMailServer` says where e-mail goes while the tenant's mail server is absent or switched off: true, through the installation's own mail server, from its address; false, nowhere.")
+            .RequireApiScope("GetNotificationProviders", ApiScopes.AlertsRead);
+
+        api.MapPut("/notification-providers/smtp",
+            async Task<Results<Ok<SmtpProviderResponse>, NotFound, ProblemHttpResult>> (
+            SmtpProviderInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await providers.SaveSmtpAsync(
+                principal.TenantId, input.ToSettings(), $"api-token:{principal.TokenName}", ct), SmtpProviderResponse.Of);
+        }).WithSummary("Save the tenant's own mail server, which every e-mail notification channel sends through.")
+            .WithDescription("Leave `password` out to keep the saved one: it is kept only while `host`, `port`, `username` and `enableSsl` are those it was saved for, and otherwise has to be given again. `port` is 587 and `enableSsl` true when not given; `isEnabled` stays as it is, or on for a new one. Refused (400) for a host on a loopback, link-local or private address unless it is the installation's own relay or the installation allows private targets, and for a name that does not resolve.")
+            .RequireApiScope("SaveSmtpProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/notification-providers/smtp/test",
+            async Task<Results<Ok<ProviderTestResponse>, NotFound, ProblemHttpResult>> (
+            SmtpProviderTestInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.TestSmtpAsync(tenantId, input.ToSettings(), input.Recipient, ct),
+                ProviderTestResponse.From);
+        }).WithSummary("Send one real e-mail to `recipient` through these mail server settings, as the page's Test button does, and say whether it went.")
+            .WithDescription("Nothing is saved. A password left out is the saved one, on the same terms as saving. `succeeded` false is an answer, not an error: `problem` is what the mail server said. A host the platform may not connect to is refused (400) before anything is dialled.")
+            .RequireApiScope("TestSmtpProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/notification-providers/smtp",
+            async Task<Results<Ok<SmtpProviderRemovedResponse>, NotFound, ProblemHttpResult>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.DeleteSmtpAsync(tenantId, ct),
+                removed => new SmtpProviderRemovedResponse(removed.FallsBackToInstallation));
+        }).WithSummary("Remove the tenant's own mail server. The answer says where e-mail goes now.")
+            .WithDescription("`fallsBackToInstallation` true: e-mail channels send through the installation's own mail server, from its address, not the tenant's. False: they stop delivering until a mail server is saved again. The saved password goes with it.")
+            .RequireApiScope("DeleteSmtpProvider", ApiScopes.AlertsManage);
+
+        api.MapPut("/notification-providers/teams-graph",
+            async Task<Results<Ok<TeamsGraphProviderResponse>, NotFound, ProblemHttpResult>> (
+            TeamsGraphProviderInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await providers.SaveTeamsGraphAsync(
+                principal.TenantId, input.ToSettings(), $"api-token:{principal.TokenName}", ct), TeamsGraphProviderResponse.From);
+        }).WithSummary("Save the Microsoft Graph app registration that Teams channels posting through Graph use.")
+            .WithDescription("`directoryId` is the Entra ID directory's id or domain name, `clientId` the registration's application id. Leave `clientSecret` out to keep the saved one: it is kept only while the directory and client id are those it was saved for. `isEnabled` stays as it is, or on for a new one.")
+            .RequireApiScope("SaveTeamsGraphProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/notification-providers/teams-graph/test",
+            async Task<Results<Ok<ProviderTestResponse>, NotFound, ProblemHttpResult>> (
+            TeamsGraphProviderInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.TestTeamsGraphAsync(tenantId, input.ToSettings(), ct),
+                ProviderTestResponse.From);
+        }).WithSummary("Ask Entra ID for a token with these registration settings, as the page's Test button does, and say whether it gave one.")
+            .WithDescription("Nothing is saved and nothing is posted. A client secret left out is the saved one, on the same terms as saving. `succeeded` false is an answer, not an error: `problem` is what Entra ID said.")
+            .RequireApiScope("TestTeamsGraphProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/notification-providers/teams-graph",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.DeleteTeamsGraphAsync(tenantId, ct));
+        }).WithSummary("Remove the tenant's Microsoft Graph registration. Teams channels that post through Graph stop delivering until one is saved again.")
+            .WithDescription("Teams channels on an incoming webhook are not affected. The saved client secret goes with it.")
+            .RequireApiScope("DeleteTeamsGraphProvider", ApiScopes.AlertsManage);
 
         // ── On-call (the On-Call page) ──
         //
@@ -4365,12 +4369,9 @@ public static class PublicApiEndpoints
     private static async Task<Results<Ok<VirtualMachineActionResponse>, NotFound, ProblemHttpResult>> ActOnVirtualMachineAsync(
         ApiTokenPrincipal principal, Guid clusterId, string ns, string name,
         EntKube.Contracts.Fleet.VirtualMachineAction action,
-        EntKube.Contracts.Fleet.IFleetApi fleet, EntKube.Web.Services.ClusterChanges.IClusterChangeGate gate,
+        EntKube.Contracts.Fleet.IFleetApi fleet, 
         CancellationToken ct)
     {
-        // No circuit, so nobody for the gate to ask — but the token is answerable, and is named.
-        using IDisposable unattended = gate.DeclareUnattended($"api-token:{principal.TokenName}");
-
         if (await fleet.GetClusterAsync(principal.TenantId, clusterId, ct) is null)
         {
             return TypedResults.NotFound();
@@ -5088,6 +5089,29 @@ public static class PublicApiEndpoints
 
     /// <summary>A shift's handover note; null or empty clears it.</summary>
     public sealed record OnCallHandoverInput(string? Notes);
+
+    /// <summary>The tenant's mail server as it should be. <c>password</c> left out keeps the saved one for the same server.</summary>
+    public sealed record SmtpProviderInput(
+        string? Host, int? Port, string? From, string? Username, string? Password, bool? EnableSsl, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Telemetry.SmtpProviderSettings ToSettings() =>
+            new(Host, Port, From, Username, Password, EnableSsl, IsEnabled);
+    }
+
+    /// <summary>Mail server settings to test, and who the test e-mail goes to.</summary>
+    public sealed record SmtpProviderTestInput(
+        string? Host, int? Port, string? From, string? Username, string? Password, bool? EnableSsl, string? Recipient)
+    {
+        public EntKube.Contracts.Telemetry.SmtpProviderSettings ToSettings() =>
+            new(Host, Port, From, Username, Password, EnableSsl, null);
+    }
+
+    /// <summary>The Microsoft Graph registration as it should be. <c>clientSecret</c> left out keeps the saved one for the same registration.</summary>
+    public sealed record TeamsGraphProviderInput(string? DirectoryId, string? ClientId, string? ClientSecret, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Telemetry.TeamsGraphProviderSettings ToSettings() =>
+            new(DirectoryId, ClientId, ClientSecret, IsEnabled);
+    }
 
     /// <summary>
     /// A request about an incident, a maintenance window or a silence as an answer: not the tenant's

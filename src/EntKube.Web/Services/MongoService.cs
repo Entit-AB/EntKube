@@ -3428,7 +3428,10 @@ public class MongoService(
         sb.AppendLine("        - name: restore");
         sb.AppendLine($"          image: {MongoImage(mongo.MongoVersion)}");
         sb.AppendLine("          command: [\"/bin/sh\", \"-c\"]");
-        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{mongoUri}\\\" --gzip --archive=/backup/dump.archive --drop --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
+        // The admin database is left out: the dump holds every user with the password it had that day,
+        // and --drop would replace the users on the server it lands on with those. The logins are
+        // EntKube's (its records and the vault) or that server's own, never the backup's.
+        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{mongoUri}\\\" --gzip --archive=/backup/dump.archive --drop --nsExclude='admin.*' --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
         sb.AppendLine("          env:");
         sb.AppendLine("            - name: MONGO_ADMIN_PASSWORD");
         sb.AppendLine("              valueFrom:");
@@ -3510,7 +3513,10 @@ public class MongoService(
         sb.AppendLine("        - name: restore");
         sb.AppendLine($"          image: {MongoImage(targetCluster.MongoVersion)}");
         sb.AppendLine("          command: [\"/bin/sh\", \"-c\"]");
-        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{mongoUri}\\\" --gzip --archive=/backup/dump.archive --drop --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
+        // The admin database is left out: the dump holds every user with the password it had that day,
+        // and --drop would replace the users on the server it lands on with those. The logins are
+        // EntKube's (its records and the vault) or that server's own, never the backup's.
+        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{mongoUri}\\\" --gzip --archive=/backup/dump.archive --drop --nsExclude='admin.*' --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
         sb.AppendLine("          env:");
         sb.AppendLine("            - name: MONGO_ADMIN_PASSWORD");
         sb.AppendLine("              valueFrom:");
@@ -3580,7 +3586,10 @@ public class MongoService(
         sb.AppendLine("        - name: restore");
         sb.AppendLine($"          image: {MongoImage(sourceCluster.MongoVersion)}");
         sb.AppendLine("          command: [\"/bin/sh\", \"-c\"]");
-        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{externalMongoUri}\\\" --gzip --archive=/backup/dump.archive --drop --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
+        // The admin database is left out: the dump holds every user with the password it had that day,
+        // and --drop would replace the users on the server it lands on with those. The logins are
+        // EntKube's (its records and the vault) or that server's own, never the backup's.
+        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{externalMongoUri}\\\" --gzip --archive=/backup/dump.archive --drop --nsExclude='admin.*' --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
         sb.AppendLine("          volumeMounts:");
         sb.AppendLine("            - name: backup-data");
         sb.AppendLine("              mountPath: /backup");
@@ -3752,7 +3761,10 @@ public class MongoService(
         sb.AppendLine("        - name: restore-to-managed");
         sb.AppendLine($"          image: {targetImage}");
         sb.AppendLine("          command: [\"/bin/sh\", \"-c\"]");
-        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{targetUri}\\\" --gzip --archive=/backup/dump.archive --drop --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
+        // The admin database is left out: the dump holds every user with the password it had that day,
+        // and --drop would replace the users on the server it lands on with those. The logins are
+        // EntKube's (its records and the vault) or that server's own, never the backup's.
+        sb.AppendLine($"          args: [\"mongorestore --uri=\\\"{targetUri}\\\" --gzip --archive=/backup/dump.archive --drop --nsExclude='admin.*' --numInsertionWorkersPerCollection=1 --batchSize=100\"]");
         sb.AppendLine("          env:");
         sb.AppendLine("            - name: TARGET_ADMIN_PASSWORD");
         sb.AppendLine("              valueFrom:");

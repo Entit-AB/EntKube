@@ -174,7 +174,11 @@ public sealed class SloService(IDbContextFactory<TelemetryDbContext> dbFactory, 
                 return ForgettingMeasuredDaysNeedsManage;
             }
 
-            await db.SloDailyTallies.Where(t => t.SloId == slo.Id).ExecuteDeleteAsync(ct);
+            // Marked for removal here and removed by the save below, in the same transaction as
+            // the new measure: a save that fails forgets nothing, and one that succeeds leaves no
+            // old day behind to be read as a day of the new measure.
+            db.SloDailyTallies.RemoveRange(
+                await db.SloDailyTallies.Where(t => t.SloId == slo.Id).ToListAsync(ct));
         }
 
         // What is measured is stored exactly as the comparison above saw it, so the two can never

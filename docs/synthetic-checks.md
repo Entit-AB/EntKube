@@ -31,7 +31,8 @@ notification channels all apply. It clears when the check next passes.
 - Between the first failure and the threshold, nothing changes. An open incident stays open too.
 - If checks stop running, the last answer goes stale and the incident stays as it is. A failing check
   that goes quiet does not count as recovered.
-- Disabling or deleting a check resolves its open incident.
+- Disabling or deleting a check resolves its open incident, and so does moving it to another cluster:
+  the incident on the old one would never be looked at again.
 
 A check's alert rule is managed with the check, so it does not appear under **Telemetry alerts**.
 

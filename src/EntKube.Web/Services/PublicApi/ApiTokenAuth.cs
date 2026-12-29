@@ -1,3 +1,4 @@
+using EntKube.Web.Services.ClusterChanges;
 using Microsoft.AspNetCore.Http.Metadata;
 
 namespace EntKube.Web.Services.PublicApi;
@@ -51,7 +52,28 @@ public sealed class ApiTokenAuthFilter(string? requiredScope) : IEndpointFilter
         }
 
         http.Items[PrincipalKey] = principal;
-        return await next(context);
+
+        // A read goes on as it is. Nothing a read does should change a cluster, so the gate is
+        // left to refuse it if it ever tried: a token holding only read scopes must not be able
+        // to change anything through a route that happens to reach one.
+        if (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsHead(http.Request.Method)
+            || HttpMethods.IsOptions(http.Request.Method))
+        {
+            return await next(context);
+        }
+
+        // A write has no operator to ask: there is no circuit behind an API call, so no dialog
+        // for the change gate to put a diff in front of. The gate refuses a change nobody has
+        // declared may happen unattended, so the request declares itself here, naming the token
+        // that is answerable for it. Here rather than in each route because every route passes
+        // through this filter and a route added tomorrow cannot forget; it was one line in each
+        // route that reached a cluster, and no test could see a route that left it out.
+        IClusterChangeGate gate = http.RequestServices.GetRequiredService<IClusterChangeGate>();
+
+        using (gate.DeclareUnattended($"api-token:{principal.TokenName}"))
+        {
+            return await next(context);
+        }
     }
 
     private const string PrincipalKey = "EntKube.ApiPrincipal";

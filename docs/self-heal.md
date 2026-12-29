@@ -117,6 +117,9 @@ EntKube reads each cluster's Alertmanager every two minutes and sends new alerts
 tenant's notification channels, following its alert routing rules. In addition, **every
 critical alert is e-mailed to whoever the on-call roster has at that moment**, whatever
 the channels and rules say — including when no channel is configured at all.
+The incidents EntKube raises itself, from telemetry alert rules, synthetic checks and
+objectives, are told the same way: through the routing rules, and to whoever is on call when
+they are critical.
 
 That only works if somebody is on the roster and the tenant can send mail. If a critical
 alert reaches nobody, EntKube logs an error saying so. Check, per tenant:

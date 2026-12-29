@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using MimeKit;
 using EntKube.Web.Data;
 using EntKube.Web.Data.Modules;
+using EntKube.Web.Services.Outbound;
 
 namespace EntKube.Web.Services;
 
@@ -15,7 +16,8 @@ namespace EntKube.Web.Services;
 /// asking for one without saying whose would quietly hand back some other tenant's mail
 /// credentials, so the parameter is required rather than optional.</para>
 /// </summary>
-public class NotificationProviderConfigService(IDbContextFactory<TelemetryDbContext> dbFactory)
+public class NotificationProviderConfigService(
+    IDbContextFactory<TelemetryDbContext> dbFactory, IConfiguration? configuration = null)
 {
     public async Task<NotificationProviderConfig?> GetAsync(
         Guid tenantId, NotificationProviderType type, CancellationToken ct = default)
@@ -38,6 +40,13 @@ public class NotificationProviderConfigService(IDbContextFactory<TelemetryDbCont
         Guid tenantId, NotificationProviderType type, string configJson, bool isEnabled,
         string? userId, CancellationToken ct = default)
     {
+        // A mail server the platform may not connect to is not saved: every alert e-mail of the
+        // tenant would otherwise open that connection, which is the probe the rule closes.
+        if (type == NotificationProviderType.Smtp)
+        {
+            await ThrowIfRefusedAsync(configJson, ct);
+        }
+
         using TelemetryDbContext db = dbFactory.CreateDbContext();
         NotificationProviderConfig? existing = await db.NotificationProviderConfigs
             .FirstOrDefaultAsync(c => c.TenantId == tenantId && c.ProviderType == type, ct);
@@ -154,6 +163,10 @@ public class NotificationProviderConfigService(IDbContextFactory<TelemetryDbCont
 
     public async Task TestSmtpAsync(string configJson, string testRecipient, CancellationToken ct = default)
     {
+        // Refused before anything is dialled: the answer is the rule's reason, not what happened
+        // when a connection was tried, because what happened is exactly what a probe wants.
+        await ThrowIfRefusedAsync(configJson, ct);
+
         using JsonDocument doc = JsonDocument.Parse(configJson);
         JsonElement root = doc.RootElement;
 
@@ -177,6 +190,23 @@ public class NotificationProviderConfigService(IDbContextFactory<TelemetryDbCont
             await smtp.AuthenticateAsync(username, password ?? "", ct);
         await smtp.SendAsync(mail, ct);
         await smtp.DisconnectAsync(true, ct);
+    }
+
+    /// <summary>Throws with the reason when the platform may not connect to the configuration's mail server.</summary>
+    private async Task ThrowIfRefusedAsync(string configJson, CancellationToken ct)
+    {
+        using JsonDocument doc = JsonDocument.Parse(configJson);
+        string? host = doc.RootElement.TryGetProperty("host", out JsonElement h) ? h.GetString() : null;
+
+        // Without the installation's settings (a test constructing the service bare) there is no
+        // relay to except and no switch to read: the rule applies as it stands.
+        IConfiguration installation = configuration ?? new ConfigurationBuilder().Build();
+        string? refusal = await SmtpDestination.RefusalAsync(host, installation, ct);
+
+        if (refusal is not null)
+        {
+            throw new InvalidOperationException(refusal);
+        }
     }
 
     public async Task TestMsTeamsGraphAsync(string configJson, CancellationToken ct = default)
@@ -215,5 +245,39 @@ public class NotificationProviderConfigService(IDbContextFactory<TelemetryDbCont
         using JsonDocument tokenDoc = JsonDocument.Parse(responseBody);
         return tokenDoc.RootElement.GetProperty("access_token").GetString()
             ?? throw new InvalidOperationException("access_token missing from response");
+    }
+}
+
+/// <summary>
+/// Whether the platform may connect to a mail server a tenant named.
+///
+/// <para>A tenant's mail server is a destination the platform dials on the tenant's say-so, as a
+/// webhook address is, and the Test button reports back how the connection went. Unchecked, that
+/// is a probe of the inside of the platform: the cloud's metadata service, the management plane's
+/// loopback, another tenant's database on the private network. So it gets the webhook rule.</para>
+///
+/// <para>Two exceptions, both the installation's decision and never the tenant's. Its own relay
+/// (<c>Smtp:Host</c>) is always allowed: alert mail goes there anyway, and it usually sits on a
+/// private address in the cluster. And <c>Notifications:AllowPrivateWebhookTargets</c>, which lets
+/// private webhook receivers through, lets private mail servers through as well.</para>
+/// </summary>
+public static class SmtpDestination
+{
+    /// <summary>Null when the platform may connect to <paramref name="host"/>; otherwise why not.</summary>
+    public static async Task<string?> RefusalAsync(
+        string? host, IConfiguration configuration, CancellationToken ct = default)
+    {
+        string? relay = configuration["Smtp:Host"];
+
+        if (!string.IsNullOrWhiteSpace(relay) && !string.IsNullOrWhiteSpace(host)
+            && string.Equals(relay.Trim(), host.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        bool allowPrivate = configuration.GetValue("Notifications:AllowPrivateWebhookTargets", false);
+        OutboundUrlVerdict verdict = await OutboundUrlGuard.ValidateHostAsync(host, allowPrivate, ct);
+
+        return verdict.IsAllowed ? null : $"The mail server was refused: {verdict.Reason}";
     }
 }

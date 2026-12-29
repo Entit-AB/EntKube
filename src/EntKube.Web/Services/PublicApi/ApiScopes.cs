@@ -870,6 +870,8 @@ public static class ApiScopes
             // What each channel is and how it sends, never its address, token or signing secret.
             new("notification channels and their latest deliveries",
                 ["GET /notification-channels", "GET /notification-channels/{}"]),
+            // The host, port and username, the directory and client id; never the password or client secret.
+            new("the tenant's mail server and Microsoft Graph registration", ["GET /notification-providers"]),
         ]),
 
         // ⚠️ Both decide what nobody will be told about, and deleting a past window counts its
@@ -889,12 +891,20 @@ public static class ApiScopes
             new("notification channels, switched on or off", ["PUT /notification-channels/{}/enabled"]),
             new("a test message through a notification channel, which reaches whoever reads it",
                 ["POST /notification-channels/{}/test"]),
+            // Saving one stores its password or client secret; switching it off sends e-mail through
+            // the installation's mail server, or nowhere, and stops Teams posts through Graph.
+            new("the tenant's mail server and Microsoft Graph registration, which every e-mail and Graph-posted Teams channel sends through",
+                ["PUT /notification-providers/smtp", "PUT /notification-providers/teams-graph"]),
+            new("a test of either: one real e-mail to a given recipient, or a token asked of Entra ID",
+                ["POST /notification-providers/smtp/test", "POST /notification-providers/teams-graph/test"]),
         ]),
 
         [AlertsManage] = new("Add and delete", [
             new("notification channels, storing where each sends — its webhook address, token or signing secret",
                 ["POST /notification-channels"]),
             new("notification channels, and the routing rules that send to each", ["DELETE /notification-channels/{}"]),
+            new("the tenant's mail server and Microsoft Graph registration, with their saved password and client secret",
+                ["DELETE /notification-providers/smtp", "DELETE /notification-providers/teams-graph"]),
         ]),
 
         [LogsRead] = new("Read", [

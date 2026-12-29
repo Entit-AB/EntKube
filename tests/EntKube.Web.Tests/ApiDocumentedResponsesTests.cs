@@ -99,8 +99,12 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>49 → 51: deleting an on-call schedule, and taking a shift off the rota. Adding or changing
     /// a schedule, adding a shift and writing a handover note are not among them: they answer the
     /// schedule or the shift as it now is.</para>
+    ///
+    /// <para>51 → 52: removing the tenant's Microsoft Graph registration. Removing its mail server is not
+    /// among them: it answers whether e-mail now falls back to the installation's. Nor are saving or
+    /// testing either: they answer the provider as it now is, and whether the test worked.</para>
     /// </summary>
-    private const int BodylessSuccesses = 51;
+    private const int BodylessSuccesses = 52;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has

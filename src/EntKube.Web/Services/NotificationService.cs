@@ -439,14 +439,39 @@ public class NotificationService(
         // "Can deliver" means its channel is one of the tenant's own enabled channels above — a
         // channel one of the tenant's customers owns is not, and was told about our incident.
 
-        Dictionary<Guid, NotificationChannel> deliverable = channels.ToDictionary(c => c.Id);
-
-        List<AlertRoutingRule> routingRules = (await db.AlertRoutingRules
+        List<AlertRoutingRule> routingRules = await db.AlertRoutingRules
             .Where(r => r.TenantId == tenantId && r.IsEnabled)
             .OrderBy(r => r.Priority)
-            .ToListAsync(ct))
-            .Where(r => r.CanDeliverThrough(deliverable))
-            .ToList();
+            .ToListAsync(ct);
+
+        return await RouteAsync(incident, channels, routingRules, isFiring: true, ct);
+    }
+
+    /// <summary>
+    /// Delivers one incident where the tenant's routing rules say it goes, and answers how many
+    /// channels were tried and how many really took it. Every incident takes this road — the ones
+    /// Alertmanager raised, the ones EntKube raised itself from a telemetry rule, a synthetic check
+    /// or an objective, and a re-notify from the Incidents page — so a rule means the same thing
+    /// whichever of them it meets. ⚠️ The ones EntKube raised itself used to go to every channel
+    /// whatever the rules said.
+    /// </summary>
+    /// <param name="channels">The tenant's own enabled channels.</param>
+    /// <param name="rules">The tenant's enabled routing rules, in priority order.</param>
+    public async Task<ReNotifyOutcome> RouteAsync(
+        AlertIncident incident,
+        IReadOnlyList<NotificationChannel> channels,
+        IReadOnlyList<AlertRoutingRule> rules,
+        bool isFiring,
+        CancellationToken ct = default)
+    {
+        // Only a rule that can deliver is worth matching: a rule whose channel is switched off, or
+        // that names no channel at all, would "win" and then tell nobody. Leaving it out lets the
+        // incident fall through to the next rule or to every channel. ⚠️ Without this the Incidents
+        // page said "Notified 1 channel" when nothing was sent. "Can deliver" means its channel is
+        // one of the tenant's own enabled channels handed in — a channel one of the tenant's
+        // customers owns is not, and was told about our incident.
+
+        Dictionary<Guid, NotificationChannel> deliverable = channels.ToDictionary(c => c.Id);
 
         // The rules look at the incident's labels and its namespace, which is one of them.
         // Labels that cannot be read come back as null and meet no label condition.
@@ -454,11 +479,11 @@ public class NotificationService(
         Dictionary<string, string>? labels = AlertLabels.Read(incident.LabelsJson);
         string? ns = labels?.GetValueOrDefault("namespace");
 
-        int sent = 0;
-
-        foreach (AlertRoutingRule rule in routingRules.Where(r => r.IsEnabled))
+        foreach (AlertRoutingRule rule in rules)
         {
-            if (rule.SuppressIncident)
+            // A suppress rule is not a route: it drops an alert before it becomes an incident,
+            // which is decided where incidents are raised, not here.
+            if (!rule.IsEnabled || rule.SuppressIncident || !rule.CanDeliverThrough(deliverable))
             {
                 continue;
             }
@@ -469,10 +494,11 @@ public class NotificationService(
             }
 
             // The first rule that matches decides where the incident goes, and it goes only
-            // there. It counts as one channel told only if that channel really took it.
+            // there — its all-clear too. It counts as one channel told only if that channel
+            // really took it.
 
             NotificationChannel ruleChannel = deliverable[rule.ChannelId!.Value];
-            bool delivered = await SendAsync(incident, ruleChannel, isFiring: true, ct);
+            bool delivered = await SendAsync(incident, ruleChannel, isFiring, ct);
 
             return new ReNotifyOutcome(Told: delivered ? 1 : 0, Tried: 1);
         }
@@ -480,9 +506,11 @@ public class NotificationService(
         // No rule claimed the incident, so every enabled channel gets it. A channel whose
         // filters skip this incident, or whose delivery failed, was not told and is not counted.
 
+        int sent = 0;
+
         foreach (NotificationChannel channel in channels)
         {
-            if (await SendAsync(incident, channel, isFiring: true, ct))
+            if (await SendAsync(incident, channel, isFiring, ct))
             {
                 sent++;
             }
@@ -740,6 +768,18 @@ public class NotificationService(
             logger.LogWarning("SMTP not configured — skipping email notification for channel {Channel}", channel.Name);
             return ChannelDelivery.Failed(
                 "No SMTP server is set up to send e-mail: add one under the tenant's notification providers.");
+        }
+
+        // The tenant's own mail server is a destination the tenant named, so it is held to the
+        // rule a webhook address is. A setting saved before the rule existed is still in the
+        // database, which is why delivery checks too and not only the page that saves it. The
+        // installation's relay is excepted inside the rule.
+        string? refusal = await SmtpDestination.RefusalAsync(smtpHost, configuration);
+
+        if (refusal is not null)
+        {
+            logger.LogWarning("Refused to deliver an e-mail notification for channel {Channel}: {Reason}", channel.Name, refusal);
+            return ChannelDelivery.Failed(refusal);
         }
 
         string state = isFiring ? "FIRING" : "RESOLVED";

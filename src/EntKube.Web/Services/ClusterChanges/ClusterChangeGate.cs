@@ -56,8 +56,12 @@ public sealed class ClusterChangeGate : IClusterChangeGate
                 "An unattended declaration must say what the work is.", nameof(reason));
         }
 
+        // A declaration inside another one hands back to it when it ends. An API write is declared
+        // for its token on the way in; a step inside it that declares for itself must not leave
+        // the rest of the request undeclared, and so refused, once that step is over.
+        string? outer = _unattendedReason;
         _unattendedReason = reason;
-        return new Undeclare(this, reason);
+        return new Undeclare(this, reason, outer);
     }
 
     public IDisposable DeclareConsequence(string reason)
@@ -446,10 +450,21 @@ public sealed class ClusterChangeGate : IClusterChangeGate
     {
         private readonly ClusterChangeGate _gate;
         private readonly string _reason;
-        public Undeclare(ClusterChangeGate gate, string reason) { _gate = gate; _reason = reason; }
+        private readonly string? _outer;
+
+        public Undeclare(ClusterChangeGate gate, string reason, string? outer)
+        {
+            _gate = gate;
+            _reason = reason;
+            _outer = outer;
+        }
+
         public void Dispose()
         {
-            if (ReferenceEquals(_gate._unattendedReason, _reason)) _gate._unattendedReason = null;
+            if (ReferenceEquals(_gate._unattendedReason, _reason))
+            {
+                _gate._unattendedReason = _outer;
+            }
         }
     }
 }

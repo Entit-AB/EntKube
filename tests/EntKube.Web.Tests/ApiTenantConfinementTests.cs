@@ -194,6 +194,12 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
         + "of the tenant's customers keeps in the portal are not found; a new channel is stamped with the "
         + "token's tenant and no customer, and a deleted one takes only the tenant's routing rules with it.";
 
+    private const string NotificationProviderReach =
+        "NotificationProviderOperationsApi reads, saves and deletes a provider only through "
+        + "NotificationProviderConfigService, whose every query is on the token's TenantId AND the provider "
+        + "type; a new provider is stamped with the token's tenant, and a saved password or client secret is "
+        + "only ever read back from that same tenant's row, so another tenant's secret cannot be reused.";
+
     private const string OnCallReach =
         "OnCallOperationsApi finds a schedule only through OnCallService's query on its Id AND the "
         + "token's TenantId, and a shift (which has no tenant of its own) only through its schedule's "
@@ -551,6 +557,13 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["PUT /api/v1/notification-channels/{channelId}/enabled"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
             ["DELETE /api/v1/notification-channels/{channelId}"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
             ["POST /api/v1/notification-channels/{channelId}/test"] = (TenantReach.ConfinedToTheTokenTenant, NotificationChannelReach),
+            ["GET /api/v1/notification-providers"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
+            ["PUT /api/v1/notification-providers/smtp"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
+            ["POST /api/v1/notification-providers/smtp/test"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
+            ["DELETE /api/v1/notification-providers/smtp"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
+            ["PUT /api/v1/notification-providers/teams-graph"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
+            ["POST /api/v1/notification-providers/teams-graph/test"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
+            ["DELETE /api/v1/notification-providers/teams-graph"] = (TenantReach.ConfinedToTheTokenTenant, NotificationProviderReach),
             ["GET /api/v1/on-call/schedules"] = (TenantReach.ConfinedToTheTokenTenant, OnCallReach),
             ["GET /api/v1/on-call/schedules/{scheduleId}"] = (TenantReach.ConfinedToTheTokenTenant, OnCallReach),
             ["GET /api/v1/on-call/now"] = (TenantReach.ConfinedToTheTokenTenant, OnCallReach),
@@ -750,8 +763,9 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     /// <para>231 → 237 with the six notification channel routes, one read each.</para>
     ///
     /// <para>237 → 246 with the nine on-call routes, one read each.</para>
+    /// <para>246 → 253 with the seven notification-provider routes, one read each.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 246;
+    private const int ApiV1PrincipalReads = 253;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -822,7 +836,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(244, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(251, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

@@ -488,7 +488,8 @@ whose labels cannot be read. Replacing a rule replaces all of it. A telemetry ru
 incident when what it watches crosses `threshold` over `windowMinutes`; a RUM rule needs a RUM site
 with a cluster linked, and its incident is filed on that cluster. Rules a synthetic check or an
 objective owns are listed with `managedBy` and refused (409) here: they are changed on that check's
-or objective's page. Switching a rule off, or deleting it, resolves the incidents it has open.
+or objective's page. Switching a rule off, saving it switched off or deleting it resolves the incidents it has open, and
+moving it to one cluster resolves those it has open on any other: nothing would look at them again.
 
 Notification channels take the Alerting scopes at the Notification Channels page's levels:
 `alerts:read` lists and shows them with their latest deliveries, `alerts:write` switches one on or
@@ -516,6 +517,29 @@ deletes the routing rules that send to it, and the answer names them; what they 
 next rule that matches, or to every switched-on channel. Channels a customer keeps in the portal are
 theirs and are not found here.
 
+The tenant's notification providers — its own mail server and the Microsoft Graph registration
+Teams channels post through — take the Alerting scopes at the Notification Providers page's levels:
+`alerts:read` reads both (`GetNotificationProviders`), `alerts:write` saves and tests either, and
+`alerts:manage` removes them.
+
+```bash
+entkube api GetNotificationProviders --json
+entkube api SaveSmtpProvider --body @smtp.json
+entkube api TestSmtpProvider --body '{"host":"smtp.example.com","port":587,"username":"alerts","recipient":"ops@example.com"}'
+entkube api DeleteSmtpProvider
+```
+
+Neither the mail password nor the client secret is ever answered: `hasPassword` and
+`hasClientSecret` say only that one is saved. Left out of a save or a test, the saved one is used,
+but only while the host, port, username and SSL setting (or the directory and client id) are those
+it was saved for; otherwise it has to be given again (400). A mail server on a loopback, link-local
+or private address is refused (400) before anything is stored or dialled, unless it is the
+installation's own relay or the installation allows private targets (see [webhooks](webhooks.md)). A
+test sends one real e-mail, or asks Entra ID for a token; `succeeded` false is an answer, and
+`problem` is what the server or Entra ID said. Removing the mail server answers
+`fallsBackToInstallation`: whether e-mail now goes out through the installation's mail server, from
+its address, or stops.
+
 The on-call rota takes the Incidents scopes at the On-Call page's levels: `incidents:read` lists
 the schedules with their shifts and says who is on call now (`GetOnCallNow`), `incidents:write`
 writes a shift's handover note, and `incidents:manage` adds, renames, takes out of service and
@@ -536,7 +560,7 @@ register in `subconsultantId`; without one, or with one not in the register, the
 when §18 does not yet allow that person into the customer's environments it is 409. The tenant's
 schedules keep a name each, whatever the case (409).
 
-Expiring a silence, escalation policies and notification providers are not in the API yet.
+Expiring a silence and escalation policies are not in the API yet.
 Escalation is not a per-tenant setting: it is the installation's `Escalation:` configuration.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process

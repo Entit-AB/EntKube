@@ -85,6 +85,23 @@ public class TelemetryAlertRuleService(IDbContextFactory<TelemetryDbContext> dbF
             existing.UpdatedAt = now;
         }
         await db.SaveChangesAsync(ct);
+
+        // Now what the saved rule no longer watches. The evaluator only looks at an enabled rule,
+        // and only on the clusters the rule covers, and an incident's fingerprint names the cluster
+        // it was raised on. So an incident of a rule saved switched off, or on a cluster the rule no
+        // longer covers, would never be looked at again: it would stay open, with no all-clear,
+        // until somebody closed it by hand. It is closed here instead, as the rule's own switch
+        // already did. No cluster means every one of the tenant's, so a rule watching them all
+        // leaves everything to the evaluator.
+        if (!rule.IsEnabled)
+        {
+            await ResolveOpenIncidentsAsync(db, rule.Id, ct);
+        }
+        else if (rule.ClusterId is Guid watched)
+        {
+            await ResolveOpenIncidentsAsync(db, rule.Id, ct, exceptOnCluster: watched);
+        }
+
         return null;
     }
 
@@ -113,12 +130,14 @@ public class TelemetryAlertRuleService(IDbContextFactory<TelemetryDbContext> dbF
     /// touches incidents for currently-enabled rules, so without this an incident firing at the moment a rule
     /// is silenced would linger Active on the board forever with no all-clear.
     /// </summary>
-    internal static async Task ResolveOpenIncidentsAsync(TelemetryDbContext db, Guid ruleId, CancellationToken ct)
+    internal static async Task ResolveOpenIncidentsAsync(
+        TelemetryDbContext db, Guid ruleId, CancellationToken ct, Guid? exceptOnCluster = null)
     {
         string prefix = $"telemetry:{ruleId:N}:";
         DateTime now = DateTime.UtcNow;
         await db.AlertIncidents
             .Where(i => i.Fingerprint.StartsWith(prefix) && i.Status != IncidentStatus.Resolved)
+            .Where(i => exceptOnCluster == null || i.ClusterId != exceptOnCluster)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(i => i.Status, IncidentStatus.Resolved)
                 .SetProperty(i => i.ResolvedAt, now)

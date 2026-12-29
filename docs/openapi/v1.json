@@ -15600,6 +15600,415 @@
         "x-entkube-agent-tier": "write"
       }
     },
+    "/api/v1/notification-providers": {
+      "get": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "The tenant's mail server and Microsoft Graph registration, without their password or client secret.",
+        "description": "Either is null when the tenant has none. `installationHasMailServer` says where e-mail goes while the tenant's mail server is absent or switched off: true, through the installation's own mail server, from its address; false, nowhere.\n\nRequires the `alerts:read` scope.",
+        "operationId": "GetNotificationProviders",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationProvidersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "read"
+      }
+    },
+    "/api/v1/notification-providers/smtp": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Save the tenant's own mail server, which every e-mail notification channel sends through.",
+        "description": "Leave `password` out to keep the saved one: it is kept only while `host`, `port`, `username` and `enableSsl` are those it was saved for, and otherwise has to be given again. `port` is 587 and `enableSsl` true when not given; `isEnabled` stays as it is, or on for a new one. Refused (400) for a host on a loopback, link-local or private address unless it is the installation's own relay or the installation allows private targets, and for a name that does not resolve.\n\nRequires the `alerts:write` scope.",
+        "operationId": "SaveSmtpProvider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SmtpProviderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmtpProviderResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Remove the tenant's own mail server. The answer says where e-mail goes now.",
+        "description": "`fallsBackToInstallation` true: e-mail channels send through the installation's own mail server, from its address, not the tenant's. False: they stop delivering until a mail server is saved again. The saved password goes with it.\n\nRequires the `alerts:manage` scope.",
+        "operationId": "DeleteSmtpProvider",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SmtpProviderRemovedResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/notification-providers/smtp/test": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Send one real e-mail to `recipient` through these mail server settings, as the page's Test button does, and say whether it went.",
+        "description": "Nothing is saved. A password left out is the saved one, on the same terms as saving. `succeeded` false is an answer, not an error: `problem` is what the mail server said. A host the platform may not connect to is refused (400) before anything is dialled.\n\nRequires the `alerts:write` scope.",
+        "operationId": "TestSmtpProvider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SmtpProviderTestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderTestResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/notification-providers/teams-graph": {
+      "put": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Save the Microsoft Graph app registration that Teams channels posting through Graph use.",
+        "description": "`directoryId` is the Entra ID directory's id or domain name, `clientId` the registration's application id. Leave `clientSecret` out to keep the saved one: it is kept only while the directory and client id are those it was saved for. `isEnabled` stays as it is, or on for a new one.\n\nRequires the `alerts:write` scope.",
+        "operationId": "SaveTeamsGraphProvider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamsGraphProviderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamsGraphProviderResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      },
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Remove the tenant's Microsoft Graph registration. Teams channels that post through Graph stop delivering until one is saved again.",
+        "description": "Teams channels on an incoming webhook are not affected. The saved client secret goes with it.\n\nRequires the `alerts:manage` scope.",
+        "operationId": "DeleteTeamsGraphProvider",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive"
+      }
+    },
+    "/api/v1/notification-providers/teams-graph/test": {
+      "post": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "Ask Entra ID for a token with these registration settings, as the page's Test button does, and say whether it gave one.",
+        "description": "Nothing is saved and nothing is posted. A client secret left out is the saved one, on the same terms as saving. `succeeded` false is an answer, not an error: `problem` is what Entra ID said.\n\nRequires the `alerts:write` scope.",
+        "operationId": "TestTeamsGraphProvider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamsGraphProviderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderTestResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "write"
+      }
+    },
     "/api/v1/on-call/schedules": {
       "get": {
         "tags": [
@@ -26158,6 +26567,39 @@
           }
         }
       },
+      "NotificationProvidersResponse": {
+        "required": [
+          "smtp",
+          "teamsGraph",
+          "installationHasMailServer"
+        ],
+        "type": "object",
+        "properties": {
+          "smtp": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmtpProviderResponse"
+              }
+            ]
+          },
+          "teamsGraph": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TeamsGraphProviderResponse"
+              }
+            ]
+          },
+          "installationHasMailServer": {
+            "type": "boolean"
+          }
+        }
+      },
       "OkResponse": {
         "required": [
           "ok"
@@ -27399,6 +27841,24 @@
             ]
           },
           "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "ProviderTestResponse": {
+        "required": [
+          "succeeded",
+          "problem"
+        ],
+        "type": "object",
+        "properties": {
+          "succeeded": {
+            "type": "boolean"
+          },
+          "problem": {
             "type": [
               "null",
               "string"
@@ -29069,6 +29529,186 @@
           }
         }
       },
+      "SmtpProviderInput": {
+        "required": [
+          "host",
+          "port",
+          "from",
+          "username",
+          "password",
+          "enableSsl",
+          "isEnabled"
+        ],
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "port": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "username": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "password": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "enableSsl": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "SmtpProviderRemovedResponse": {
+        "required": [
+          "fallsBackToInstallation"
+        ],
+        "type": "object",
+        "properties": {
+          "fallsBackToInstallation": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SmtpProviderResponse": {
+        "required": [
+          "host",
+          "port",
+          "from",
+          "username",
+          "enableSsl",
+          "hasPassword",
+          "isEnabled",
+          "updatedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "username": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "enableSsl": {
+            "type": "boolean"
+          },
+          "hasPassword": {
+            "type": "boolean"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SmtpProviderTestInput": {
+        "required": [
+          "host",
+          "port",
+          "from",
+          "username",
+          "password",
+          "enableSsl",
+          "recipient"
+        ],
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "port": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "username": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "password": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "enableSsl": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "recipient": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "StorageBindingInput": {
         "required": [
           "storageLinkId",
@@ -29757,6 +30397,69 @@
               "null",
               "string"
             ],
+            "format": "date-time"
+          }
+        }
+      },
+      "TeamsGraphProviderInput": {
+        "required": [
+          "directoryId",
+          "clientId",
+          "clientSecret",
+          "isEnabled"
+        ],
+        "type": "object",
+        "properties": {
+          "directoryId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "clientId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "clientSecret": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "TeamsGraphProviderResponse": {
+        "required": [
+          "directoryId",
+          "clientId",
+          "hasClientSecret",
+          "isEnabled",
+          "updatedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "directoryId": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "hasClientSecret": {
+            "type": "boolean"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
             "format": "date-time"
           }
         }

@@ -93,11 +93,14 @@ Beyond the page:
   putting people on the rota or taking them off, are Manage, as on the On-Call page; no scope reads a notification
   channel's configuration),
   `alerts:read`/`alerts:write`/`alerts:manage` Alerting: View/Edit/Manage (maintenance windows, a cluster's
-  Alertmanager alerts and silences, alert routing rules, telemetry alert rules and notification channels;
+  Alertmanager alerts and silences, alert routing rules, telemetry alert rules, notification channels and
+  the tenant's mail server and Graph registration;
   scheduling and deleting a window, adding a silence, adding, changing and deleting a rule, and switching a
   channel on or off or testing it are Edit, as on the tab; adding and deleting a channel are Manage, as on the
-  Notification Channels page; asking which routing rule would catch an alert is View; no scope reads a
-  channel's address, token or signing secret back; the incident figures are `ops:read`),
+  Notification Channels page; saving and testing a notification provider are Edit and removing one is
+  Manage, as on the Notification Providers page; asking which routing rule would catch an alert is View;
+  no scope reads a channel's address, token or signing secret, or a provider's password or client secret,
+  back; the incident figures are `ops:read`),
   `vms:write` Virtual machines: Edit, `ops:read`/`logs:read` Monitoring: View,
   `ops:write` Monitoring: Edit, `config:read` Cost: View, `config:write` Cost: Manage, the ticket
   scopes as in helpdesk.md. `scim:provision` is installation-wide and asks no tenant role.
