@@ -732,6 +732,11 @@ public class MongoService(
             .FirstOrDefaultAsync(c => c.Id == mongoClusterId && c.TenantId == tenantId, ct)
             ?? throw new InvalidOperationException("MongoDB cluster not found.");
 
+        // Before anything is written down or sent, the version is held to what the data can be
+        // opened with. Nothing above has changed anything, so a refusal here leaves the cluster
+        // exactly as it was.
+        RequireReachableVersion(mongo.MongoVersion, targetVersion);
+
         mongo.MongoVersion = targetVersion;
         mongo.Status = MongoClusterStatus.Upgrading;
         await db.SaveChangesAsync(ct);
@@ -767,6 +772,66 @@ public class MongoService(
                 await (await ClusterFor(mongo.TenantId, mongo.KubernetesClusterId, ct)).ApplyManifestAsync(cronManifest, ct);
             }
         }
+    }
+
+    /// <summary>
+    /// A version a cluster's members can be moved to by changing the version alone: the release
+    /// series they run, a patch either way, or the next series. Anything else is refused.
+    ///
+    /// <para>A MongoDB binary will not start on data files whose feature compatibility version is
+    /// newer than it knows, and the compatibility version moves on with each release. So an older
+    /// series cannot open the data ("UPGRADE PROBLEM: Found an invalid featureCompatibilityVersion
+    /// document"), and a series two releases on cannot either. Reproduced on a real replica set:
+    /// asked for 7.0.14 on 8.0.12, the operator rolled the first member onto 7.0, it crash-looped,
+    /// and the operator stopped there with the set a member short and the cluster Pending. A cluster
+    /// with one member would have been down. The way back to an older release is a restore into a
+    /// new cluster on it.</para>
+    /// </summary>
+    internal static void RequireReachableVersion(string running, string asked)
+    {
+        if (!TryReadSeries(asked, out int askedMajor, out int askedMinor))
+        {
+            throw new InvalidOperationException($"'{asked}' is not a MongoDB version. Give a version such as 8.2.9.");
+        }
+
+        // A version EntKube cannot read for the cluster itself leaves nothing to compare, so the
+        // operator's own refusal is all there is; that was the case before this check, too.
+        if (!TryReadSeries(running, out int runningMajor, out int runningMinor))
+        {
+            return;
+        }
+
+        bool older = askedMajor < runningMajor || (askedMajor == runningMajor && askedMinor < runningMinor);
+
+        if (older)
+        {
+            throw new InvalidOperationException(
+                $"MongoDB {running} cannot be taken back to the older {asked} by changing its version: once its data is at " +
+                $"feature compatibility {runningMajor}.{runningMinor}, {asked} cannot open it. Restore a backup into a new cluster on {asked} instead.");
+        }
+
+        if (askedMajor > runningMajor + 1)
+        {
+            throw new InvalidOperationException(
+                $"MongoDB {running} cannot go straight to {asked}: each release opens only the data of the one before it. " +
+                $"Upgrade to {runningMajor + 1}.0 first, then to {asked}.");
+        }
+    }
+
+    /// <summary>The release series of a version written as major.minor or major.minor.patch.</summary>
+    private static bool TryReadSeries(string? version, out int major, out int minor)
+    {
+        major = 0;
+        minor = 0;
+
+        string[] parts = (version ?? "").Trim().Split('.');
+
+        if (parts.Length is not (2 or 3) || parts.Any(p => p.Length == 0 || !p.All(char.IsAsciiDigit)))
+        {
+            return false;
+        }
+
+        return int.TryParse(parts[0], out major) && int.TryParse(parts[1], out minor);
     }
 
     /// <summary>
