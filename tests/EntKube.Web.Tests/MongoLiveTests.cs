@@ -272,6 +272,111 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
         }
     }
 
+    /// <summary>
+    /// The page's "Upgrade", given an older version than the cluster runs, as its free-text field
+    /// allows. A MongoDB binary will not start on data files whose feature compatibility version is
+    /// newer than it knows, so stepping 8.0 back to 7.0 by changing the version alone can only work
+    /// if the compatibility version is moved back first. What the operator needs afterwards is a
+    /// replica set that still answers with its data in it: either the downgrade is refused before
+    /// anything changes, or it is carried out safely.
+    /// </summary>
+    [Fact]
+    public async Task Asking_for_an_older_version_leaves_a_replica_set_that_still_answers()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpReplicaSetAsync("mongo-downgrade");
+        (MongoService sut, IClusterClient _, Guid tenantId, MongoCluster created, string _, string _, string _) = stage;
+
+        MongoDatabase shop = await sut.CreateDatabaseAsync(tenantId, created.Id, "shop");
+        string shopLogin = (await sut.GetDatabaseCredentialsAsync(tenantId, shop.Id))["CONNECTION_STRING"];
+        (await MongoshAsync(stage, shopLogin, "db.orders.insertOne({ _id: 'kept' }); print('ENTK_WROTE');"))
+            .Should().Contain("ENTK_WROTE");
+
+        string fcv = await AdminMongoshOnPodAsync(stage, (await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(2))).Split('.')[0],
+            "print('ENTK_FCV:' + db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 }).featureCompatibilityVersion.version);");
+        output.WriteLine($"feature compatibility version before: {fcv.Trim()}");
+
+        string outcome;
+
+        try
+        {
+            await sut.UpgradeClusterAsync(tenantId, created.Id, "7.0.14");
+            outcome = "applied";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            outcome = $"refused: {ex.Message}";
+        }
+
+        output.WriteLine($"asking for 7.0.14: {outcome}");
+
+        // Carried out or not, the replica set must settle Running: every member up. A member that
+        // cannot open its data leaves the operator waiting, the set short of a member, and the
+        // cluster Pending.
+        string settled;
+
+        try
+        {
+            await WaitForRunningAsync(stage.Cluster, stage.Ns, stage.Name, outcome == "applied" ? TimeSpan.FromMinutes(8) : TimeSpan.FromMinutes(1));
+            settled = "Running";
+        }
+        catch (TimeoutException ex)
+        {
+            settled = ex.Message;
+        }
+
+        output.WriteLine($"afterwards: {settled}");
+
+        string pods = await stage.Cluster.GetJsonAsync("pods", stage.Ns, $"app={stage.Name}-svc");
+        using (JsonDocument doc = JsonDocument.Parse(pods))
+        {
+            foreach (JsonElement pod in doc.RootElement.GetProperty("items").EnumerateArray())
+            {
+                string podName = pod.GetProperty("metadata").GetProperty("name").GetString()!;
+                string states = string.Join(", ", pod.GetProperty("status").TryGetProperty("containerStatuses", out JsonElement cs)
+                    ? cs.EnumerateArray().Select(c => $"{c.GetProperty("name").GetString()} ready={c.GetProperty("ready").GetBoolean()} restarts={c.GetProperty("restartCount").GetInt32()}")
+                    : []);
+                output.WriteLine($"{podName}: {states}");
+            }
+        }
+
+        // Whatever happened, the data must still be there to read.
+        string read;
+
+        try
+        {
+            string primary = (await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(3))).Split('.')[0];
+            read = await AdminMongoshOnPodAsync(stage, primary,
+                "print('ENTK_ORDERS:' + db.getSiblingDB('shop').orders.countDocuments());");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            read = ex.Message.Split('\n')[0];
+        }
+
+        output.WriteLine($"reading the data afterwards: {read.Trim()}");
+
+        // Both are reported, so a failure says whether the set was short of a member, unreadable,
+        // or both.
+        List<string> problems = [];
+
+        if (settled != "Running")
+        {
+            problems.Add($"not every member can open its data: {settled}");
+        }
+
+        if (!read.Contains("ENTK_ORDERS:1", StringComparison.Ordinal))
+        {
+            problems.Add($"the replica set does not answer with its data: {read.Trim()}");
+        }
+
+        problems.Should().BeEmpty("the replica set must still stand and answer, with its data in it");
+    }
+
     // ── Standing up a replica set ──
 
     /// <summary>
