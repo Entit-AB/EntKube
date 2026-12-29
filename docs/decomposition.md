@@ -1193,10 +1193,12 @@ which is why every existing unattended context was declared as what it already d
 converted to an approval. `PreApproved(policy)` was deliberately **not** added yet: a label that
 implies a policy engine which does not exist would be worse than no label.
 
-Declared today: 26 background scopes, named in `UnattendedDeclarationTests`, plus the two
-authenticated API endpoints that mutate — those declare `api-token:<name>`, because an API request
-has no circuit but does have someone answerable, and it is already the thing the change is
-attributed to. The ratchet is an **upper bound** on purpose: it lists every context that *could*
+Declared today: 26 background scopes, named in `UnattendedDeclarationTests`, plus every
+authenticated API write (POST, PUT, PATCH, DELETE), which declares `api-token:<name>` because an API
+request has no circuit but does have someone answerable, and it is already the thing the change is
+attributed to. The API's token filter makes that declaration for every write it lets through, so a
+route cannot leave it out; reads are never declared, so a read-only token cannot change a cluster
+through a read that happens to reach one (`ApiReachesTheGateTests`). The ratchet is an **upper bound** on purpose: it lists every context that *could*
 act unattended, not every one that does, which is the set worth being able to read in one place.
 
 **The other half was already started: the ungated path is now recorded, which it was not.** The

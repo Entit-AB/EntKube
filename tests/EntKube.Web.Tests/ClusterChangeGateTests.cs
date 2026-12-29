@@ -104,6 +104,25 @@ public class ClusterChangeGateTests
     }
 
     [Fact]
+    public async Task A_declaration_inside_another_hands_back_to_it_when_it_ends()
+    {
+        ClusterChangeGate gate = NewGate();
+
+        // An API write is declared for its token on the way in. If the work inside declares again
+        // for a step of its own, the request is still the token's when that step is over.
+        using IDisposable request = gate.DeclareUnattended("api-token:deploy-bot");
+
+        using (gate.DeclareUnattended("helm-upgrade"))
+        {
+            await gate.AcknowledgeAsync(PatchChange());
+        }
+
+        // Still declared: the inner declaration ending must not end the outer one, or the rest of
+        // the request would be refused halfway through.
+        await gate.AcknowledgeAsync(PatchChange());
+    }
+
+    [Fact]
     public void A_declaration_must_say_what_the_work_is()
     {
         ClusterChangeGate gate = NewGate();
