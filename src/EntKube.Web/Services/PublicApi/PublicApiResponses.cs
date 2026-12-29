@@ -3580,6 +3580,47 @@ public sealed record NotificationChannelDeletedResponse(IReadOnlyList<string> Ro
 public sealed record NotificationChannelTestResponse(bool Delivered, string? Problem);
 
 /// <summary>
+/// The tenant's notification providers, never their password or client secret. Either is null when
+/// the tenant has none; <c>installationHasMailServer</c> says whether e-mail still goes out without
+/// the tenant's own mail server.
+/// </summary>
+public sealed record NotificationProvidersResponse(
+    SmtpProviderResponse? Smtp, TeamsGraphProviderResponse? TeamsGraph, bool InstallationHasMailServer)
+{
+    public static NotificationProvidersResponse From(EntKube.Contracts.Telemetry.NotificationProvidersView view) =>
+        new(view.Smtp is null ? null : SmtpProviderResponse.Of(view.Smtp),
+            view.TeamsGraph is null ? null : TeamsGraphProviderResponse.From(view.TeamsGraph),
+            view.InstallationHasMailServer);
+}
+
+/// <summary>The tenant's mail server. <c>hasPassword</c> says one is saved; the password is never answered.</summary>
+public sealed record SmtpProviderResponse(
+    string Host, int Port, string? From, string? Username, bool EnableSsl, bool HasPassword, bool IsEnabled, DateTime UpdatedAt)
+{
+    // Of, not From: the record has a From of its own, the address its mail is sent from.
+    public static SmtpProviderResponse Of(EntKube.Contracts.Telemetry.SmtpProviderView view) =>
+        new(view.Host, view.Port, view.From, view.Username, view.EnableSsl, view.HasPassword, view.IsEnabled, view.UpdatedAt);
+}
+
+/// <summary>The tenant's Microsoft Graph registration. <c>hasClientSecret</c> says one is saved; the secret is never answered.</summary>
+public sealed record TeamsGraphProviderResponse(
+    string DirectoryId, string ClientId, bool HasClientSecret, bool IsEnabled, DateTime UpdatedAt)
+{
+    public static TeamsGraphProviderResponse From(EntKube.Contracts.Telemetry.TeamsGraphProviderView view) =>
+        new(view.DirectoryId, view.ClientId, view.HasClientSecret, view.IsEnabled, view.UpdatedAt);
+}
+
+/// <summary>Whether a provider test worked, and when it did not, what the server or Entra ID said.</summary>
+public sealed record ProviderTestResponse(bool Succeeded, string? Problem)
+{
+    public static ProviderTestResponse From(EntKube.Contracts.Telemetry.ProviderTestView view) =>
+        new(view.Succeeded, view.Problem);
+}
+
+/// <summary>Where the tenant's e-mail goes now its mail server is removed: through the installation's, or nowhere.</summary>
+public sealed record SmtpProviderRemovedResponse(bool FallsBackToInstallation);
+
+/// <summary>
 /// An on-call schedule and its shifts, earliest first. <c>isEnabled</c> false is a rota taken out of
 /// service: nobody on it is found when the platform asks who is on call.
 /// </summary>

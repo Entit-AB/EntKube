@@ -3739,6 +3739,19 @@ public sealed record NotificationChannelTestResponse
     public string? Problem { get; init; }
 }
 
+/// <summary>The <c>NotificationProvidersResponse</c> schema, as the document defines it.</summary>
+public sealed record NotificationProvidersResponse
+{
+    [JsonPropertyName("smtp")]
+    public object? Smtp { get; init; }
+
+    [JsonPropertyName("teamsGraph")]
+    public object? TeamsGraph { get; init; }
+
+    [JsonPropertyName("installationHasMailServer")]
+    public bool InstallationHasMailServer { get; init; }
+}
+
 /// <summary>The <c>OkResponse</c> schema, as the document defines it.</summary>
 public sealed record OkResponse
 {
@@ -4355,6 +4368,16 @@ public sealed record ProblemDetails
 
     [JsonPropertyName("instance")]
     public string? Instance { get; init; }
+}
+
+/// <summary>The <c>ProviderTestResponse</c> schema, as the document defines it.</summary>
+public sealed record ProviderTestResponse
+{
+    [JsonPropertyName("succeeded")]
+    public bool Succeeded { get; init; }
+
+    [JsonPropertyName("problem")]
+    public string? Problem { get; init; }
 }
 
 /// <summary>The <c>RabbitMQBindingInput</c> schema, as the document defines it.</summary>
@@ -5206,6 +5229,91 @@ public sealed record SloResponse
     public bool IsBreached { get; init; }
 }
 
+/// <summary>The <c>SmtpProviderInput</c> schema, as the document defines it.</summary>
+public sealed record SmtpProviderInput
+{
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("port")]
+    public int? Port { get; init; }
+
+    [JsonPropertyName("from")]
+    public string? From { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("password")]
+    public string? Password { get; init; }
+
+    [JsonPropertyName("enableSsl")]
+    public bool? EnableSsl { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool? IsEnabled { get; init; }
+}
+
+/// <summary>The <c>SmtpProviderRemovedResponse</c> schema, as the document defines it.</summary>
+public sealed record SmtpProviderRemovedResponse
+{
+    [JsonPropertyName("fallsBackToInstallation")]
+    public bool FallsBackToInstallation { get; init; }
+}
+
+/// <summary>The <c>SmtpProviderResponse</c> schema, as the document defines it.</summary>
+public sealed record SmtpProviderResponse
+{
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("port")]
+    public int Port { get; init; }
+
+    [JsonPropertyName("from")]
+    public string? From { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("enableSsl")]
+    public bool EnableSsl { get; init; }
+
+    [JsonPropertyName("hasPassword")]
+    public bool HasPassword { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool IsEnabled { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
+}
+
+/// <summary>The <c>SmtpProviderTestInput</c> schema, as the document defines it.</summary>
+public sealed record SmtpProviderTestInput
+{
+    [JsonPropertyName("host")]
+    public string? Host { get; init; }
+
+    [JsonPropertyName("port")]
+    public int? Port { get; init; }
+
+    [JsonPropertyName("from")]
+    public string? From { get; init; }
+
+    [JsonPropertyName("username")]
+    public string? Username { get; init; }
+
+    [JsonPropertyName("password")]
+    public string? Password { get; init; }
+
+    [JsonPropertyName("enableSsl")]
+    public bool? EnableSsl { get; init; }
+
+    [JsonPropertyName("recipient")]
+    public string? Recipient { get; init; }
+}
+
 /// <summary>The <c>StorageBindingInput</c> schema, as the document defines it.</summary>
 public sealed record StorageBindingInput
 {
@@ -5531,6 +5639,41 @@ public sealed record SyntheticCheckResponse
 
     [JsonPropertyName("lastRunAt")]
     public DateTime? LastRunAt { get; init; }
+}
+
+/// <summary>The <c>TeamsGraphProviderInput</c> schema, as the document defines it.</summary>
+public sealed record TeamsGraphProviderInput
+{
+    [JsonPropertyName("directoryId")]
+    public string? DirectoryId { get; init; }
+
+    [JsonPropertyName("clientId")]
+    public string? ClientId { get; init; }
+
+    [JsonPropertyName("clientSecret")]
+    public string? ClientSecret { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool? IsEnabled { get; init; }
+}
+
+/// <summary>The <c>TeamsGraphProviderResponse</c> schema, as the document defines it.</summary>
+public sealed record TeamsGraphProviderResponse
+{
+    [JsonPropertyName("directoryId")]
+    public string? DirectoryId { get; init; }
+
+    [JsonPropertyName("clientId")]
+    public string? ClientId { get; init; }
+
+    [JsonPropertyName("hasClientSecret")]
+    public bool HasClientSecret { get; init; }
+
+    [JsonPropertyName("isEnabled")]
+    public bool IsEnabled { get; init; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; init; }
 }
 
 /// <summary>The <c>TelemetryRuleEnabledInput</c> schema, as the document defines it.</summary>
@@ -6663,11 +6806,31 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/notification-providers/smtp</c></summary>
+    public async Task<ApiResponse<SmtpProviderRemovedResponse>> DeleteSmtpProviderAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers/smtp";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse<SmtpProviderRemovedResponse>.From(result);
+    }
+
     /// <summary><c>DELETE /api/v1/storage-links/{storageLinkId}</c></summary>
     public async Task<ApiResponse> DeleteStorageLinkAsync(
         Guid storageLinkId, CancellationToken ct = default)
     {
         string path = $"/api/v1/storage-links/{Uri.EscapeDataString(storageLinkId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
+    /// <summary><c>DELETE /api/v1/notification-providers/teams-graph</c></summary>
+    public async Task<ApiResponse> DeleteTeamsGraphProviderAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers/teams-graph";
 
         ApiResult result = await transport.DeleteAsync(path, ct);
         return ApiResponse.From(result);
@@ -6888,6 +7051,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.GetAsync(path, ct);
         return ApiResponse<NotificationChannelResponse>.From(result);
+    }
+
+    /// <summary><c>GET /api/v1/notification-providers</c></summary>
+    public async Task<ApiResponse<NotificationProvidersResponse>> GetNotificationProvidersAsync(
+        CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers";
+
+        ApiResult result = await transport.GetAsync(path, ct);
+        return ApiResponse<NotificationProvidersResponse>.From(result);
     }
 
     /// <summary><c>GET /api/v1/on-call/now</c></summary>
@@ -7972,6 +8145,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse.From(result);
     }
 
+    /// <summary><c>PUT /api/v1/notification-providers/smtp</c></summary>
+    public async Task<ApiResponse<SmtpProviderResponse>> SaveSmtpProviderAsync(
+        SmtpProviderInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers/smtp";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<SmtpProviderResponse>.From(result);
+    }
+
+    /// <summary><c>PUT /api/v1/notification-providers/teams-graph</c></summary>
+    public async Task<ApiResponse<TeamsGraphProviderResponse>> SaveTeamsGraphProviderAsync(
+        TeamsGraphProviderInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers/teams-graph";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Put, path, body, ct);
+        return ApiResponse<TeamsGraphProviderResponse>.From(result);
+    }
+
     /// <summary><c>GET /api/v1/apps/{appId}/environments/{environmentId}/autoscalers/scan</c></summary>
     public async Task<ApiResponse<AutoscalerScanResponse>> ScanAutoscalersAsync(
         Guid appId, Guid environmentId, CancellationToken ct = default)
@@ -8395,6 +8588,26 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
 
         ApiResult result = await transport.PostAsync(path, ct);
         return ApiResponse<NotificationChannelTestResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/notification-providers/smtp/test</c></summary>
+    public async Task<ApiResponse<ProviderTestResponse>> TestSmtpProviderAsync(
+        SmtpProviderTestInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers/smtp/test";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ProviderTestResponse>.From(result);
+    }
+
+    /// <summary><c>POST /api/v1/notification-providers/teams-graph/test</c></summary>
+    public async Task<ApiResponse<ProviderTestResponse>> TestTeamsGraphProviderAsync(
+        TeamsGraphProviderInput body, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/notification-providers/teams-graph/test";
+
+        ApiResult result = await transport.SendJsonAsync(HttpMethod.Post, path, body, ct);
+        return ApiResponse<ProviderTestResponse>.From(result);
     }
 
     /// <summary><c>POST /api/v1/clusters/{clusterId}/components/{componentId}/uninstall</c></summary>

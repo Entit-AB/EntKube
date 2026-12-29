@@ -3412,6 +3412,102 @@ public static class PublicApiEndpoints
             .WithDescription("The message goes to the channel's stored destination, switched on or not, and is a real message: whoever reads that channel sees it. `delivered` false is an answer, not an error: `problem` says why — what the receiver answered, why the destination was refused, or that no mail server is set up — with the channel's configuration taken out. Nothing is recorded under an incident.")
             .RequireApiScope("TestNotificationChannel", ApiScopes.AlertsWrite);
 
+        // ── Notification providers (the Notification Providers page) ──
+        //
+        // How the tenant's alerts leave by e-mail and by Teams: its own mail server, and the Microsoft
+        // Graph registration Teams channels post through. At the page's levels, on Alerting: reading is
+        // alerts:read (View); saving and testing is alerts:write (Edit), as is switching either off;
+        // removing one is alerts:manage (Manage). A password or client secret is given on a save or a
+        // test and never answered; left out, the saved one is used only for the server or registration
+        // it was saved for. A mail server the platform may not connect to is refused before anything is
+        // stored or dialled.
+
+        api.MapGet("/notification-providers",
+            async Task<Ok<NotificationProvidersResponse>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return TypedResults.Ok(NotificationProvidersResponse.From(await providers.GetAsync(tenantId, ct)));
+        }).WithSummary("The tenant's mail server and Microsoft Graph registration, without their password or client secret.")
+            .WithDescription("Either is null when the tenant has none. `installationHasMailServer` says where e-mail goes while the tenant's mail server is absent or switched off: true, through the installation's own mail server, from its address; false, nowhere.")
+            .RequireApiScope("GetNotificationProviders", ApiScopes.AlertsRead);
+
+        api.MapPut("/notification-providers/smtp",
+            async Task<Results<Ok<SmtpProviderResponse>, NotFound, ProblemHttpResult>> (
+            SmtpProviderInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await providers.SaveSmtpAsync(
+                principal.TenantId, input.ToSettings(), $"api-token:{principal.TokenName}", ct), SmtpProviderResponse.Of);
+        }).WithSummary("Save the tenant's own mail server, which every e-mail notification channel sends through.")
+            .WithDescription("Leave `password` out to keep the saved one: it is kept only while `host`, `port`, `username` and `enableSsl` are those it was saved for, and otherwise has to be given again. `port` is 587 and `enableSsl` true when not given; `isEnabled` stays as it is, or on for a new one. Refused (400) for a host on a loopback, link-local or private address unless it is the installation's own relay or the installation allows private targets, and for a name that does not resolve.")
+            .RequireApiScope("SaveSmtpProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/notification-providers/smtp/test",
+            async Task<Results<Ok<ProviderTestResponse>, NotFound, ProblemHttpResult>> (
+            SmtpProviderTestInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.TestSmtpAsync(tenantId, input.ToSettings(), input.Recipient, ct),
+                ProviderTestResponse.From);
+        }).WithSummary("Send one real e-mail to `recipient` through these mail server settings, as the page's Test button does, and say whether it went.")
+            .WithDescription("Nothing is saved. A password left out is the saved one, on the same terms as saving. `succeeded` false is an answer, not an error: `problem` is what the mail server said. A host the platform may not connect to is refused (400) before anything is dialled.")
+            .RequireApiScope("TestSmtpProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/notification-providers/smtp",
+            async Task<Results<Ok<SmtpProviderRemovedResponse>, NotFound, ProblemHttpResult>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.DeleteSmtpAsync(tenantId, ct),
+                removed => new SmtpProviderRemovedResponse(removed.FallsBackToInstallation));
+        }).WithSummary("Remove the tenant's own mail server. The answer says where e-mail goes now.")
+            .WithDescription("`fallsBackToInstallation` true: e-mail channels send through the installation's own mail server, from its address, not the tenant's. False: they stop delivering until a mail server is saved again. The saved password goes with it.")
+            .RequireApiScope("DeleteSmtpProvider", ApiScopes.AlertsManage);
+
+        api.MapPut("/notification-providers/teams-graph",
+            async Task<Results<Ok<TeamsGraphProviderResponse>, NotFound, ProblemHttpResult>> (
+            TeamsGraphProviderInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            ApiTokenPrincipal principal = ctx.GetApiPrincipal()!;
+
+            return IncidentAnswer(await providers.SaveTeamsGraphAsync(
+                principal.TenantId, input.ToSettings(), $"api-token:{principal.TokenName}", ct), TeamsGraphProviderResponse.From);
+        }).WithSummary("Save the Microsoft Graph app registration that Teams channels posting through Graph use.")
+            .WithDescription("`directoryId` is the Entra ID directory's id or domain name, `clientId` the registration's application id. Leave `clientSecret` out to keep the saved one: it is kept only while the directory and client id are those it was saved for. `isEnabled` stays as it is, or on for a new one.")
+            .RequireApiScope("SaveTeamsGraphProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapPost("/notification-providers/teams-graph/test",
+            async Task<Results<Ok<ProviderTestResponse>, NotFound, ProblemHttpResult>> (
+            TeamsGraphProviderInput input, HttpContext ctx,
+            EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.TestTeamsGraphAsync(tenantId, input.ToSettings(), ct),
+                ProviderTestResponse.From);
+        }).WithSummary("Ask Entra ID for a token with these registration settings, as the page's Test button does, and say whether it gave one.")
+            .WithDescription("Nothing is saved and nothing is posted. A client secret left out is the saved one, on the same terms as saving. `succeeded` false is an answer, not an error: `problem` is what Entra ID said.")
+            .RequireApiScope("TestTeamsGraphProvider", ApiScopes.AlertsWrite, StatusCodes.Status400BadRequest);
+
+        api.MapDelete("/notification-providers/teams-graph",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            HttpContext ctx, EntKube.Contracts.Telemetry.INotificationProviderOperations providers, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await providers.DeleteTeamsGraphAsync(tenantId, ct));
+        }).WithSummary("Remove the tenant's Microsoft Graph registration. Teams channels that post through Graph stop delivering until one is saved again.")
+            .WithDescription("Teams channels on an incoming webhook are not affected. The saved client secret goes with it.")
+            .RequireApiScope("DeleteTeamsGraphProvider", ApiScopes.AlertsManage);
+
         // ── On-call (the On-Call page) ──
         //
         // The tenant's rota: schedules, and shifts saying who is on call when and how to reach them.
@@ -4993,6 +5089,29 @@ public static class PublicApiEndpoints
 
     /// <summary>A shift's handover note; null or empty clears it.</summary>
     public sealed record OnCallHandoverInput(string? Notes);
+
+    /// <summary>The tenant's mail server as it should be. <c>password</c> left out keeps the saved one for the same server.</summary>
+    public sealed record SmtpProviderInput(
+        string? Host, int? Port, string? From, string? Username, string? Password, bool? EnableSsl, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Telemetry.SmtpProviderSettings ToSettings() =>
+            new(Host, Port, From, Username, Password, EnableSsl, IsEnabled);
+    }
+
+    /// <summary>Mail server settings to test, and who the test e-mail goes to.</summary>
+    public sealed record SmtpProviderTestInput(
+        string? Host, int? Port, string? From, string? Username, string? Password, bool? EnableSsl, string? Recipient)
+    {
+        public EntKube.Contracts.Telemetry.SmtpProviderSettings ToSettings() =>
+            new(Host, Port, From, Username, Password, EnableSsl, null);
+    }
+
+    /// <summary>The Microsoft Graph registration as it should be. <c>clientSecret</c> left out keeps the saved one for the same registration.</summary>
+    public sealed record TeamsGraphProviderInput(string? DirectoryId, string? ClientId, string? ClientSecret, bool? IsEnabled)
+    {
+        public EntKube.Contracts.Telemetry.TeamsGraphProviderSettings ToSettings() =>
+            new(DirectoryId, ClientId, ClientSecret, IsEnabled);
+    }
 
     /// <summary>
     /// A request about an incident, a maintenance window or a silence as an answer: not the tenant's
