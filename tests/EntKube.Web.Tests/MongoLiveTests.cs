@@ -23,8 +23,10 @@ namespace EntKube.Web.Tests;
 ///
 /// <para>These no-op unless <c>ENTKUBE_MONGO_TEST_KUBECONFIG</c> names a kubeconfig file. The
 /// cluster needs the MongoDB Community Operator (chart <c>mongodb/community-operator</c>) watching
-/// every namespace. The namespace each run makes is left behind for inspection; the kind cluster is
-/// disposable.</para>
+/// every namespace. The restore test also needs an S3 store at
+/// <c>seaweedfs.s3.svc.cluster.local:8333</c> with a bucket <c>mongo-backups</c> (access key
+/// <c>entkube</c>, secret key <c>entkube-repro-secret</c>). The namespace each run makes is left
+/// behind for inspection; the kind cluster is disposable.</para>
 /// </summary>
 public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
 {
@@ -207,13 +209,76 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
             .Should().Be(after["PASSWORD"], "the rotation delivers what it stored");
     }
 
+    /// <summary>
+    /// The page's "Restore", of a backup taken before a database was added and before another
+    /// database's password was rotated. A backup is a dump of the whole deployment, the admin
+    /// database's users with it, and it is put back with <c>mongorestore --drop</c>. What the people
+    /// using these databases need afterwards is that the logins EntKube handed out — the ones in the
+    /// vault and in each database's Secret — still log in.
+    /// </summary>
+    [Fact]
+    public async Task A_restore_keeps_the_logins_handed_out_since_the_backup()
+    {
+        if (string.IsNullOrWhiteSpace(KubeconfigPath))
+        {
+            return;
+        }
+
+        Stage stage = await StandUpReplicaSetAsync("mongo-restore", withBackupStorage: true);
+        (MongoService sut, IClusterClient _, Guid tenantId, MongoCluster created, string _, string _, string _) = stage;
+
+        // Before the backup: a database with one order in it.
+        MongoDatabase shop = await sut.CreateDatabaseAsync(tenantId, created.Id, "shop");
+        string shopAtBackup = (await sut.GetDatabaseCredentialsAsync(tenantId, shop.Id))["CONNECTION_STRING"];
+        (await MongoshAsync(stage, shopAtBackup, "db.orders.insertOne({ _id: 'before' }); print('ENTK_WROTE');"))
+            .Should().Contain("ENTK_WROTE");
+
+        MongoBackup backup = await sut.BackupAsync(tenantId, created.Id);
+        await WaitForJobAsync(stage, backup.Name, TimeSpan.FromMinutes(10));
+
+        // After the backup: another database, and the first one's password rotated.
+        MongoDatabase reports = await sut.CreateDatabaseAsync(tenantId, created.Id, "reports");
+        await sut.RotateDatabasePasswordAsync(tenantId, created.Id, shop.Id);
+
+        string shopNow = (await sut.GetDatabaseCredentialsAsync(tenantId, shop.Id))["CONNECTION_STRING"];
+        string reportsNow = (await sut.GetDatabaseCredentialsAsync(tenantId, reports.Id))["CONNECTION_STRING"];
+
+        HashSet<string> jobsBefore = await JobNamesAsync(stage);
+        await sut.RestoreAsync(tenantId, created.Id, backup.Id);
+
+        string restoreJob = await WaitForNewJobAsync(stage, jobsBefore, $"{stage.Name}-restore-", TimeSpan.FromMinutes(2));
+        await WaitForJobAsync(stage, restoreJob, TimeSpan.FromMinutes(10));
+
+        // The data came back: that part of a restore is not in question.
+        string primaryPod = (await WaitForPrimaryAsync(stage, TimeSpan.FromMinutes(5))).Split('.')[0];
+        (await AdminMongoshOnPodAsync(stage, primaryPod,
+            "print('ENTK_ORDERS:' + db.getSiblingDB('shop').orders.countDocuments());"))
+            .Should().Contain("ENTK_ORDERS:1");
+
+        // Who still logs in, with what EntKube has handed out.
+        string shopLogin = await LoginAsync(stage, shopNow);
+        string reportsLogin = await LoginAsync(stage, reportsNow);
+        string users = await AdminMongoshOnPodAsync(stage, primaryPod,
+            "print('ENTK_USERS:' + JSON.stringify(db.getSiblingDB('admin').getUsers().users.map(u => u.user)));");
+
+        output.WriteLine($"shop's current password after the restore: {shopLogin}");
+        output.WriteLine($"reports' owner after the restore: {reportsLogin}");
+        output.WriteLine($"users after the restore: {users.Trim()}");
+
+        using (new FluentAssertions.Execution.AssertionScope())
+        {
+            shopLogin.Should().Contain("ENTK_IN", "the password in the vault and the Secret is the one the app logs in with");
+            reportsLogin.Should().Contain("ENTK_IN", "a database added after the backup keeps its owner");
+        }
+    }
+
     // ── Standing up a replica set ──
 
     /// <summary>
     /// A tenant, a Kubernetes cluster with the operator installed and its kubeconfig in the vault,
     /// and a three-member replica set created through the service the way the page does, running.
     /// </summary>
-    private async Task<Stage> StandUpReplicaSetAsync(string prefix)
+    private async Task<Stage> StandUpReplicaSetAsync(string prefix, bool withBackupStorage = false)
     {
         string kubeconfig = await File.ReadAllTextAsync(KubeconfigPath!);
 
@@ -222,6 +287,7 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
         string name = $"orders{suffix}";
 
         Guid tenantId = Guid.NewGuid(), envId = Guid.NewGuid(), clusterId = Guid.NewGuid();
+        Guid? storageLinkId = withBackupStorage ? Guid.NewGuid() : null;
 
         using (ApplicationDbContext db = testDb.CreateContext())
         {
@@ -238,12 +304,29 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
                 Namespace = "mongodb-system", Status = Data.ComponentStatus.Installed,
             });
 
+            // Backups go to the S3 store in the cluster, as a storage link the tenant set up.
+            if (storageLinkId is Guid link)
+            {
+                db.StorageLinks.Add(new StorageLink
+                {
+                    Id = link, TenantId = tenantId, EnvironmentId = envId, Provider = StorageProvider.MinIO,
+                    Name = "repro backups", Endpoint = "http://seaweedfs.s3.svc.cluster.local:8333",
+                    BucketName = "mongo-backups", Region = "us-east-1",
+                });
+            }
+
             await db.SaveChangesAsync();
         }
 
         VaultService vault = testDb.CreateVaultService();
         await vault.InitializeVaultAsync(tenantId);
         await testDb.SeedKubeconfigAsync(vault, tenantId, clusterId, kubeconfig);
+
+        if (storageLinkId is Guid linked)
+        {
+            await vault.SetStorageLinkSecretAsync(tenantId, linked, "ACCESS_KEY", "entkube");
+            await vault.SetStorageLinkSecretAsync(tenantId, linked, "SECRET_KEY", "entkube-repro-secret");
+        }
 
         ClusterChangeGate gate = new ClusterChangeGate(new ConfigurationBuilder().Build(), NullLogger<ClusterChangeGate>.Instance);
         unattended = gate.DeclareUnattended("mongo-live-test");
@@ -262,7 +345,7 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
 
         MongoCluster created = await sut.CreateClusterAsync(
             tenantId, clusterId, name, ns, members: 3, storageSize: "1Gi",
-            storageLinkId: null, backupSchedule: null, mongoVersion: "8.0.12");
+            storageLinkId: storageLinkId, backupSchedule: null, mongoVersion: "8.0.12");
 
         await WaitForRunningAsync(cluster, ns, name, TimeSpan.FromMinutes(15));
 
@@ -356,6 +439,89 @@ public sealed class MongoLiveTests(ITestOutputHelper output) : IDisposable
         }
 
         throw new TimeoutException($"No primary within {limit.TotalSeconds:F0}s; last answer: {last}");
+    }
+
+    // ── Jobs: backups and restores ──
+
+    /// <summary>Waits until a Job has succeeded, or fails with what it reported when it failed or ran out of time.</summary>
+    private async Task WaitForJobAsync(Stage stage, string job, TimeSpan limit)
+    {
+        Stopwatch waited = Stopwatch.StartNew();
+        string last = "";
+
+        while (waited.Elapsed < limit)
+        {
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(await stage.Cluster.GetJsonAsync($"job.batch/{job}", stage.Ns));
+                JsonElement status = doc.RootElement.GetProperty("status");
+                int succeeded = status.TryGetProperty("succeeded", out JsonElement s) ? s.GetInt32() : 0;
+                int failed = status.TryGetProperty("failed", out JsonElement f) ? f.GetInt32() : 0;
+                last = $"succeeded {succeeded}, failed {failed}";
+
+                if (succeeded > 0)
+                {
+                    output.WriteLine($"job {job} succeeded after {waited.Elapsed.TotalSeconds:F0}s");
+                    return;
+                }
+
+                if (failed > 0 && !status.TryGetProperty("active", out _))
+                {
+                    throw new InvalidOperationException($"Job {job} failed: {status}");
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not InvalidOperationException)
+            {
+                last = ex.Message;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5));
+        }
+
+        throw new TimeoutException($"Job {job} did not succeed within {limit.TotalMinutes:F0} minutes; last: {last}");
+    }
+
+    private static async Task<HashSet<string>> JobNamesAsync(Stage stage)
+    {
+        using JsonDocument doc = JsonDocument.Parse(await stage.Cluster.GetJsonAsync("jobs.batch", stage.Ns));
+
+        return doc.RootElement.GetProperty("items").EnumerateArray()
+            .Select(j => j.GetProperty("metadata").GetProperty("name").GetString()!)
+            .ToHashSet();
+    }
+
+    /// <summary>The Job that appeared since <paramref name="before"/> and whose name starts as given.</summary>
+    private static async Task<string> WaitForNewJobAsync(Stage stage, HashSet<string> before, string prefix, TimeSpan limit)
+    {
+        Stopwatch waited = Stopwatch.StartNew();
+
+        while (waited.Elapsed < limit)
+        {
+            string? found = (await JobNamesAsync(stage)).FirstOrDefault(n => !before.Contains(n) && n.StartsWith(prefix, StringComparison.Ordinal));
+
+            if (found is not null)
+            {
+                return found;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(3));
+        }
+
+        throw new TimeoutException($"No Job named {prefix}… appeared within {limit.TotalSeconds:F0}s.");
+    }
+
+    /// <summary>Whether a connection string logs in and reads: ENTK_IN if it does, the refusal if not.</summary>
+    private async Task<string> LoginAsync(Stage stage, string connectionString)
+    {
+        try
+        {
+            string said = await MongoshAsync(stage, connectionString, "db.getCollectionNames(); print('ENTK_IN');");
+            return said.Contains("ENTK_IN", StringComparison.Ordinal) ? "ENTK_IN" : said.Trim().Split('\n')[0];
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ex.Message.Split('\n')[0];
+        }
     }
 
     // ── Talking to the replica set ──
