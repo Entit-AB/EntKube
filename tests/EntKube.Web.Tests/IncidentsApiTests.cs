@@ -15,7 +15,7 @@ namespace EntKube.Web.Tests;
 /// agent on call can do what an operator does on the Incidents page and the Alerts tab: read one
 /// incident with its notes and where it was sent, see the open incidents grouped by cause, read the
 /// alerting figures, acknowledge, resolve, assign, annotate and re-send an incident, schedule and
-/// end a maintenance window, and read and add silences on a cluster.
+/// end a maintenance window, and read, add and end silences on a cluster.
 ///
 /// <para>The story: one tenant runs a production cluster with kube-prometheus-stack, and a lab
 /// cluster with nothing to ask. On production, "ApiDown" is firing on two pods (two active
@@ -719,6 +719,30 @@ public sealed class IncidentsApiTests : IDisposable
         tooLong.Should().Be(HttpStatusCode.BadRequest);
         noComment.Should().Be(HttpStatusCode.BadRequest);
         longComment.Should().Be(HttpStatusCode.BadRequest);
+        readOnly.Should().Be(HttpStatusCode.Forbidden);
+        theirs.Should().Be(HttpStatusCode.NotFound);
+        lab.Should().Be(HttpStatusCode.Conflict, labRaw);
+        production.Should().Be(HttpStatusCode.UnprocessableEntity, productionRaw);
+        productionRaw.Should().Contain("kubeconfig");
+    }
+
+    /// <summary>
+    /// Ending a silence early is the Alerting tab's Edit, as making one is. A stranger's cluster is
+    /// not found; ours with no Prometheus has no Alertmanager (a clash); production gets as far as
+    /// reading its silences, which here ends at the missing kubeconfig. What is decided once
+    /// Alertmanager answers is <see cref="SilenceExpiryTests"/>'.
+    /// </summary>
+    [Fact]
+    public async Task ExpireSilence_IsAlertingEdit_AndGoesToTheTenantsAlertmanager()
+    {
+        Guid silenceId = Guid.NewGuid();
+        string url = $"/api/v1/clusters/{productionId}/silences/{silenceId}";
+
+        (HttpStatusCode readOnly, _, _) = await CallAsync("DELETE", url, ApiScopes.AlertsRead);
+        (HttpStatusCode theirs, _, _) = await CallAsync("DELETE", $"/api/v1/clusters/{strangerClusterId}/silences/{silenceId}", ApiScopes.AlertsWrite);
+        (HttpStatusCode lab, _, string labRaw) = await CallAsync("DELETE", $"/api/v1/clusters/{labId}/silences/{silenceId}", ApiScopes.AlertsWrite);
+        (HttpStatusCode production, _, string productionRaw) = await CallAsync("DELETE", url, ApiScopes.AlertsWrite);
+
         readOnly.Should().Be(HttpStatusCode.Forbidden);
         theirs.Should().Be(HttpStatusCode.NotFound);
         lab.Should().Be(HttpStatusCode.Conflict, labRaw);

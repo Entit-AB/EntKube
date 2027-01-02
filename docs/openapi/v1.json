@@ -14325,7 +14325,7 @@
           "EntKube.Web"
         ],
         "summary": "Silence alerts on a cluster from now for a number of hours: Alertmanager tells nobody about an alert carrying every label given.",
-        "description": "`matchers` are 1 to 10 labels, each with the exact value an alert must carry, such as {\"name\":\"alertname\",\"value\":\"ApiDown\"}; a regular expression or a not-equal is not taken, as the page offers neither. `durationHours` is 1 to 168 (2 when not given), `comment` says why in 1 to 500 characters, and the silence is made by api-token:{the token's name}. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422). Expiring a silence early is not in the API yet.\n\nRequires the `alerts:write` scope.",
+        "description": "`matchers` are 1 to 10 labels, each with the exact value an alert must carry, such as {\"name\":\"alertname\",\"value\":\"ApiDown\"}; a regular expression or a not-equal is not taken, as the page offers neither. `durationHours` is 1 to 168 (2 when not given), `comment` says why in 1 to 500 characters, and the silence is made by api-token:{the token's name}. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422). `ExpireSilence` ends one early.\n\nRequires the `alerts:write` scope.",
         "operationId": "CreateSilence",
         "parameters": [
           {
@@ -14410,6 +14410,89 @@
           { }
         ],
         "x-entkube-agent-tier": "write"
+      }
+    },
+    "/api/v1/clusters/{clusterId}/silences/{silenceId}": {
+      "delete": {
+        "tags": [
+          "EntKube.Web"
+        ],
+        "summary": "End a silence now: the alerts it kept quiet come through again at once.",
+        "description": "`silenceId` is the silence's `id` from `ListSilences`. It stays in that list with `state` expired. One that has already ended is refused (409), so the answer never says it was ended when nothing changed; one the cluster's Alertmanager does not hold is not found (404), as is a cluster that is not the tenant's. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422).\n\nRequires the `alerts:write` scope.",
+        "operationId": "ExpireSilence",
+        "parameters": [
+          {
+            "name": "clusterId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "silenceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          { }
+        ],
+        "x-entkube-agent-tier": "destructive",
+        "x-entkube-agent-note": "ending a silence lets every alert it kept quiet reach people at once, and an ended silence cannot be taken back, only made again"
       }
     },
     "/api/v1/alert-routing-rules": {

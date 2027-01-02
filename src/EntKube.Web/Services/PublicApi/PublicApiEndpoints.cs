@@ -3149,9 +3149,27 @@ public static class PublicApiEndpoints
                     input.DurationHours, input.Comment),
                 $"api-token:{principal.TokenName}", ct));
         }).WithSummary("Silence alerts on a cluster from now for a number of hours: Alertmanager tells nobody about an alert carrying every label given.")
-            .WithDescription("`matchers` are 1 to 10 labels, each with the exact value an alert must carry, such as {\"name\":\"alertname\",\"value\":\"ApiDown\"}; a regular expression or a not-equal is not taken, as the page offers neither. `durationHours` is 1 to 168 (2 when not given), `comment` says why in 1 to 500 characters, and the silence is made by api-token:{the token's name}. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422). Expiring a silence early is not in the API yet.")
+            .WithDescription("`matchers` are 1 to 10 labels, each with the exact value an alert must carry, such as {\"name\":\"alertname\",\"value\":\"ApiDown\"}; a regular expression or a not-equal is not taken, as the page offers neither. `durationHours` is 1 to 168 (2 when not given), `comment` says why in 1 to 500 characters, and the silence is made by api-token:{the token's name}. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422). `ExpireSilence` ends one early.")
             .RequireApiScope("CreateSilence", ApiScopes.AlertsWrite,
                 StatusCodes.Status400BadRequest, StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
+
+        // Ending a silence early: what Alertmanager calls "Expire". It lets alerts through rather
+        // than keeping them quiet, and the same silence can be made again; but it is a DELETE, and
+        // every DELETE is destructive to an agent, so each call repeats the silence's id.
+        api.MapDelete("/clusters/{clusterId:guid}/silences/{silenceId:guid}",
+            async Task<Results<NoContent, NotFound, ProblemHttpResult>> (
+            Guid clusterId, Guid silenceId, HttpContext ctx,
+            EntKube.Contracts.Telemetry.IIncidentOperations incidents, CancellationToken ct) =>
+        {
+            Guid tenantId = ctx.GetApiPrincipal()!.TenantId;
+
+            return IncidentAnswer(await incidents.ExpireSilenceAsync(tenantId, clusterId, silenceId, ct));
+        }).WithSummary("End a silence now: the alerts it kept quiet come through again at once.")
+            .WithDescription("`silenceId` is the silence's `id` from `ListSilences`. It stays in that list with `state` expired. One that has already ended is refused (409), so the answer never says it was ended when nothing changed; one the cluster's Alertmanager does not hold is not found (404), as is a cluster that is not the tenant's. Refused (409) for a cluster with no Prometheus (kube-prometheus-stack). When EntKube cannot reach the cluster or Alertmanager refuses, the reason comes back (422).")
+            .ForAgents(AgentExposure.Destructive,
+                "ending a silence lets every alert it kept quiet reach people at once, and an ended silence cannot be taken back, only made again")
+            .RequireApiScope("ExpireSilence", ApiScopes.AlertsWrite,
+                StatusCodes.Status409Conflict, StatusCodes.Status422UnprocessableEntity);
 
         // ── Alert routing rules and telemetry alert rules ──
         //

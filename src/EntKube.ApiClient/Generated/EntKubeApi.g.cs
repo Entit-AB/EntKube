@@ -6876,6 +6876,16 @@ public sealed class EntKubeApi(EntKubeApiClient transport)
         return ApiResponse<PostgresStorageResponse>.From(result);
     }
 
+    /// <summary><c>DELETE /api/v1/clusters/{clusterId}/silences/{silenceId}</c></summary>
+    public async Task<ApiResponse> ExpireSilenceAsync(
+        Guid clusterId, Guid silenceId, CancellationToken ct = default)
+    {
+        string path = $"/api/v1/clusters/{Uri.EscapeDataString(clusterId.ToString())}/silences/{Uri.EscapeDataString(silenceId.ToString())}";
+
+        ApiResult result = await transport.DeleteAsync(path, ct);
+        return ApiResponse.From(result);
+    }
+
     /// <summary><c>GET /api/v1/alert-routing-rules/{ruleId}</c></summary>
     public async Task<ApiResponse<RoutingRuleResponse>> GetAlertRoutingRuleAsync(
         Guid ruleId, CancellationToken ct = default)

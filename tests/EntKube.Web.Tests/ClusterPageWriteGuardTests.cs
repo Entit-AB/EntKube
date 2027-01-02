@@ -234,10 +234,11 @@ public class ClusterPageWriteGuardTests
 
         // ── Monitoring tab ──
         //
-        // Silencing an alert changes what fires, which is Alerting's day-to-day work wherever it is
-        // done from. Applying the scrape monitors rewrites the cluster's ServiceMonitors and
+        // Silencing an alert, or ending a silence early, changes what fires, which is Alerting's
+        // day-to-day work wherever it is done from. Applying the scrape monitors rewrites the cluster's ServiceMonitors and
         // PodMonitors: Monitoring's configuration, the same answer on every panel that offers it.
         new(Alerts, "SubmitSilence", TenantFeature.Alerting, AccessLevel.Edit),
+        new(Alerts, "ExpireSilence", TenantFeature.Alerting, AccessLevel.Edit),
         new(Monitors, "ApplyAsync", TenantFeature.Monitoring, AccessLevel.Edit),
 
         // ── Networking (site-to-site tunnels and the cluster mesh) ──

@@ -4,7 +4,7 @@
 
 @* ═══════════════════════════════════════════════════════════════════════════
    AlertPanel — shows active alerts from Alertmanager, allows creating silences,
-   and displays existing silences. The central tool for operations teams to
+   and displays existing silences, each of which can be ended early. The central tool for operations teams to
    monitor and manage alert noise.
    ═══════════════════════════════════════════════════════════════════════════ *@
 
@@ -113,6 +113,12 @@
                                         By @silence.CreatedBy · Expires @silence.EndsAt.ToString("g")
                                     </small>
                                 </div>
+                                <button class="btn btn-sm btn-outline-secondary" title="End this silence now"
+                                        data-expire-silence="@silence.Id"
+                                        disabled="@(expiringSilenceId == silence.Id)"
+                                        @onclick="() => ExpireSilence(silence)">
+                                    <i class="bi bi-bell me-1"></i>Expire
+                                </button>
                             </div>
                         </div>
                     }
@@ -195,6 +201,9 @@
     private int silenceDurationHours = 2;
     private string silenceComment = "";
     private string? silenceError;
+
+    // The silence being ended, so its button cannot be pressed twice while Alertmanager is asked.
+    private string? expiringSilenceId;
 
     protected override async Task OnInitializedAsync()
     {
@@ -315,6 +324,41 @@
         {
             silenceError = result.Error;
             Toasts.Error($"Failed to create silence: {result.Error}");
+        }
+    }
+
+    private async Task ExpireSilence(SilenceInfo silence)
+    {
+        // Ending a silence changes which alerts reach anyone, as making one does, so it asks the
+        // same: Alerting: Edit. It is asked here in the handler, not only where the button is
+        // drawn, because a Blazor event reaches the server whatever the page showed.
+        if (PermissionGuard.Refuses(Permissions, TenantFeature.Alerting, AccessLevel.Edit, Toasts))
+        {
+            return;
+        }
+
+        // Alertmanager holds ids as UUIDs; one that is not cannot be a silence it would expire.
+        if (!Guid.TryParse(silence.Id, out Guid silenceId))
+        {
+            Toasts.Error($"'{silence.Id}' is not a silence id Alertmanager would know.");
+            return;
+        }
+
+        expiringSilenceId = silence.Id;
+
+        KubernetesOperationResult result = await PrometheusService.ExpireSilenceAsync(TenantId, ClusterId, silenceId);
+
+        expiringSilenceId = null;
+
+        // Ended: the list is read again, and the silence drops out of the active ones shown.
+        if (result.IsSuccess)
+        {
+            await LoadSilences();
+            Toasts.Success("Silence ended. Its alerts come through again.");
+        }
+        else
+        {
+            Toasts.Error($"Failed to end the silence: {result.Error}");
         }
     }
 
