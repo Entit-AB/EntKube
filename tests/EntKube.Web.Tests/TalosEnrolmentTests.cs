@@ -117,14 +117,20 @@ public partial class TalosClusterServiceTests
         [.. await Enrolment().ListAsync(tenantId, clusterId)];
 
     /// <summary>A machine that has announced itself from 10.0.0.41 and that a person has accepted.</summary>
-    private async Task<(Guid ClusterId, string Key)> AnAcceptedMachine()
+    private async Task<(Guid ClusterId, string Key)> AnAcceptedMachine() => await AnAcceptedMachine(EnrolDay);
+
+    /// <summary>
+    /// The same, with the machine first asking at <paramref name="askedAt"/> and a person accepting
+    /// it half a minute later.
+    /// </summary>
+    private async Task<(Guid ClusterId, string Key)> AnAcceptedMachine(DateTime askedAt)
     {
         Guid clusterId = await ACluster();
         string key = await AnOpenDoor(clusterId);
-        await Enrolment().AnswerAsync(key, NewMachine, "10.0.0.41", EnrolDay);
+        await Enrolment().AnswerAsync(key, NewMachine, "10.0.0.41", askedAt);
         Guid waitingId = (await WaitingAt(clusterId)).Single().Id;
 
-        BareMetalOutcome accepted = await Enrolment().AcceptAsync(tenantId, clusterId, waitingId, EnrolDay.AddSeconds(30));
+        BareMetalOutcome accepted = await Enrolment().AcceptAsync(tenantId, clusterId, waitingId, askedAt.AddSeconds(30));
         accepted.Succeeded.Should().BeTrue(accepted.Message);
         machines.Asked.Clear();
         return (clusterId, key);
@@ -1037,8 +1043,11 @@ public partial class TalosClusterServiceTests
     [Fact]
     public async Task TheAddress_HandsAnAcceptedMachineItsConfiguration_AndAsksThatNobodyKeepsACopy()
     {
-        // Arrange
-        (_, string key) = await AnAcceptedMachine();
+        // Arrange: accepted a minute ago by the real clock, because the address asks with the real
+        // clock and an acceptance lasts fifteen minutes. Accepted on the fixed EnrolDay instead, this
+        // passed only until that day's acceptance ran out — 2026-12-31 00:15 UTC — and then the
+        // machine was told to wait (204) for good.
+        (_, string key) = await AnAcceptedMachine(askedAt: DateTime.UtcNow.AddMinutes(-1));
 
         // Act
         (int status, string body, DefaultHttpContext http) = await Ask(key, "10.0.0.41");
