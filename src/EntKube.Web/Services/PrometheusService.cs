@@ -824,6 +824,42 @@ public class PrometheusService(
     }
 
     /// <summary>
+    /// Ends a silence now, as Alertmanager's own "Expire" does: the alerts it kept quiet come
+    /// through again at once, and the silence stays in the list as expired until Alertmanager
+    /// forgets it.
+    ///
+    /// <para>Alertmanager answers 200 whether or not the silence had already ended, and 404 for one
+    /// it does not hold (0.35.1, tried 2027-01-02). So this cannot tell "ended it" from "it was
+    /// already over"; a caller that must say which reads the silences first.</para>
+    /// </summary>
+    public async Task<KubernetesOperationResult> ExpireSilenceAsync(
+        Guid tenantId, Guid clusterId, Guid silenceId, CancellationToken ct = default)
+    {
+        // The cluster is found through the tenant, as for every other Alertmanager question, so a
+        // cluster id alone cannot reach another tenant's silences.
+        (ReachablePrometheus? info, string? error) = await ResolveReachableAsync(tenantId, clusterId, ct);
+
+        if (info is null)
+        {
+            return KubernetesOperationResult.Failure(error!);
+        }
+
+        // The id is a Guid, written out in the one form Alertmanager takes, so nothing from the
+        // caller lands in the path but those 36 characters.
+        KubernetesOperationResult<bool> result = await WithServiceAsync<bool>(
+            info.Cluster, info.Config.Namespace, info.Config.AlertmanagerServiceName, info.Config.AlertmanagerServicePort,
+            async (http, baseUrl, token) =>
+            {
+                using HttpResponseMessage response = await http.DeleteAsync($"{baseUrl}/api/v2/silence/{silenceId:D}", token);
+                response.EnsureSuccessStatusCode();
+                return true;
+            },
+            $"expire silence {silenceId} for {clusterId}", ct);
+
+        return result.IsSuccess ? KubernetesOperationResult.Success() : KubernetesOperationResult.Failure(result.Error!);
+    }
+
+    /// <summary>
     /// Queries namespace-scoped CPU, memory, pod count, and restart metrics for a
     /// specific app deployment. Requires kube-prometheus-stack on the target cluster.
     /// </summary>

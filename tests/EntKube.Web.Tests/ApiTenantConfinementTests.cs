@@ -537,6 +537,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
             ["GET /api/v1/clusters/{clusterId}/alerts"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
             ["GET /api/v1/clusters/{clusterId}/silences"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
             ["POST /api/v1/clusters/{clusterId}/silences"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
+            ["DELETE /api/v1/clusters/{clusterId}/silences/{silenceId}"] = (TenantReach.ConfinedToTheTokenTenant, AlertmanagerReach),
             ["GET /api/v1/alert-routing-rules"] = (TenantReach.ConfinedToTheTokenTenant, RoutingRuleReach),
             ["GET /api/v1/alert-routing-rules/{ruleId}"] = (TenantReach.ConfinedToTheTokenTenant, RoutingRuleReach),
             ["POST /api/v1/alert-routing-rules"] = (TenantReach.ConfinedToTheTokenTenant, RoutingRuleReach),
@@ -764,8 +765,10 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
     ///
     /// <para>237 → 246 with the nine on-call routes, one read each.</para>
     /// <para>246 → 253 with the seven notification-provider routes, one read each.</para>
+    ///
+    /// <para>253 → 254 with ending a silence early, one read.</para>
     /// </summary>
-    private const int ApiV1PrincipalReads = 253;
+    private const int ApiV1PrincipalReads = 254;
 
     private IReadOnlyList<string> DocumentedOperations()
     {
@@ -836,7 +839,7 @@ public class ApiTenantConfinementTests(GeneratedOpenApiDocumentFixture fixture)
          + "from every assertion in this file");
 
         Reaches.Values.Count(v => v.Reach == TenantReach.ConfinedToTheTokenTenant)
-            .Should().Be(251, "the three counts have to add up to the operation count, or a row "
+            .Should().Be(252, "the three counts have to add up to the operation count, or a row "
                 + "has gone missing from the arithmetic");
     }
 

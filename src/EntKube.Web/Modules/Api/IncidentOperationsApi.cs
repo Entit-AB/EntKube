@@ -502,6 +502,48 @@ public sealed partial class IncidentOperationsApi(
         return result.IsSuccess ? IncidentChange.Done : new IncidentChange(IncidentOutcome.Failed, result.Error);
     }
 
+    public async Task<IncidentChange> ExpireSilenceAsync(
+        Guid tenantId, Guid clusterId, Guid silenceId, CancellationToken ct = default)
+    {
+        // First, as for every Alertmanager question: the cluster must be the tenant's, and run one.
+        if (await WhyNoAlertmanagerAsync(tenantId, clusterId, ct) is { } refused)
+        {
+            return refused;
+        }
+
+        // Alertmanager answers 200 to expiring a silence that has already ended, so on its own it
+        // would let an agent be told "done" for something that did nothing. We read the silences
+        // first and find this one among them.
+        KubernetesOperationResult<List<SilenceInfo>> listed = await prometheus.GetSilencesAsync(tenantId, clusterId, ct);
+
+        if (!listed.IsSuccess)
+        {
+            return new IncidentChange(IncidentOutcome.Failed, listed.Error);
+        }
+
+        SilenceInfo? silence = (listed.Data ?? []).FirstOrDefault(
+            s => Guid.TryParse(s.Id, out Guid id) && id == silenceId);
+
+        // One it does not hold is not found: it never existed, or it expired long enough ago that
+        // Alertmanager has let it go.
+        if (silence is null)
+        {
+            return IncidentChange.NotFound;
+        }
+
+        // One that has already ended is a clash, said in words, like an incident resolved twice.
+        if (silence.State == "expired")
+        {
+            return new IncidentChange(IncidentOutcome.Refused,
+                $"The silence already ended, at {silence.EndsAt:yyyy-MM-dd HH:mm} UTC; there is nothing left to end.");
+        }
+
+        // Active or still to start: Alertmanager ends it now. If it refuses, its reason comes back.
+        KubernetesOperationResult result = await prometheus.ExpireSilenceAsync(tenantId, clusterId, silenceId, ct);
+
+        return result.IsSuccess ? IncidentChange.Done : new IncidentChange(IncidentOutcome.Failed, result.Error);
+    }
+
     // ── Helpers ──
 
     /// <summary>

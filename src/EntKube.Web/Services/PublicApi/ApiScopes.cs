@@ -340,7 +340,7 @@ public static class ApiScopes
 
     /// <summary>
     /// Deciding who is told about what, and what nobody is, as the Alerting tab's Edit: schedule and
-    /// end maintenance windows, add silences to a cluster's Alertmanager, add, change and delete
+    /// end maintenance windows, add silences to a cluster's Alertmanager and end them early, add, change and delete
     /// alert routing rules and telemetry alert rules, and switch a notification channel on or off
     /// or send a test message through it.
     /// </summary>
@@ -879,8 +879,8 @@ public static class ApiScopes
         [AlertsWrite] = new("Schedule, add, change, switch on or off and delete", [
             new("maintenance windows, which quiet a cluster's alerts and keep its downtime out of availability",
                 ["POST /maintenance-windows", "DELETE /maintenance-windows/{}"]),
-            new("silences on a cluster's Alertmanager, which keep alerts from reaching anyone for up to a week",
-                ["POST /clusters/{}/silences"]),
+            new("silences on a cluster's Alertmanager, which keep alerts from reaching anyone for up to a week, and ending one early",
+                ["POST /clusters/{}/silences", "DELETE /clusters/{}/silences/{}"]),
             // A routing rule can drop alerts before they become incidents, or send them all to one channel.
             new("alert routing rules, which decide which channel hears of an alert and which alerts are dropped",
                 ["POST /alert-routing-rules", "PUT /alert-routing-rules/{}", "DELETE /alert-routing-rules/{}"]),

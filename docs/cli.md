@@ -431,7 +431,7 @@ incident with its labels, notes and where it was sent, and lists the open incide
 cause; `incidents:write` acknowledges, resolves, assigns, writes a note on, and re-sends one, and
 acknowledges or resolves many at once. Maintenance windows and a cluster's Alertmanager take the
 Alerting scopes: `alerts:read` lists windows, and a cluster's alerts and silences as Alertmanager
-holds them now; `alerts:write` schedules and deletes windows and adds silences. The analytics
+holds them now; `alerts:write` schedules and deletes windows, and adds and ends silences. The analytics
 tab's figures (`GetIncidentStats`) are `ops:read`, beside `ListIncidents`. **No operation returns a
 notification channel's configuration**: a delivery is told by the channel's name and type, and
 anything from its webhook address, tokens or signing secret that turns up in an error is replaced
@@ -447,6 +447,7 @@ entkube api CreateMaintenanceWindow \
     --body '{"title":"Node upgrades","clusterId":"7f0...","startsAt":"2027-01-10T20:00:00Z","endsAt":"2027-01-10T22:00:00Z"}'
 entkube api CreateSilence --cluster-id 7f0... \
     --body '{"matchers":[{"name":"alertname","value":"ApiDown"}],"durationHours":2,"comment":"Deploying the fix"}'
+entkube api ExpireSilence --cluster-id 7f0... --silence-id 3c2... --confirm 3c2...
 ```
 
 What the token does is recorded as `api-token:<token name>`: who acknowledged, who wrote a note,
@@ -462,8 +463,11 @@ is read as UTC); `kind` is `Planned` (the default, which owes the agreement's no
 `Emergency`. A window on a cluster that is not the tenant's is not found. Deleting a past window
 counts its downtime against the agreement again, so it is a destructive tool to an agent. A silence
 takes 1 to 10 exact `label=value` matchers (no regular expressions or not-equals, as on the page),
-1 to 168 hours (2 when not given) and a comment saying why. A cluster with no
-kube-prometheus-stack has no Alertmanager to ask (409).
+1 to 168 hours (2 when not given) and a comment saying why. `ExpireSilence` ends one now, by the
+`id` `ListSilences` gives it, and its alerts come through again at once, so like every delete it is
+a destructive tool that repeats the silence's id in `--confirm`. One that has already ended is
+refused (409) rather than answered as ended, and one Alertmanager no longer holds is not found.
+A cluster with no kube-prometheus-stack has no Alertmanager to ask (409).
 
 Alert routing rules and telemetry alert rules take the Alerting scopes too: `alerts:read` lists
 and shows them and asks which routing rule would catch an alert (`MatchAlertRoutingRule`, which
@@ -560,7 +564,7 @@ register in `subconsultantId`; without one, or with one not in the register, the
 when §18 does not yet allow that person into the customer's environments it is 409. The tenant's
 schedules keep a name each, whatever the case (409).
 
-Expiring a silence and escalation policies are not in the API yet.
+Escalation policies are not in the API yet.
 Escalation is not a per-tenant setting: it is the installation's `Escalation:` configuration.
 
 A value passed in `--body` is on the command line, and so in the shell's history and the process

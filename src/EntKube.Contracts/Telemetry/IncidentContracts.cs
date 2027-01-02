@@ -190,4 +190,10 @@ public interface IIncidentOperations
     /// <summary>Adds a silence to a cluster's Alertmanager in <paramref name="actor"/>'s name.</summary>
     Task<IncidentChange> CreateSilenceAsync(
         Guid tenantId, Guid clusterId, NewSilence silence, string actor, CancellationToken ct = default);
+
+    /// <summary>
+    /// Ends one of a cluster's Alertmanager silences now, as Alertmanager's own "Expire" does: the
+    /// alerts it kept quiet come through again at once.
+    /// </summary>
+    Task<IncidentChange> ExpireSilenceAsync(Guid tenantId, Guid clusterId, Guid silenceId, CancellationToken ct = default);
 }

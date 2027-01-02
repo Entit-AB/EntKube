@@ -103,8 +103,11 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
     /// <para>51 → 52: removing the tenant's Microsoft Graph registration. Removing its mail server is not
     /// among them: it answers whether e-mail now falls back to the installation's. Nor are saving or
     /// testing either: they answer the provider as it now is, and whether the test worked.</para>
+    ///
+    /// <para>52 → 53: ending a silence early. The silence is then in the list as expired; there is
+    /// nothing else to answer.</para>
     /// </summary>
-    private const int BodylessSuccesses = 52;
+    private const int BodylessSuccesses = 53;
 
     /// <param name="StatedScope">
     /// Null when the document says any live token suffices — the case where the filter has
@@ -494,6 +497,7 @@ public class ApiDocumentedResponsesTests(GeneratedOpenApiDocumentFixture fixture
             ["GET /api/v1/clusters/{clusterId}/alerts"] = ["409", "422"],
             ["GET /api/v1/clusters/{clusterId}/silences"] = ["409", "422"],
             ["POST /api/v1/clusters/{clusterId}/silences"] = ["400", "409", "422"],
+            ["DELETE /api/v1/clusters/{clusterId}/silences/{silenceId}"] = ["409", "422"],
         };
 
         Dictionary<string, Described> byOperation = Describe()
